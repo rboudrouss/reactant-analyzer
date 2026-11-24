@@ -13,6 +13,9 @@ One mechanism per issue, each in the engine, the domain or the lowering, shared
 by every rule. Measured by the concrete oracle (ADR-043): 1000-program fuzz
 seeds go from 24 and 22 false negatives to 0 on every seed run, with no Error
 on a program React settles; 323 oracle cases, none a known false negative.
+On 200 seeds never run before (1,000 programs each), the same binary has 16
+false negatives (0.08 per 1,000) and 6 Errors on programs React settles,
+recorded as 8 known oracle cases (`docs/campaign/unseen-seeds-2026-11-24.md`).
 
 - **Effects and their re-runs.** One re-run class per effect, read by every
   loop rule: a fresh dependency re-runs the effect like no deps array, an
