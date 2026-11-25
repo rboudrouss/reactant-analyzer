@@ -332,6 +332,9 @@ fn collect_module_consts(
                         None => ConstTree::Opaque,
                     }
                 }
+                // A template with substitutions is a string, whatever they
+                // are: they are converted once, when the module runs.
+                Expression::TemplateLiteral(_) => ConstTree::String,
                 Expression::UnaryExpression(u)
                     if u.operator == oxc_ast::ast::UnaryOperator::UnaryNegation =>
                 {
@@ -1703,7 +1706,7 @@ mod tests {
     fn an_object_literal_const_is_its_members() {
         use crate::ir::ConstTree;
         let m = consts(
-            "const T = { a: 'x', n: -2, t: `y`, o: { b: true }, f: () => 1, g() {} } as const;\n\
+            "const T = { a: 'x', n: -2, t: `y`, u: `v${1}`, o: { b: true }, f: () => 1, g() {} } as const;\n\
              const S = { ...T };\nconst G = { get a() { return 1; } };\n\
              const C = { ['a']: 1 };\nconst P = { o: { __proto__: null } };",
         );
@@ -1717,6 +1720,7 @@ mod tests {
             Some(ConstTree::Prim(Prim::Int(-2)))
         ));
         assert!(matches!(t.at(&s(&["t"])), Some(ConstTree::Prim(Prim::String(v))) if v == "y"));
+        assert!(matches!(t.at(&s(&["u"])), Some(ConstTree::String)));
         assert!(matches!(
             t.at(&s(&["o", "b"])),
             Some(ConstTree::Prim(Prim::Bool(true)))

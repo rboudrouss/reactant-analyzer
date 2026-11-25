@@ -439,6 +439,9 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                                     StateValue::reference(Stability::Stable),
                                 )
                             }
+                            crate::ir::ConstTree::String => {
+                                crate::domains::EnvVal::Val(StateValue::str_top())
+                            }
                             crate::ir::ConstTree::Opaque => {
                                 crate::domains::EnvVal::Val(StateValue::top())
                             }

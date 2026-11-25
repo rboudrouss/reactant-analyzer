@@ -48,7 +48,8 @@ fn rows(dir: &str) -> Vec<String> {
 /// through a barrel.
 #[test]
 fn an_unchanged_constant_reads_its_literal() {
-    for dir in ["imported", "barrel"] {
+    // `numeric_key`: a literal computed key (`spacing[2]`, `color["red"]`).
+    for dir in ["imported", "barrel", "numeric_key"] {
         assert_eq!(rows(dir), Vec::<String>::new(), "{dir}");
     }
 }

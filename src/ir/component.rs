@@ -117,6 +117,9 @@ pub enum ConstTree {
     /// A primitive literal (a string, a number, a boolean, `null`, a
     /// template without substitutions).
     Prim(Prim),
+    /// A template literal with substitutions: a string of unknown content
+    /// (#419).
+    String,
     /// A nested object literal, its members by name, allocated once at
     /// `id` (the resolver numbers them in [`ComponentId::MODULE`]'s range).
     ///

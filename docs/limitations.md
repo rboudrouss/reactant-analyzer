@@ -1215,8 +1215,9 @@ file's module `const`s, and those its file imports as below, ⊤ for any other n
 module `const` of a primitive literal is that value in its file and in every file importing it,
 through barrels. A module `const` initialised by an object literal gives its members
 [#419](https://github.com/rboudrouss/reactant-analyzer/issues/419): a static member chain off it (a
-literal computed key too) reads what the literal holds there — a primitive (a template without
-substitutions, a negated number included), a nested object literal of the same shape —, read in its
+literal computed key too, a numeric one included) reads what the literal holds there — a primitive (a template without
+substitutions, a negated number included), a string for a template with substitutions, a nested
+object literal of the same shape —, read in its
 file or in a file importing it by name, through barrels; a member that is a function, an array, a
 name or a call reads ⊤, as before (a function member is not run). It falls back to ⊤ for the whole
 constant when the literal has a spread, an accessor, a computed key or a `__proto__` member at any

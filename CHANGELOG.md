@@ -333,7 +333,8 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `"string"`, where it was any value (#419).
 - A module `const` initialised by an object literal gives its members: a
   static member chain off it reads what the literal holds there (a primitive,
-  a nested object), in its file and in any file importing it, through
+  a nested object, a string for a template with substitutions), off a
+  string or numeric key, in its file and in any file importing it, through
   barrels; a primitive `const` is its value in importing files too. It reads
   unknown, as before, when the program may change it: a write rooted at the
   name or an import of it, an object of the literal read as a value or used
