@@ -1211,8 +1211,23 @@ create(…)` of the program runs `createImpl`'s closure or `createImpl` itself, 
 closure alone (`always-unstable-deps` on a fresh selector) is lost to the join (#384). A package's
 factory leaves a hook the analysis does not see (#51).
 A body inlined from another file reads its free names as its own file binds them (#354): its
-file's module `const`s, and ⊤ for a name it imports, even one the component's file binds to a
-`const` (a `const` imported from another file is ⊤ in every body). The hooks it brings into the
+file's module `const`s, and those its file imports as below, ⊤ for any other name it imports. A
+module `const` of a primitive literal is that value in its file and in every file importing it,
+through barrels. A module `const` initialised by an object literal gives its members
+[#419](https://github.com/rboudrouss/reactant-analyzer/issues/419): a static member chain off it (a
+literal computed key too) reads what the literal holds there — a primitive (a template without
+substitutions, a negated number included), a nested object literal of the same shape —, read in its
+file or in a file importing it by name, through barrels; a member that is a function, an array, a
+name or a call reads ⊤, as before (a function member is not run). It falls back to ⊤ for the whole
+constant when the literal has a spread, an accessor, a computed key or a `__proto__` member at any
+depth, and when the program may change it: a write rooted at the name or at an import of it (a
+namespace member included), in any file; an object of the literal (the constant, or a nested
+object) read as a value (an argument, a right-hand side, a spread, a return, a JSX attribute, a
+computed member with a non-literal key) or used as the receiver of a call; the namespace object of
+its file handed on (`import * as ns` read whole, `import()`, `export * as`). A primitive member
+read as a value, or a string member's method called, hands on a copy. Scope is not followed by
+that scan: a local named like the constant counts as it (fail closed). A member the literal lacks
+reads `undefined` unless `Object.prototype` may hold it (#340). The hooks it brings into the
 component name the reducers and classes of the file they are written in, or one it imports (#356);
 a name that file does not bind is a reducer or class the analysis does not see, and so is one the
 component's render binds as a local, whatever the hook's file binds it to. A utility a custom hook

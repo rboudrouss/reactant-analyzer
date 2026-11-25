@@ -44,6 +44,13 @@ pub enum ModuleConstInit {
     /// [`Ref`](ModuleConstInit::Ref) to one of those literals, whose function
     /// members are the literal's functions ([`MadeObject`]).
     Made(Arc<MadeObject>),
+    /// An object literal the program cannot have changed (#419): a
+    /// reference like [`Ref`](ModuleConstInit::Ref), whose members are what
+    /// the literal holds ([`ConstTree`]). The resolver keeps it only for a
+    /// `const` that no write is rooted at and that never escapes as a value
+    /// ([`crate::ir::ModuleTable::const_exposures`]); anywhere else the
+    /// lowering's tree is demoted to `Ref`.
+    Object(Arc<ConstTree>),
 }
 
 /// The object a module `const` holds when a program function made it
@@ -101,6 +108,53 @@ impl MadeObject {
                 .find(|(k, _)| k == member)
                 .is_some_and(|(_, m)| m.is_some())
         })
+    }
+}
+
+/// What a module `const`'s object literal holds at a path (#419).
+#[derive(Debug, Clone)]
+pub enum ConstTree {
+    /// A primitive literal (a string, a number, a boolean, `null`, a
+    /// template without substitutions).
+    Prim(Prim),
+    /// A nested object literal, its members by name, allocated once at
+    /// `id` (the resolver numbers them in [`ComponentId::MODULE`]'s range).
+    ///
+    /// [`ComponentId::MODULE`]: crate::ir::ComponentId::MODULE
+    Object {
+        id: crate::ir::types::ExprId,
+        members: Arc<Vec<(Symbol, ConstTree)>>,
+    },
+    /// A member the reading does not give (a function, an array, a name, a
+    /// call): read as ⊤, as before.
+    Opaque,
+}
+
+impl ConstTree {
+    /// What the tree holds at `path`: `None` past a member it lacks or
+    /// through a primitive or an opaque member.
+    pub fn at(&self, path: &[String]) -> Option<&ConstTree> {
+        let mut node = self;
+        for key in path {
+            let ConstTree::Object { members, .. } = node else {
+                return None;
+            };
+            node = &members.iter().rev().find(|(k, _)| k == key)?.1;
+        }
+        Some(node)
+    }
+
+    /// Every object node of the tree, itself first.
+    pub fn objects(&self) -> Vec<&ConstTree> {
+        let mut out = Vec::new();
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if let ConstTree::Object { members, .. } = node {
+                out.push(node);
+                stack.extend(members.iter().map(|(_, m)| m));
+            }
+        }
+        out
     }
 }
 

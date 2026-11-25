@@ -37,6 +37,20 @@ use crate::{
     registry::SummaryRegistry,
 };
 
+/// The value of a primitive literal, as the domain evaluates it.
+fn prim_value(p: &crate::ir::expr::Prim) -> StateValue {
+    use crate::ir::expr::Prim;
+    match p {
+        Prim::Int(n) => StateValue::number(crate::domains::Interval::point(f64::from(*n))),
+        Prim::Float(f) => StateValue::number(crate::domains::Interval::point(*f)),
+        Prim::Bool(true) => StateValue::boolean(crate::domains::BoolVal::True),
+        Prim::Bool(false) => StateValue::boolean(crate::domains::BoolVal::False),
+        Prim::String(s) => StateValue::str_singleton(s.to_string()),
+        Prim::Null => StateValue::null(),
+        _ => StateValue::undefined(),
+    }
+}
+
 pub struct Config {
     pub widen_threshold: usize,
     /// Known library hooks (TanStack, React Router, etc.) without source.
@@ -382,6 +396,49 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // its captures the making function's names, which hold any value.
     let mut initial_heap = initial_heap;
     let made_sites = seed_made_objects(&module_consts, &mut initial_heap, &mut splice_salt);
+    // A module object constant the program cannot have changed (#419) is
+    // its literal's objects, in the heap every analysis starts from: each
+    // holds its members as written, and lacks every other one, as a literal
+    // does (#340).
+    let mut const_objects: Vec<(Var, crate::ir::types::ExprId)> = Vec::new();
+    for (name, init) in module_consts.iter() {
+        if let ModuleConstInit::Object(tree) = init
+            && let crate::ir::ConstTree::Object { id, .. } = tree.as_ref()
+        {
+            const_objects.push((name.clone(), *id));
+            for node in tree.objects() {
+                let crate::ir::ConstTree::Object { id, members } = node else {
+                    continue;
+                };
+                if initial_heap.get(*id).is_some() {
+                    continue;
+                }
+                let named = members
+                    .iter()
+                    .map(|(key, member)| {
+                        let entry = match member {
+                            crate::ir::ConstTree::Prim(p) => {
+                                crate::domains::EnvVal::Val(prim_value(p))
+                            }
+                            crate::ir::ConstTree::Object { id, .. } => {
+                                crate::domains::EnvVal::located(
+                                    Some(crate::domains::stores::Sites::closed([*id])),
+                                    StateValue::reference(Stability::Stable),
+                                )
+                            }
+                            crate::ir::ConstTree::Opaque => {
+                                crate::domains::EnvVal::Val(StateValue::top())
+                            }
+                        };
+                        (key.clone(), entry)
+                    })
+                    .collect();
+                let mut obj = crate::domains::stores::Members::exactly(named);
+                obj.literal = true;
+                initial_heap.insert(*id, crate::domains::HeapValue::Obj(obj));
+            }
+        }
+    }
     // Module consts alone, in their own env: reused below as the entry env of
     // custom-hook argument bodies — a module const has the same value at every
     // program point, so it is the only binding that may be seeded there.
@@ -399,22 +456,28 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 }
                 // A context object is a module-scoped reference like any
                 // literal — the role it also records is read by the rules layer.
-                ModuleConstInit::Ref | ModuleConstInit::Context(_) | ModuleConstInit::Made(_) => {
-                    StateValue::reference(Stability::Stable)
-                }
+                ModuleConstInit::Ref
+                | ModuleConstInit::Context(_)
+                | ModuleConstInit::Made(_)
+                | ModuleConstInit::Object(_) => StateValue::reference(Stability::Stable),
             };
-            let sites = made_sites.get(name);
+            let sites = made_sites.get(name).cloned().or_else(|| {
+                const_objects
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, id)| crate::domains::stores::Sites::closed([*id]))
+            });
             // Bindings already present in `initial_env` (props from a parent
             // analysis) win there; `module_env` keeps every const.
             if !initial_env.contains(name) {
                 initial_env.extend(name.clone(), val.clone());
-                if let Some(s) = sites {
-                    initial_env.bind_locs(name.clone(), Some(s.clone()));
+                if sites.is_some() {
+                    initial_env.bind_locs(name.clone(), sites.clone());
                 }
             }
             env.extend(name.clone(), val);
-            if let Some(s) = sites {
-                env.bind_locs(name.clone(), Some(s.clone()));
+            if sites.is_some() {
+                env.bind_locs(name.clone(), sites);
             }
         }
         env

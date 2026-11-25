@@ -401,6 +401,7 @@ pub fn lower_files_with(
     }
 
     resolve_made_objects(&lowered, &mut consts, &file_imports);
+    let consts = resolve_module_objects(&lowered.module_table, consts);
     resolve_imported_contexts(&mut lowered, consts, &file_imports);
     resolve_imported_utilities(&mut lowered, &file_imports);
     lowered.hooks.extend(crate::lowering::lower_hook_values(
@@ -729,6 +730,98 @@ fn import_edges(
 ///
 /// One level only: if the origin file re-exports the context from a third file,
 /// the chain is not followed (the re-export limit, #49).
+/// The module object constants the program cannot have changed, numbered,
+/// and what each file imports of them and of the primitive constants (#419).
+///
+/// A `const` binds its object for good, so with no write rooted at the name
+/// or an import of it and no object of the literal escaping as a value
+/// ([`ModuleTable::const_exposures`]), every read through the binding, in
+/// any file, sees what the literal holds: its members as written. Any other
+/// object constant is demoted to [`ModuleConstInit::Ref`], the reading
+/// before. A primitive constant cannot change. An import of either, through
+/// any barrel, binds the same constant in the importing file. Each object
+/// of a kept literal is numbered once, in [`ComponentId::MODULE`]'s range
+/// above its anchors, so every analysis holds the same cells.
+///
+/// [`ComponentId::MODULE`]: crate::ir::ComponentId::MODULE
+fn resolve_module_objects(
+    table: &ModuleTable,
+    mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>>,
+) -> HashMap<PathBuf, HashMap<String, ModuleConstInit>> {
+    use crate::ir::ConstTree;
+    let trees: HashMap<(PathBuf, String), Arc<ConstTree>> = consts
+        .iter()
+        .flat_map(|(file, m)| {
+            m.iter().filter_map(move |(name, init)| match init {
+                ModuleConstInit::Object(t) => Some(((file.clone(), name.clone()), Arc::clone(t))),
+                _ => None,
+            })
+        })
+        .collect();
+    let exposed = table.const_exposures(&trees);
+    let mut keys: Vec<&(PathBuf, String)> = trees.keys().collect();
+    keys.sort();
+    let mut next = crate::ir::ComponentId::MODULE.site_base() + (1 << 31);
+    fn number(tree: &ConstTree, next: &mut u64) -> ConstTree {
+        match tree {
+            ConstTree::Object { members, .. } => {
+                let id = crate::ir::types::ExprId(*next);
+                *next += 1;
+                let members = members
+                    .iter()
+                    .map(|(k, m)| (k.clone(), number(m, next)))
+                    .collect();
+                ConstTree::Object {
+                    id,
+                    members: Arc::new(members),
+                }
+            }
+            other => other.clone(),
+        }
+    }
+    for (file, name) in keys {
+        let init = match exposed.contains(&(file.clone(), name.clone())) {
+            true => ModuleConstInit::Ref,
+            false => ModuleConstInit::Object(Arc::new(number(
+                &trees[&(file.clone(), name.clone())],
+                &mut next,
+            ))),
+        };
+        if let Some(m) = consts.get_mut(file) {
+            m.insert(name.clone(), init);
+        }
+    }
+    // What each file imports of them.
+    let graph = table.re_export_graph();
+    let declares = |file: &std::path::Path, name: &str| {
+        table
+            .facts(file)
+            .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+    };
+    let mut extra: Vec<(PathBuf, String, ModuleConstInit)> = Vec::new();
+    for file in table.paths() {
+        let Some(facts) = table.facts(file) else {
+            continue;
+        };
+        for (local, origin, exported) in &facts.imported {
+            let Some((of, on)) = graph.origin(origin, exported, &declares) else {
+                continue;
+            };
+            if let Some(init @ (ModuleConstInit::Object(_) | ModuleConstInit::Prim(_))) =
+                consts.get(&of).and_then(|m| m.get(&on))
+            {
+                extra.push((file.clone(), local.clone(), init.clone()));
+            }
+        }
+    }
+    for (file, local, init) in extra {
+        if let Some(m) = consts.get_mut(&file) {
+            m.entry(local).or_insert(init);
+        }
+    }
+    consts
+}
+
 fn resolve_imported_contexts(
     lowered: &mut LoweredProgram,
     mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>>,

@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::assumptions::{Assumption, Assumptions};
 
@@ -674,6 +675,53 @@ impl ModuleTable {
             }
         }
         (out, opened)
+    }
+
+    /// The module object constants (`trees`, by file and name) the program
+    /// may change (#419): a write rooted at the name or at an import of it,
+    /// in any file; an object of the literal — the constant itself, or a
+    /// nested object — read as a value or used as a call's receiver; a
+    /// namespace object of the constant's file handed on as a value (a
+    /// namespace import read whole, an `import()`, an `export * as`). A
+    /// primitive member read as a value, or the receiver of a call of one of
+    /// its methods, is a copy: nothing of the literal escapes there.
+    pub fn const_exposures(
+        &self,
+        trees: &HashMap<(PathBuf, String), Arc<crate::ir::ConstTree>>,
+    ) -> HashSet<(PathBuf, String)> {
+        use crate::ir::ConstTree;
+        let graph = self.re_export_graph();
+        let declares = |file: &Path, name: &str| {
+            self.facts(file)
+                .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+        };
+        let mut out = HashSet::new();
+        let (uses, opened) = self.const_uses();
+        for u in uses {
+            let Some(tree) = trees.get(&u.key) else {
+                continue;
+            };
+            let escapes = match u.of.kind {
+                ConstUseKind::Write => true,
+                ConstUseKind::Value | ConstUseKind::Receiver => {
+                    matches!(tree.at(u.path), Some(ConstTree::Object { .. }))
+                }
+            };
+            if escapes {
+                out.insert(u.key);
+            }
+        }
+        for f in opened {
+            for (file, name) in trees.keys() {
+                let reexported = graph
+                    .origin(&f, name, &declares)
+                    .is_some_and(|(of, on)| of == *file && on == *name);
+                if *file == f || reexported {
+                    out.insert((file.clone(), name.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// The re-export relation of every file that has one.

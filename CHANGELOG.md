@@ -331,6 +331,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 - `+` with a string on either side is a string whatever the other operand is,
   and so is a template literal with substitutions: `typeof` of it is
   `"string"`, where it was any value (#419).
+- A module `const` initialised by an object literal gives its members: a
+  static member chain off it reads what the literal holds there (a primitive,
+  a nested object), in its file and in any file importing it, through
+  barrels; a primitive `const` is its value in importing files too. It reads
+  unknown, as before, when the program may change it: a write rooted at the
+  name or an import of it, an object of the literal read as a value or used
+  as a call's receiver, its module's namespace handed on (#419).
 
 ### Removed
 

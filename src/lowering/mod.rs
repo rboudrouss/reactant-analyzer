@@ -302,6 +302,55 @@ fn collect_module_consts(
     react_ns: &HashSet<String>,
     file: &Path,
 ) -> HashMap<Var, ModuleConstInit> {
+    /// What an object literal holds, member by member (#419): a primitive
+    /// literal (a template without substitutions, a negated number
+    /// included), a nested object literal of the same shape, anything else
+    /// opaque. `None` — the constant is not summarised — for a literal with a
+    /// spread, an accessor, a computed key or a `__proto__` member, at any
+    /// depth: what such a literal holds is not its members as written.
+    fn const_tree(obj: &oxc_ast::ast::ObjectExpression) -> Option<crate::ir::ConstTree> {
+        use crate::ir::ConstTree;
+        use oxc_ast::ast::{ObjectPropertyKind, PropertyKind};
+        let mut members: Vec<(String, ConstTree)> = Vec::new();
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                return None;
+            };
+            if p.kind != PropertyKind::Init || p.computed {
+                return None;
+            }
+            let key = p.key.static_name()?.to_string();
+            if key == "__proto__" && !p.shorthand {
+                return None;
+            }
+            let value = peel_ts(&p.value);
+            let node = match value {
+                Expression::ObjectExpression(inner) => const_tree(inner)?,
+                Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                    match t.quasis.first().and_then(|q| q.value.cooked.as_ref()) {
+                        Some(s) => ConstTree::Prim(Prim::String(s.to_string())),
+                        None => ConstTree::Opaque,
+                    }
+                }
+                Expression::UnaryExpression(u)
+                    if u.operator == oxc_ast::ast::UnaryOperator::UnaryNegation =>
+                {
+                    match lit_prim(peel_ts(&u.argument)) {
+                        Some(Prim::Int(n)) => ConstTree::Prim(Prim::Int(-n)),
+                        Some(Prim::Float(f)) => ConstTree::Prim(Prim::Float(-f)),
+                        _ => ConstTree::Opaque,
+                    }
+                }
+                other => lit_prim(other).map_or(ConstTree::Opaque, ConstTree::Prim),
+            };
+            members.push((key, node));
+        }
+        Some(ConstTree::Object {
+            id: crate::ir::types::ExprId(0),
+            members: Arc::new(members),
+        })
+    }
+
     fn peel_ts<'e, 'a>(mut expr: &'e Expression<'a>) -> &'e Expression<'a> {
         loop {
             expr = match expr {
@@ -370,6 +419,10 @@ fn collect_module_consts(
             let init = peel_ts(init);
             if let Some(p) = lit_prim(init) {
                 map.insert(id.name.to_string(), ModuleConstInit::Prim(p));
+            } else if let Expression::ObjectExpression(obj) = init
+                && let Some(tree) = const_tree(obj)
+            {
+                map.insert(id.name.to_string(), ModuleConstInit::Object(Arc::new(tree)));
             } else if matches!(
                 init,
                 Expression::ObjectExpression(_)
@@ -1640,6 +1693,40 @@ mod tests {
         );
         assert!(is_context(&m, "Ctx"));
         assert!(matches!(m.get("N"), Some(ModuleConstInit::Prim(_))));
-        assert!(matches!(m.get("O"), Some(ModuleConstInit::Ref)));
+        assert!(matches!(m.get("O"), Some(ModuleConstInit::Object(_))));
+    }
+
+    /// #419: an object literal of primitives, nested literals and anything
+    /// else (opaque) is its tree; a spread, an accessor, a computed key or a
+    /// `__proto__` member at any depth leaves it a plain reference.
+    #[test]
+    fn an_object_literal_const_is_its_members() {
+        use crate::ir::ConstTree;
+        let m = consts(
+            "const T = { a: 'x', n: -2, t: `y`, o: { b: true }, f: () => 1, g() {} } as const;\n\
+             const S = { ...T };\nconst G = { get a() { return 1; } };\n\
+             const C = { ['a']: 1 };\nconst P = { o: { __proto__: null } };",
+        );
+        let Some(ModuleConstInit::Object(t)) = m.get("T") else {
+            panic!("T: {:?}", m.get("T"));
+        };
+        let s = |p: &[&str]| p.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(matches!(t.at(&s(&["a"])), Some(ConstTree::Prim(Prim::String(v))) if v == "x"));
+        assert!(matches!(
+            t.at(&s(&["n"])),
+            Some(ConstTree::Prim(Prim::Int(-2)))
+        ));
+        assert!(matches!(t.at(&s(&["t"])), Some(ConstTree::Prim(Prim::String(v))) if v == "y"));
+        assert!(matches!(
+            t.at(&s(&["o", "b"])),
+            Some(ConstTree::Prim(Prim::Bool(true)))
+        ));
+        assert!(matches!(t.at(&s(&["o"])), Some(ConstTree::Object { .. })));
+        assert!(matches!(t.at(&s(&["f"])), Some(ConstTree::Opaque)));
+        assert!(matches!(t.at(&s(&["g"])), Some(ConstTree::Opaque)));
+        assert!(t.at(&s(&["z"])).is_none());
+        for name in ["S", "G", "C", "P"] {
+            assert!(matches!(m.get(name), Some(ModuleConstInit::Ref)), "{name}");
+        }
     }
 }
