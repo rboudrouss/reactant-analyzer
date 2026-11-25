@@ -1193,7 +1193,12 @@ fn eval_binop(op: &BinOp, lhs: StateValue, rhs: StateValue) -> StateValue {
                         .collect();
                     StateValue::str_set(product)
                 }
-                (Some(_), Some(_)) => StateValue::str_top(),
+                // `+` with a string on either side concatenates (ECMA-262
+                // §13.15.3 ApplyStringOrNumericBinaryOperator: after
+                // ToPrimitive, a string operand makes it a string), whatever
+                // the other is; a conversion that runs code is the
+                // operand's (#360), its result still a primitive (#419).
+                (Some(_), _) | (_, Some(_)) => StateValue::str_top(),
                 _ => StateValue::top(),
             }
         }
@@ -1797,6 +1802,26 @@ mod tests {
     fn bitwise_on_a_bottom_operand_stays_bottom() {
         let value = eval_binop(&BinOp::BitAnd, StateValue::bottom(), num(1.0, 1.0));
         assert!(value.is_bottom_value(), "got {value:?}");
+    }
+
+    /// #419: `+` with a string on either side is a string, whatever the
+    /// other operand is, so `typeof` of it is exactly `"string"`.
+    #[test]
+    fn a_concatenation_with_a_string_is_a_string() {
+        let s = || StateValue::str_singleton("px".to_string());
+        for other in [StateValue::top(), num(0.0, 9.0), StateValue::undefined()] {
+            let sum = eval_binop(&BinOp::Add, other.clone(), s());
+            assert_eq!(sum, StateValue::str_top(), "{other:?} + 'px'");
+            assert_eq!(eval_binop(&BinOp::Add, s(), other), StateValue::str_top());
+            assert_eq!(
+                eval_unary(&UnaryOp::TypeOf, sum),
+                StateValue::str_singleton("string".to_string())
+            );
+        }
+        assert_eq!(
+            eval_binop(&BinOp::Add, StateValue::top(), StateValue::top()),
+            StateValue::top()
+        );
     }
 
     #[test]

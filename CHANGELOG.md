@@ -328,6 +328,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   mantine (mantine 1,897 → 1,881, excalidraw 145 → 141, memos 183 → 179),
   dub 1,482 → 1,307 (loop rows 419 → 244), twenty 2,150 → 2,092 (loop rows
   298 → 240), one run each against the base's CI artifact (#421).
+- `+` with a string on either side is a string whatever the other operand is,
+  and so is a template literal with substitutions: `typeof` of it is
+  `"string"`, where it was any value (#419).
 
 ### Removed
 
