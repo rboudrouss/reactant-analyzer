@@ -76,6 +76,6 @@ precision is 55.3 % (53.2 % on seed 1).
 | F. A child writing the parent's current value during render (React bails out) | | 3 | `cross-setter-same-value-in-child-render` | **not fixed** |
 | G. A cross-component write from a child that is never mounted (`{p0 && <C0 …/>}`) | | 1 | `cross-setter-in-unmounted-child` | fixed |
 
-The eight cases are in `oracle/cases/` with `known=fn` or
-`known=error-unsound`: they pass on `main`, and the ones the stack fixes fail
-there until their `known` line is dropped.
+The eight cases are in `oracle/cases/`. Since the stack was merged (`main` at
+872b016), A, C, E and G pass as regression cases; B, D and F keep their
+`known` line. `fresh-seeds-2026-11-25.md` measures 872b016 on 200 new seeds.
