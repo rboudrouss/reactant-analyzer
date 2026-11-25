@@ -400,9 +400,22 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // its literal's objects, in the heap every analysis starts from: each
     // holds its members as written, and lacks every other one, as a literal
     // does (#340).
+    // Only the constants the component's bodies name: a literal's objects
+    // are cells of every heap of the analysis.
     let mut const_objects: Vec<(Var, crate::ir::types::ExprId)> = Vec::new();
+    let named: HashSet<Var> = match module_consts
+        .values()
+        .any(|i| matches!(i, ModuleConstInit::Object(_)))
+    {
+        true => std::iter::once(&render_cfg)
+            .chain(hooks.iter().filter_map(|h| h.body_cfg()))
+            .flat_map(compute_free_vars)
+            .collect(),
+        false => HashSet::new(),
+    };
     for (name, init) in module_consts.iter() {
         if let ModuleConstInit::Object(tree) = init
+            && named.contains(name)
             && let crate::ir::ConstTree::Object { id, .. } = tree.as_ref()
         {
             const_objects.push((name.clone(), *id));
