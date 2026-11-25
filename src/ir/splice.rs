@@ -268,7 +268,18 @@ pub fn splice_callee_into_cfg(
             }
             unbound
         }
-        None => args[bound..].to_vec(),
+        // A body that binds no `arguments` and no rest parameter reads no
+        // argument past its parameters (ECMA-262 §10.2.11
+        // FunctionDeclarationInstantiation: only they and an arguments object
+        // are bound): one at a known position is evaluated, as the call
+        // evaluates it, and nothing receives it (#419). From the first
+        // spread on, an argument may still reach a parameter.
+        None => {
+            for arg in &args[bound..positional.len()] {
+                param_lets.push(Stmt::ExprStmt(arg.clone(), call_span));
+            }
+            args[positional.len()..].to_vec()
+        }
     };
     if !unbound.is_empty() {
         // A hand-off the source does not spell, whose value is discarded:

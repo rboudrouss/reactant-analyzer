@@ -338,6 +338,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   unknown, as before, when the program may change it: a write rooted at the
   name or an import of it, an object of the literal read as a value or used
   as a call's receiver, its module's namespace handed on (#419).
+- An inlined body (a utility, a custom hook, a styled interpolation) that
+  binds no `arguments` and no rest parameter is no longer said to hand its
+  extra arguments to code the analysis does not see: they are evaluated and
+  nothing receives them (#419).
 
 ### Removed
 
