@@ -1,10 +1,9 @@
 // oracle: react=loop
-// oracle: known=fn
 // found by: oracle fuzz --seed 628894964, program 283 (fn), shrunk then reduced by hand; seed 559963556 (664) is a neighbour
-// React loops (render-budget) through App; no loop claim on them
+// React loops (render-budget) through App; a false negative on 1bb4def
 // Each ingredient alone keeps the Warning: the `defer`, the `0 ? 0 :` arm, the
-// `{0 && <C0 />}` child. The three together are silent. A Warning on the stack
-// head (8db74a0).
+// `{0 && <C0 />}` child. The three together were silent on 1bb4def; a
+// Warning since the #300–#396 stack (872b016).
 import { useState, useEffect } from "react";
 import { defer } from "ext";
 

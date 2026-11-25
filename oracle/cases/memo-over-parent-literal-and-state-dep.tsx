@@ -5,8 +5,8 @@
 // `p0` is a fresh object per render of App, which renders once; `s1` is never
 // written. So the memo is stable across C0's re-render and the effect runs
 // once. A memo over `[p0]` alone, or the effect over `[p0, s1]` directly, is a
-// Warning; the memo over both deps is certified (an Error). Same on the stack
-// head (8db74a0) and with `useCallback`. Next to #199.
+// Warning; the memo over both deps is certified (an Error). Same on main at
+// 872b016 and with `useCallback`. Next to #199.
 import { useState, useEffect, useMemo } from "react";
 
 function C0({ p0 }) {

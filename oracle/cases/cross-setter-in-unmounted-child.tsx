@@ -1,10 +1,9 @@
 // oracle: react=converges
-// oracle: known=error-unsound
 // found by: oracle fuzz --seed 594823936, program 654 (error-unsound), shrunk then reduced by hand
-// React settles; error cross-setter-in-render on C0
+// React settles; an Error cross-setter-in-render on C0 on 1bb4def
 // The C0 that would write App's state is behind `p0 &&`, and C1 never gets
 // `p0`: it is never mounted. The other C0 gets a function that writes
-// nothing. A Warning on the stack head (8db74a0).
+// nothing. A Warning since the #300–#396 stack (872b016).
 import { useState } from "react";
 
 function C0({ on0 }) {
