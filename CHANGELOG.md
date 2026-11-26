@@ -331,6 +331,11 @@ on a program React settles; 323 oracle cases, none a known false negative.
 
 ### Fixed
 
+- A dispatching call anywhere in the program, even in a function nothing
+  calls, no longer hides the hand-over row of what a literal holds (a
+  closure passed as JSX children, an object of callbacks) as a listener's
+  write: no dispatch row held it, and a loop React runs got the green tick
+  (#439).
 - False Errors: a sync callback whose receiver may be empty
   (`(xs ?? []).forEach(() => setV(…))`), an unreadable deps argument on a
   mount-only effect, a memo over a fresh dependency, `frozen-initial-state`

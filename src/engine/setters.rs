@@ -699,7 +699,8 @@ pub(crate) fn body_writes(comp: &AnalysisResult<StateValue>, body: &CFG) -> Vec<
 /// element's `ref` is no listener: React calls it at commit, its element's
 /// commit effect (#412), whose rows are an effect's and never marked. A row
 /// the table does not cover — a value handed to code the analysis does not
-/// see — is never marked: its ⊤ stays.
+/// see, what a literal holds (#439) — is never marked: its ⊤ is its own,
+/// which no dispatch row holds, and stays.
 pub(crate) fn dispatch_claims(w: &SlotWriter) -> bool {
     w.phase == WriterPhase::Unknown && w.listener
 }
@@ -4522,13 +4523,26 @@ impl<'a> SetterWalk<'a> {
         stmt_span: Option<SourceRange>,
     ) {
         let calls = self.calls;
-        let held_class = match arg.peel_ts() {
+        let literal = matches!(
+            arg.peel_ts(),
+            Expr::ObjectLit { .. } | Expr::ArrayLit { .. } | Expr::Spread(_)
+        );
+        // What a literal holds is ⊤ on its own, whoever it is handed to: no
+        // row it yields is a listener's, which a dispatch row would hold
+        // (#439, `dispatch_claims`).
+        if literal && self.listening {
+            self.listening = false;
+            self.handed_row(
+                row, module, inline, arg, class, placed, depth, found, prov, stmt_span,
+            );
+            self.listening = true;
+            return;
+        }
+        let held_class = match class {
             // What a literal holds is the code's to call: a package's only
             // when the literal is handed to one.
-            Expr::ObjectLit { .. } | Expr::ArrayLit { .. } | Expr::Spread(_) => match class {
-                WalkClass::Unknown(h) => WalkClass::Unknown(h),
-                _ => WalkClass::UNKNOWN,
-            },
+            WalkClass::Unknown(h) if literal => WalkClass::Unknown(h),
+            _ if literal => WalkClass::UNKNOWN,
             _ => class,
         };
         if row.module && !module {
@@ -4706,7 +4720,9 @@ impl<'a> SetterWalk<'a> {
                 carried: spelling.is_some() && !row.direct.contains(&slot),
                 slot,
                 sure: false,
-                listener: self.listening,
+                // What the options literal holds besides its timed members
+                // is ⊤ on its own (#439, [`Self::handed_row`]).
+                listener: false,
                 dispatch: None,
                 accessor: self.accessor.clone(),
                 class: unknown,

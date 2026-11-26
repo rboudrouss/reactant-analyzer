@@ -157,7 +157,10 @@ that writes it (see *Cross-file limits*).
   where the loop rules read it as ⊤ ([#219](https://github.com/rboudrouss/reactant-analyzer/issues/219)):
   a render or an effect that dispatches an event to such a listener holds the listener's writes
   as its own, at the dispatching call, which is where they report it
-  ([#407](https://github.com/rboudrouss/reactant-analyzer/issues/407)). Only React DOM's
+  ([#407](https://github.com/rboudrouss/reactant-analyzer/issues/407)). What a literal holds
+  (an object or an array handed on, the closures in them) is ⊤ on its own and never a listener's
+  write, so no dispatch drops its row
+  ([#439](https://github.com/rboudrouss/reactant-analyzer/issues/439)). Only React DOM's
   handlers are listeners by default: a host element's `on*` prop, and a component's prop where
   the analysis runs the component, whose own bodies say when it calls it. A child component the
   analysis does not see — a package's, an element value it does not resolve, a name several files
