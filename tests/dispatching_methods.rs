@@ -66,6 +66,29 @@ fn loop_severities(src: &str) -> Vec<Severity> {
         .collect()
 }
 
+/// The `infinite-loop` Warning and Error rows the binary reports on `src`,
+/// written alone in a directory named after `name`.
+fn binary_loop_claims(name: &str, src: &str) -> usize {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("reactant-dispatch-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.tsx"), src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reactant"))
+        .arg(&dir)
+        .args(["--format", "json", "--fail-on", "never"])
+        .output()
+        .expect("run reactant binary");
+    std::fs::remove_dir_all(&dir).ok();
+    let doc: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("JSON");
+    doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["rule"] == "infinite-loop" && d["severity"] != "info")
+        .count()
+}
+
 fn with_trigger(trigger: &str) -> String {
     listening_to("click", trigger)
 }
@@ -178,6 +201,57 @@ fn a_dom_method_that_dispatches_runs_the_listeners_of_its_own_events() {
             "{event} {trigger}"
         );
     }
+}
+
+#[test]
+fn a_method_of_a_primitive_or_a_language_namespace_dispatches_nothing() {
+    // #428: a DOM method's name on a string or on `Object` is the
+    // language's method. As spelled, no body of the program fires its
+    // events, so a listener of them stays a handler.
+    for trigger in [
+        "\"/a\".replace(\"a\", \"b\");",
+        "`/${s}`.replace(\"a\", \"b\");",
+        "Object.assign({}, { a: 1 });",
+    ] {
+        assert_eq!(
+            loop_claims(&listening_to("popstate", trigger)),
+            0,
+            "{trigger}"
+        );
+    }
+    // Unless a file writes into the prototype the method comes from (read
+    // off the files, as the binary does).
+    let literal = listening_to("popstate", "\"/a\".replace(\"a\", \"b\");");
+    let patched = format!(
+        "{literal}\n(String.prototype as any).replace = () => window.location.assign(\"#x\");\n"
+    );
+    assert_eq!(binary_loop_claims("literal", &literal), 0);
+    assert!(binary_loop_claims("patched", &patched) > 0);
+    // A value surely a string: the call runs no listener where it is.
+    let child = |receiver: &str| {
+        format!(
+            r#"
+import {{ useState }} from "react";
+function Child() {{
+  const p = {receiver};
+  p.replace("a", "b");
+  return <i />;
+}}
+export function App() {{
+  const [n, setN] = useState(0);
+  return <video onAbort={{() => setN((x) => x + 1)}}>{{n}}<Child /></video>;
+}}
+"#
+        )
+    };
+    let crosses = |src: &str| {
+        claims_on(src, "Child")
+            .iter()
+            .any(|(rule, _)| rule == "cross-setter-in-render")
+    };
+    assert!(crosses(&child("location")));
+    assert!(!crosses(&child("\"/a\"")));
+    assert!(!crosses(&child("Math.random() > 0.5 ? \"/a\" : \"/b\"")));
 }
 
 #[test]

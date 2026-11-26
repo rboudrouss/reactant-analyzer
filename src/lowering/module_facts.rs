@@ -230,9 +230,10 @@ fn made_consts(program: &Program) -> Vec<(String, String)> {
 }
 
 /// The globals of the builtin table that model a call as handing its
-/// arguments to no code ([`crate::engine::purity::inert_globals`], #391)
+/// arguments to no code, or that a receiver is read as
+/// ([`crate::engine::purity::tracked_globals`], #391, #428),
 /// that `program` binds anywhere — a declaration, a parameter, an import of
-/// any scope — or writes into, as [`member_install`] reads a write into a
+/// any scope — or writes into, as [`installs`] reads a write into a
 /// package import (`Array.isArray = f`, `Object.assign(Array, src)`), or
 /// assigns (`Array = X`): there the name may not be the language's.
 fn globals_shadowed(program: &Program) -> Vec<String> {
@@ -255,15 +256,19 @@ fn globals_shadowed(program: &Program) -> Vec<String> {
             walk::walk_simple_assignment_target(self, it);
         }
     }
-    let names = crate::engine::purity::inert_globals();
+    let names = crate::engine::purity::tracked_globals();
     let mut bound = Bound {
         names: &names,
         found: HashSet::new(),
     };
     bound.visit_program(program);
-    for name in &names {
-        if member_install(program, &[name.to_string()]).is_some() {
-            bound.found.insert(name.to_string());
+    let roots: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    for (root, _) in installs(program, &roots) {
+        match root {
+            Some(root) => {
+                bound.found.insert(root);
+            }
+            None => bound.found.extend(roots.iter().cloned()),
         }
     }
     let mut out: Vec<String> = bound.found.into_iter().collect();
@@ -271,17 +276,12 @@ fn globals_shadowed(program: &Program) -> Vec<String> {
     out
 }
 
-/// The first write of `program` whose receiver is rooted at a name of `roots`
-/// — a name it imports from a specifier the resolver maps to no file, or a
-/// module `const` aliasing a member of one ([`package_aliases`], #404) — the
+/// The writes of `program` into a receiver rooted at a name of `roots` — a
+/// name it imports from a specifier the resolver maps to no file, or a
+/// module `const` aliasing a member of one ([`package_aliases`], #404): the
 /// one way the program shows, in plain sight, that it may make program code
-/// part of a package's export ([`crate::engine::Handover`]): see
-/// [`installs`].
-fn member_install(program: &Program, roots: &[String]) -> Option<MemberInstall> {
-    installs(program, roots).into_iter().next().map(|(_, m)| m)
-}
-
-/// The writes [`member_install`] counts, the first rooted at each name of
+/// part of a package's export ([`crate::engine::Handover`]) — the first
+/// rooted at each name of
 /// `roots` (`Some(root)`) and the first that may be into any receiver
 /// (`None`), in source order. Every form that writes a
 /// member counts — a member write (`p.x = v`, `p[k] = v`, any compound
@@ -1702,6 +1702,15 @@ mod tests {
         ] {
             assert!(facts_of(src).globals_shadowed.is_empty(), "{src}");
         }
+        // A receiver's global (#428), in one scan with the others.
+        assert_eq!(
+            facts_of("String.prototype.replace = f; const Array = 1;").globals_shadowed,
+            ["Array", "String"]
+        );
+        assert_eq!(
+            facts_of("Object.assign(Object.prototype, src);").globals_shadowed,
+            ["Object"]
+        );
     }
 
     /// The names spelled, and whether any name may be an accessor's.

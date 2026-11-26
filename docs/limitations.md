@@ -792,7 +792,14 @@ carries an Error.
   `navigate()` / `reload()` / `updateCurrentEntry()` (the navigation events above), and
   `execCommand()` (`beforeinput`, `input`, `copy`, `cut`, `paste`); a write of a `Location`
   member that navigates (`href`, `hash`, `search`, `pathname`, …, `window.location = …`) is a
-  navigation too. A script a `document.write()` runs is code the analysis does not see. Methods
+  navigation too. A receiver surely no DOM object is none of these: a primitive literal, a
+  template literal, a value the analysis knows is a string, a number or a boolean, or the
+  language's `Object`, `String`, `Number`, `Boolean`, `JSON`, `Math` or `Reflect` read free, while
+  no file binds that global or writes into it (`"…".replace()`, `Object.assign()`); a string the
+  analysis does not know is one (a translation, a prop) still counts. Whether some body fires a
+  listener's event at all is read off the spelling, before any value is known: there a name bound
+  to a string still counts. A script a `document.write()` runs is
+  code the analysis does not see. Methods
   whose events the Standards queue — `select()`, a media element's `play()` / `pause()` /
   `load()`, `postMessage()`, a `WebSocket`'s `close()`, `scrollIntoView()`, `requestFullscreen()`,
   an `Animation`'s `finish()`, `history.back()` — fire nothing before they return; their

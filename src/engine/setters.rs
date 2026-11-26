@@ -3766,12 +3766,16 @@ impl<'a> SetterWalk<'a> {
         // A call the relation resolves to program bodies (or setters) alone
         // is no dispatch, whatever its name (a program object's `emit`): it
         // runs those bodies, which the walk follows, and fires an event only
-        // through a dispatch in them, which it sees there (#407).
+        // through a dispatch in them, which it sees there (#407). Nor is a
+        // call whose receiver is surely no DOM object — a primitive, a
+        // namespace of the language (`"…".replace()`, `Object.assign()`):
+        // its method is the language's (#428, `Targets::receiver_not_dom`).
         if let Expr::Call { id, fn_, args } | Expr::New { id, fn_, args, .. } = expr
             && let Some(fired) =
                 crate::engine::listeners::fired_events(fn_, args, &|v| self.const_string(v))
             && !self.calls.targets(*id).is_some_and(|t| {
-                !t.open && !t.module && !(t.bodies.is_empty() && t.setters.is_empty())
+                (!t.open && !t.module && !(t.bodies.is_empty() && t.setters.is_empty()))
+                    || t.receiver_not_dom()
             })
         {
             let fired = self.fired_on(fn_, fired);

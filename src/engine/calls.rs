@@ -149,9 +149,20 @@ pub struct Targets {
     /// as its own (#452, #347): there the builtin's timing of the arguments
     /// does not hold.
     pub beside_builtin: bool,
+    /// `Some(true)`: at every evaluation, the call's receiver was surely no
+    /// DOM object — a primitive, a namespace of the language
+    /// (#428). `None`: no evaluation decided.
+    not_dom: Option<bool>,
 }
 
 impl Targets {
+    /// Every evaluation's receiver was surely no DOM object
+    /// ([`Self::not_dom`](Targets#structfield.not_dom)): the method it calls
+    /// is the language's, never one that dispatches an event.
+    pub fn receiver_not_dom(&self) -> bool {
+        self.not_dom == Some(true)
+    }
+
     /// Every evaluation's callee was a package import
     /// ([`Self::package`](Targets#structfield.package)).
     pub fn package(&self) -> bool {
@@ -179,6 +190,10 @@ impl Targets {
         self.beside_builtin |= other.beside_builtin;
         self.sure = match (self.sure, other.sure) {
             (None, s) | (s, None) => s,
+            (Some(a), Some(b)) => Some(a && b),
+        };
+        self.not_dom = match (self.not_dom, other.not_dom) {
+            (None, p) | (p, None) => p,
             (Some(a), Some(b)) => Some(a && b),
         };
         self.package = match (self.package, other.package) {
@@ -216,6 +231,9 @@ pub struct Evaluation {
     pub package: bool,
     /// See [`Targets::beside_builtin`].
     pub beside_builtin: bool,
+    /// The receiver of the method call is surely no DOM object
+    /// ([`Targets::receiver_not_dom`]).
+    pub receiver_not_dom: bool,
 }
 
 /// What a value handed at one position may reach: every setter and every
@@ -599,6 +617,7 @@ impl CallRelation {
             module: eval.module,
             package: Some(false),
             beside_builtin: false,
+            not_dom: Some(false),
         });
     }
 
@@ -738,6 +757,7 @@ impl CallRelation {
             module: eval.module,
             package: Some(eval.package),
             beside_builtin: eval.beside_builtin,
+            not_dom: (!eval.unreached).then_some(eval.receiver_not_dom),
         });
     }
 

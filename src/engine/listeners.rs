@@ -706,6 +706,57 @@ pub(crate) fn fired_by_write(field: &str) -> Option<Events> {
         .then(|| Events::of(NAVIGATION))
 }
 
+/// The language's namespaces, and the globals whose prototypes a primitive's
+/// methods are read off, that [`language_receiver`] reads a receiver as.
+pub(crate) const LANGUAGE_GLOBALS: &[&str] = &[
+    "Object", "String", "Number", "Boolean", "JSON", "Math", "Reflect",
+];
+
+/// Is the receiver `obj` of a method call, as spelled, surely no DOM object,
+/// so that a dispatching method's name on it names the language's method
+/// (#428)? A primitive literal (a template literal is a string), or a
+/// namespace of the language (`Object.assign`) — while `language` says the
+/// global is the language's: a name nothing binds, no file binds or writes
+/// into ([`crate::engine::ModuleScope::builtin_global`]). A primitive's
+/// method is its prototype's or `Object.prototype`'s.
+pub(crate) fn language_receiver(obj: &Expr, language: &dyn Fn(&str) -> bool) -> bool {
+    use crate::ir::expr::Prim;
+    match obj.peel_ts() {
+        e if surely_string(e) => primitive_receiver("string", language),
+        Expr::Lit(Prim::Int(_) | Prim::Float(_)) => primitive_receiver("number", language),
+        Expr::Lit(Prim::Bool(_)) => primitive_receiver("boolean", language),
+        Expr::Var(v) => LANGUAGE_GLOBALS.contains(&v.as_str()) && language(v),
+        _ => false,
+    }
+}
+
+/// A receiver whose `typeof` is `typeof_name` is a primitive whose methods
+/// are the language's, for [`language_receiver`] reading a value rather
+/// than a spelling.
+pub(crate) fn primitive_receiver(typeof_name: &str, language: &dyn Fn(&str) -> bool) -> bool {
+    let proto = match typeof_name {
+        "string" => "String",
+        "number" => "Number",
+        "boolean" => "Boolean",
+        _ => return false,
+    };
+    language(proto) && language("Object")
+}
+
+/// A string literal, or a `+` with one for an operand (a template literal).
+fn surely_string(e: &Expr) -> bool {
+    use crate::ir::expr::{BinOp, Prim};
+    match e.peel_ts() {
+        Expr::Lit(Prim::String(_)) => true,
+        Expr::BinOp {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => surely_string(lhs) || surely_string(rhs),
+        _ => false,
+    }
+}
+
 /// What the call `node.method()` fires, `fired` its events
 /// ([`fired_events`]), when the analysis knows `node` is one of the host
 /// elements `targets` (props sites, sorted):

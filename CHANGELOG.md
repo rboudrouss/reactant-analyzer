@@ -411,7 +411,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `navigate()`, `execCommand()` — runs the listeners of its own events where
   it is called, as a `click()` does: an effect that resets a form whose
   `onReset` writes state, or aborts a controller whose signal's `abort`
-  listener does, was silent though React loops (#428).
+  listener does, was silent though React loops (#428). A method of a
+  string, a number, a boolean or `Object` / `JSON` / `Math` / `Reflect`
+  (`"…".replace()`, `Object.assign()`) is none of them.
 - A handler a spread brings to a host element (`<button {...props}>`) is a
   listener a dispatch reaches, as a written `onClick` is: the `on*` members
   of the spread object when the analysis places it, else everything the

@@ -366,6 +366,10 @@ impl Timing {
 pub(crate) struct Methods<'a> {
     consts: Option<&'a HashMap<Var, crate::ir::ModuleConstInit>>,
     bound: std::collections::HashSet<Var>,
+    /// The program's module scope, which says what global is the
+    /// language's ([`crate::engine::listeners::language_receiver`]).
+    /// `None`: no global is known to be.
+    scope: Option<&'a crate::engine::ModuleScope>,
 }
 
 impl<'a> Methods<'a> {
@@ -374,13 +378,16 @@ impl<'a> Methods<'a> {
         Methods {
             consts: None,
             bound: Default::default(),
+            scope: None,
         }
     }
 
     /// The module `const`s `consts` of the bodies `cfgs`, which bind the
-    /// names `params` and every name they bind themselves.
+    /// names `params` and every name they bind themselves, in the program
+    /// whose module scope is `scope`.
     pub(crate) fn of<'c>(
         consts: Option<&'a HashMap<Var, crate::ir::ModuleConstInit>>,
+        scope: &'a crate::engine::ModuleScope,
         cfgs: impl IntoIterator<Item = &'c CFG>,
         params: impl IntoIterator<Item = &'c Var>,
     ) -> Self {
@@ -388,7 +395,24 @@ impl<'a> Methods<'a> {
         for cfg in cfgs {
             crate::engine::fixpoint::bound_names(cfg, &mut bound);
         }
-        Methods { consts, bound }
+        Methods {
+            consts,
+            bound,
+            scope: Some(scope),
+        }
+    }
+
+    /// Is `fn_` a method of a receiver surely no DOM object, as spelled
+    /// ([`crate::engine::listeners::language_receiver`])?
+    fn language_method(&self, fn_: &Expr) -> bool {
+        let Some(scope) = self.scope else {
+            return false;
+        };
+        fn_.method_receiver().is_some_and(|obj| {
+            crate::engine::listeners::language_receiver(obj, &|g| {
+                !self.bound.contains(g) && scope.builtin_global(g)
+            })
+        })
     }
 
     /// Is `fn_` a method of a module object, read off its `const`?
@@ -436,7 +460,8 @@ fn expr_dispatches_events(e: &Expr, methods: &Methods<'_>, out: &mut Dispatches)
     if let Expr::Call { fn_, args, .. } | Expr::New { fn_, args, .. } = e
         && let Some(fired) =
             crate::engine::listeners::fired_events(fn_, args, &crate::engine::listeners::no_consts)
-        && !(matches!(e, Expr::Call { .. }) && methods.runs_method(fn_))
+        && !(matches!(e, Expr::Call { .. })
+            && (methods.runs_method(fn_) || methods.language_method(fn_)))
     {
         out.add(&fired);
     }
@@ -478,6 +503,7 @@ pub(crate) fn body_dispatches_events(
 /// `params` bind.
 pub(crate) fn body_methods<'a>(
     consts: Option<&'a HashMap<Var, crate::ir::ModuleConstInit>>,
+    scope: &'a crate::engine::ModuleScope,
     cfg: &CFG,
     hooks: &[HookEntry],
     params: &[Var],
@@ -488,6 +514,7 @@ pub(crate) fn body_methods<'a>(
         .collect();
     Methods::of(
         consts,
+        scope,
         std::iter::once(cfg).chain(hooks.iter().filter_map(|h| h.body_cfg())),
         params.iter().chain(&hook_params),
     )
@@ -505,6 +532,7 @@ pub(crate) fn program_dispatches_events(
     for c in components.all_components() {
         let methods = body_methods(
             Some(&*c.module_consts),
+            modules,
             &c.render_cfg,
             &c.hooks,
             std::slice::from_ref(&c.param),
@@ -512,11 +540,17 @@ pub(crate) fn program_dispatches_events(
         body_dispatches_events(&c.render_cfg, &c.hooks, &methods, &mut out);
     }
     for h in hooks.all_keys().iter().filter_map(|k| hooks.get(k)) {
-        let methods = body_methods(modules.consts(&h.file), &h.body_cfg, &h.hooks, &h.params);
+        let methods = body_methods(
+            modules.consts(&h.file),
+            modules,
+            &h.body_cfg,
+            &h.hooks,
+            &h.params,
+        );
         body_dispatches_events(&h.body_cfg, &h.hooks, &methods, &mut out);
     }
     for f in utilities.all_functions() {
-        let methods = Methods::of(modules.consts(&f.file), [&f.body_cfg], &f.params);
+        let methods = Methods::of(modules.consts(&f.file), modules, [&f.body_cfg], &f.params);
         dispatches_events(&f.body_cfg, &methods, &mut out);
     }
     out

@@ -169,6 +169,18 @@ pub fn inert_globals() -> Vec<&'static str> {
     out
 }
 
+/// The globals whose bindings and writes the program's files are scanned
+/// for ([`crate::engine::ModuleScope::builtin_global`]): those
+/// [`inert_globals`] names, and the language's a method call's receiver may
+/// be read as (`listeners::LANGUAGE_GLOBALS`, #428).
+pub fn tracked_globals() -> Vec<&'static str> {
+    let mut out = inert_globals();
+    out.extend(crate::engine::listeners::LANGUAGE_GLOBALS);
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A call through `callee` hands its arguments to no code (#391): the
 /// callee is a builtin of the table that calls none and keeps nothing of
 /// them — it runs none, reads no property of them, converts none. The

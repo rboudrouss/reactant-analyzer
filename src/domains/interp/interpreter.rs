@@ -1742,6 +1742,7 @@ fn call_evaluation<T: Transfer>(
         module: false,
         package: false,
         beside_builtin: false,
+        receiver_not_dom: false,
     }
 }
 
@@ -2103,6 +2104,15 @@ fn exec_callbacks_depth<T: Transfer>(
                 eval.module = module;
                 eval.package = package;
                 eval.beside_builtin = named.program;
+                eval.receiver_not_dom = fn_.method_receiver().is_some_and(|obj| {
+                    crate::engine::listeners::fired_events(
+                        fn_,
+                        args,
+                        &crate::engine::listeners::no_consts,
+                    )
+                    .is_some()
+                        && receiver_not_dom(transfer, obj, env, ctx)
+                });
                 ctx.record(|r| r.record_call(*id, eval));
             }
             returned
@@ -2295,6 +2305,25 @@ fn spread_handlers<T: Transfer>(
     }
     handlers.sort();
     Some(handlers)
+}
+
+/// The receiver `obj` of a method call is surely no DOM object, so its
+/// method is the language's and dispatches no event (#428): as spelled
+/// ([`crate::engine::listeners::language_receiver`]), or as a value surely a
+/// string, a number or a boolean.
+fn receiver_not_dom<T: Transfer>(
+    transfer: &T,
+    obj: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    use crate::engine::listeners::{language_receiver, primitive_receiver};
+    let kind = transfer
+        .eval_expr(obj, env, ctx)
+        .as_state_value()
+        .and_then(|v| v.typeof_name());
+    let builtin = |g: &str| env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g);
+    language_receiver(obj, &builtin) || kind.is_some_and(|t| primitive_receiver(t, &builtin))
 }
 
 /// The construction body a `new` of `class` runs (#335), as a callee: the

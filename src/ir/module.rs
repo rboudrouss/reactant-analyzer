@@ -74,9 +74,8 @@ pub struct ModuleFacts {
     /// rooted at one, or at another such alias. The package's element or
     /// callee, as the chain written in place is.
     pub package_aliases: Vec<String>,
-    /// The globals of the builtin table's inert calls (`Array`, #391) the
-    /// module binds anywhere or writes into: there the name may not be the
-    /// language's.
+    /// The tracked globals (`Array`, `Object`, #391, #428) the module binds
+    /// anywhere or writes into: there the name may not be the language's.
     pub globals_shadowed: Vec<String>,
     /// The uses of the file's own top-level names and of its program
     /// imports that may let the program change a module object

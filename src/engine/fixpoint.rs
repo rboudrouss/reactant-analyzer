@@ -515,6 +515,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let mut dispatches = program.dispatches.clone();
     let methods = crate::engine::registrations::body_methods(
         Some(&*module_consts),
+        &program.modules,
         &render_cfg,
         &hooks,
         std::slice::from_ref(&comp_param),
