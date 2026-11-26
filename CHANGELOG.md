@@ -403,6 +403,15 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   called on every render with a value the parent's state may already hold:
   React drops that update and settles. It is a Warning, worded as a possible
   re-render; a write of a new reference at every call stays an Error (#447).
+- A DOM method that fires an event before it returns — `form.reset()`,
+  `form.submit()`, `checkValidity()` / `reportValidity()`, the popover and
+  dialog methods, an `AbortController`'s `abort()`, an `XMLHttpRequest`'s
+  `open()` / `send()` / `abort()`, `print()`, `stop()`, `history.pushState()`,
+  a `Location`'s methods and navigating setters, the Navigation API's
+  `navigate()`, `execCommand()` — runs the listeners of its own events where
+  it is called, as a `click()` does: an effect that resets a form whose
+  `onReset` writes state, or aborts a controller whose signal's `abort`
+  listener does, was silent though React loops (#428).
 - False Errors: a sync callback whose receiver may be empty
   (`(xs ?? []).forEach(() => setV(…))`), an unreadable deps argument on a
   mount-only effect, a memo over a fresh dependency, `frozen-initial-state`

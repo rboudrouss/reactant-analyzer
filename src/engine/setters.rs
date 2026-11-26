@@ -3555,6 +3555,39 @@ impl<'a> SetterWalk<'a> {
             );
         }
         self.expr(expr, span, at, depth, found, mode, at_root, prov);
+        // A write of a navigating `Location` member (`location.hash = …`,
+        // `window.location = …`) fires a navigation before it returns
+        // (#428), once its value is evaluated.
+        let written = match stmt {
+            Stmt::MemberWrite {
+                obj,
+                key: crate::ir::stmt::MemberKey::Field(field),
+                ..
+            } => Some((
+                field.as_str(),
+                Expr::FieldAccess {
+                    obj: Box::new(obj.clone()),
+                    field: field.clone(),
+                },
+            )),
+            Stmt::Assign { var, .. } if var == "location" => {
+                Some((var.as_str(), Expr::Var(var.clone())))
+            }
+            _ => None,
+        };
+        if let Some((field, target)) = written
+            && let Some(events) = crate::engine::listeners::fired_by_write(field)
+        {
+            self.dispatch(
+                Fired::anywhere(events),
+                &target,
+                depth,
+                found,
+                mode,
+                prov,
+                span,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3737,39 +3770,12 @@ impl<'a> SetterWalk<'a> {
         if let Expr::Call { id, fn_, args } | Expr::New { id, fn_, args, .. } = expr
             && let Some(fired) =
                 crate::engine::listeners::fired_events(fn_, args, &|v| self.const_string(v))
-            && depth > 0
-            && mode != WalkClass::Handler
             && !self.calls.targets(*id).is_some_and(|t| {
                 !t.open && !t.module && !(t.bodies.is_empty() && t.setters.is_empty())
             })
         {
-            match &mut self.nested {
-                Some(nested) => nested.push((fired, mode)),
-                None if self.listening && matches!(mode, WalkClass::Unknown(_)) => {}
-                None => {
-                    self.heard.dispatch = true;
-                    let fired = self.fired_on(fn_, fired);
-                    // The same dispatch from the same block of the region,
-                    // in the same context, holds the same rows.
-                    let at: DispatchAt = (
-                        fired.clone(),
-                        mode,
-                        prov,
-                        self.repeating,
-                        self.listening,
-                        self.accessor.is_some(),
-                        self.path.clone(),
-                    );
-                    if self.absorbed.insert(at) {
-                        let ran = self.dispatched(fired, mode);
-                        let site = Rc::new(DispatchSite {
-                            span: stmt_span,
-                            callee: (**fn_).clone(),
-                        });
-                        self.absorb_dispatched(&ran, found, prov, site);
-                    }
-                }
-            }
+            let fired = self.fired_on(fn_, fired);
+            self.dispatch(fired, fn_, depth, found, mode, prov, stmt_span);
         }
         // A hook the expansion left receives its arguments at its marker, as
         // an unknown callee does: the fixpoint escapes them there (#254), and
@@ -4273,6 +4279,51 @@ impl<'a> SetterWalk<'a> {
                 Some(s.to_string())
             }
             _ => None,
+        }
+    }
+
+    /// A dispatch firing `fired` at `callee` (a dispatching call, or the
+    /// member a navigating write writes, #428), in `mode` (the dispatch
+    /// block of [`Self::expr`]).
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch(
+        &mut self,
+        fired: Fired,
+        callee: &Expr,
+        depth: usize,
+        found: &mut Found,
+        mode: WalkClass,
+        prov: Option<BlockId>,
+        stmt_span: Option<SourceRange>,
+    ) {
+        if depth == 0 || mode == WalkClass::Handler {
+            return;
+        }
+        match &mut self.nested {
+            Some(nested) => nested.push((fired.events, mode)),
+            None if self.listening && matches!(mode, WalkClass::Unknown(_)) => {}
+            None => {
+                self.heard.dispatch = true;
+                // The same dispatch from the same block of the region, in
+                // the same context, holds the same rows.
+                let at: DispatchAt = (
+                    fired.clone(),
+                    mode,
+                    prov,
+                    self.repeating,
+                    self.listening,
+                    self.accessor.is_some(),
+                    self.path.clone(),
+                );
+                if self.absorbed.insert(at) {
+                    let ran = self.dispatched(fired, mode);
+                    let site = Rc::new(DispatchSite {
+                        span: stmt_span,
+                        callee: callee.clone(),
+                    });
+                    self.absorb_dispatched(&ran, found, prov, site);
+                }
+            }
         }
     }
 

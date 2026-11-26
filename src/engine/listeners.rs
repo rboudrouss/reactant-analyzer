@@ -459,6 +459,21 @@ const ACTIVATION: &[&str] = &[
     "command",
     "beforetoggle",
     "cancel",
+];
+
+/// The events a navigation fires before the call that starts it returns
+/// (`a` and `area` activation above; `Location`'s methods and setters,
+/// `navigation.navigate()` and `reload()`, below): the navigation API's
+/// `navigate` ("firing a push/replace/reload navigate event",
+/// `browsing-the-web.html#beginning-navigation`), `navigateerror` and the
+/// signal's `abort` when it aborts the ongoing one
+/// (`nav-history-apis.html#abort-the-ongoing-navigation`), and for a fragment
+/// navigation, which runs synchronously (`#navigate-fragid`), `popstate`
+/// (`#update-document-for-history-step-application`) and `currententrychange`
+/// and `dispose` (`#update-the-navigation-api-entries-for-a-same-document-navigation`).
+/// `hashchange`, the scroll to the fragment, a cross-document navigation's
+/// `beforeunload` ("in parallel") and `unload` / `load` are later.
+const NAVIGATION: &[&str] = &[
     "navigate",
     "navigateerror",
     "abort",
@@ -466,6 +481,151 @@ const ACTIVATION: &[&str] = &[
     "currententrychange",
     "dispose",
 ];
+
+/// The other DOM methods that fire events before they return (#428), by
+/// name — the receiver's kind is not read, so a name gives the union of
+/// what every interface's method of that name fires — each with the events
+/// its steps fire synchronously, read in the Standards (`scratch/S51/spec/`).
+/// Every event a method's steps queue (a task, a media element task, a
+/// pending event list flushed when the rendering updates) is a user's or
+/// the browser's later, and is not listed.
+///
+/// - `reset()` (`HTMLFormElement`, `forms.html#dom-form-reset`): "Reset the
+///   form element" → "firing an event named `reset` at form"
+///   (`form-control-infrastructure.html#concept-form-reset`).
+/// - `submit()` (`#dom-form-submit`): submits "with submitted from submit()
+///   method set to true", which skips the validation and the `submit` event
+///   (`#concept-form-submit`: "If submitted from submit() method is false"),
+///   but "constructing the entry list" fires `formdata`, and method `dialog`
+///   closes the dialog ([`SUBMISSION`]'s `beforetoggle`, a focus move).
+/// - `checkValidity()` (forms, controls, `ElementInternals`): "statically
+///   validate the constraints" → "firing an event named `invalid`"
+///   (`#statically-validate-the-constraints`); `reportValidity()`:
+///   "interactively validate", which may also run the focusing steps.
+/// - `showPopover()`, `hidePopover()`, `togglePopover()`
+///   (`popover.html`): the show / hide popover algorithms — "firing an event
+///   named `beforetoggle`" at it and at each popover "hide popovers until"
+///   closes, the popover focusing steps or the focus restored; `toggle` is
+///   "Queue a popover toggle event task".
+/// - `show()`, `showModal()` (`HTMLDialogElement`,
+///   `interactive-elements.html`): `beforetoggle`, the dialog focusing
+///   steps; `close()`: "close the dialog" — `beforetoggle`, the focus
+///   restored, `close` queued ("Queue an element task … to fire an event
+///   named close"); `requestClose()`: the close watcher's cancel action,
+///   "firing an event named `cancel`", then close. A `CloseWatcher`'s
+///   `close()` and `requestClose()` (`interaction.html#close-watcher-request-close`)
+///   run its close action, "fire an event named `close` at this", and its
+///   cancel action (`cancel`). `document.close()` ends the script-created
+///   parser, updating the readiness (`readystatechange`).
+/// - `abort()`: `AbortController`'s "signal abort" → "Fire an event named
+///   `abort` at signal" (DOM `#abortsignal-signal-abort`, `run the abort
+///   steps`); `XMLHttpRequest`'s → "the request error steps": "Fire an event
+///   named `readystatechange`", "fire a progress event named `abort`",
+///   "`loadend`" (XHR `#the-abort()-method`); `FileReader`'s → "Fire a
+///   progress event called `abort`", "`loadend`" (File API). An
+///   `IDBTransaction`'s `abort()` queues its events ("Queue a database task
+///   … Fire an event named abort").
+/// - `open()`: `XMLHttpRequest`'s "fire an event named `readystatechange`";
+///   `document.open()` updates the readiness (`readystatechange`);
+///   `window.open()` fires nothing in this document.
+/// - `send()`: `XMLHttpRequest`'s "Fire a progress event named `loadstart`"
+///   (asynchronous request) or, synchronous, "handle response end-of-body":
+///   `readystatechange`, `load`, `loadend` (errors throw).
+/// - `write()`, `writeln()` (`dynamic-markup-insertion.html`): the parser
+///   processes the markup (`readystatechange` when it opens the document);
+///   a script it runs is code the analysis does not see.
+/// - `stop()` (`Window`): "stop loading" → abort the ongoing navigation
+///   (`navigateerror`, `abort`). `print()`: "fire an event named
+///   `beforeprint`", print, "`afterprint`" (`timers-and-user-prompts.html`).
+/// - `pushState()`, `replaceState()` (`nav-history-apis.html`): "firing a
+///   push/replace/reload navigate event" (`navigate`) and "the URL and
+///   history update steps" (`currententrychange`, `dispose`; "it does not
+///   cause a hashchange event", no `popstate`). `back()`, `forward()`,
+///   `go()` traverse through the session history traversal queue: later.
+/// - `assign()`, `replace()`, `reload()` (`Location`), `navigate()`,
+///   `reload()` (`Navigation`): a navigation ([`NAVIGATION`]);
+///   `updateCurrentEntry()`: `currententrychange`. `traverseTo()`, `back()`,
+///   `forward()` are later.
+/// - `execCommand()` (the Editing draft, `execcommand.html`): "Fire an event
+///   named `beforeinput`", the command, `input`; the clipboard commands fire
+///   `copy`, `cut` or `paste` (Clipboard API: "trigger the corresponding
+///   action").
+///
+/// Methods whose steps fire nothing before they return, so no entry:
+/// `select()` and `setSelectionRange()` ("queue an element task … select"),
+/// a media element's `play()`, `pause()` and `load()` (every event "Queue a
+/// media element task"), `scrollIntoView()` / `scrollTo()` (pending scroll
+/// events), `remove()` of the focused element (the synchronous fixup "will
+/// not fire blur or change events", `webappapis.html`), `postMessage()` and
+/// `BroadcastChannel` (a task), `localStorage.setItem()` (`storage` fires in
+/// the *other* documents, a task), a `Selection`'s methods
+/// (`selectionchange` queued), `requestFullscreen()` / `exitFullscreen()`
+/// (pending fullscreen events), an `Animation`'s `finish()` / `cancel()`
+/// (the pending animation event queue), a `WebSocket`'s or a
+/// `Notification`'s `close()` (a task), `details.open = …` ("queue a
+/// details toggle event task").
+const DOM_METHODS: &[(&str, &[&[&str]])] = &[
+    ("reset", &[&["reset"]]),
+    ("submit", &[&["formdata", "beforetoggle"], FOCUS_MOVE]),
+    ("checkValidity", &[&["invalid"]]),
+    ("reportValidity", &[&["invalid"], FOCUS_MOVE]),
+    ("showPopover", &[&["beforetoggle"], FOCUS_MOVE]),
+    ("hidePopover", &[&["beforetoggle"], FOCUS_MOVE]),
+    ("togglePopover", &[&["beforetoggle"], FOCUS_MOVE]),
+    ("show", &[&["beforetoggle"], FOCUS_MOVE]),
+    ("showModal", &[&["beforetoggle"], FOCUS_MOVE]),
+    (
+        "close",
+        &[
+            &["beforetoggle", "cancel", "close", "readystatechange"],
+            FOCUS_MOVE,
+        ],
+    ),
+    (
+        "requestClose",
+        &[&["beforetoggle", "cancel", "close"], FOCUS_MOVE],
+    ),
+    ("abort", &[&["abort", "readystatechange", "loadend"]]),
+    ("open", &[&["readystatechange"]]),
+    (
+        "send",
+        &[&["loadstart", "readystatechange", "load", "loadend"]],
+    ),
+    ("write", &[&["readystatechange"]]),
+    ("writeln", &[&["readystatechange"]]),
+    ("stop", &[&["navigateerror", "abort"]]),
+    ("print", &[&["beforeprint", "afterprint"]]),
+    (
+        "pushState",
+        &[&["navigate", "currententrychange", "dispose"]],
+    ),
+    (
+        "replaceState",
+        &[&["navigate", "currententrychange", "dispose"]],
+    ),
+    ("assign", &[NAVIGATION]),
+    ("replace", &[NAVIGATION]),
+    ("reload", &[NAVIGATION]),
+    ("navigate", &[NAVIGATION]),
+    ("updateCurrentEntry", &[&["currententrychange"]]),
+    (
+        "execCommand",
+        &[&["beforeinput", "input", "copy", "cut", "paste"]],
+    ),
+];
+
+/// The `Location` members whose setters navigate (`nav-history-apis.html`,
+/// "the Location object": each setter's steps end in "Location-object
+/// navigate"), and `location` itself (`window.location = url`): a write to a
+/// member of one of these names fires [`NAVIGATION`] before it returns, as
+/// the matching method does.
+pub(crate) const NAVIGATING_SETTERS: &[&str] = &[
+    "href", "hash", "search", "pathname", "host", "hostname", "port", "protocol", "location",
+];
+
+/// The window functions a bare call reaches (`focus()`, `print()`,
+/// `stop()`, `dispatchEvent(…)`), as their methods do.
+const GLOBAL_DISPATCHERS: &[&str] = &["dispatchEvent", "focus", "print", "stop"];
 
 /// The DOM element methods that fire events before they return.
 const DISPATCHING_METHODS: &[&str] = &[
@@ -491,18 +651,29 @@ const DISPATCHING_METHODS: &[&str] = &[
 /// - `dispatchEvent(new XEvent("name"))` fires `name`, and only it: a
 ///   dispatched event runs no default action but a `click`'s activation
 ///   behaviour, above.
+/// - Every other DOM method that dispatches before it returns fires its own
+///   cited events ([`DOM_METHODS`], #428), and so do the window functions a
+///   bare call reaches (`print()`, `stop()`, `focus()`).
 /// - Every other dispatch fires any event: a `dispatchEvent` of a value, or
 ///   an `emit`, names no event the analysis knows.
 pub(crate) fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Option<Events> {
     let name = match fn_.peel_ts() {
-        Expr::Var(name) if name == "dispatchEvent" => name.as_str(),
-        Expr::FieldAccess { field, .. } if DISPATCHING_METHODS.contains(&field.as_str()) => {
+        Expr::Var(name) if GLOBAL_DISPATCHERS.contains(&name.as_str()) => name.as_str(),
+        Expr::FieldAccess { field, .. }
+            if DISPATCHING_METHODS.contains(&field.as_str())
+                || DOM_METHODS.iter().any(|(m, _)| m == field) =>
+        {
             field.as_str()
         }
         _ => return None,
     };
-    let click = || Events::of(&[ACTIVATION, SUBMISSION, FOCUS_MOVE].concat());
+    if let Some((_, parts)) = DOM_METHODS.iter().find(|(m, _)| *m == name) {
+        return Some(Events::of(&parts.concat()));
+    }
+    let click = || Events::of(&[ACTIVATION, NAVIGATION, SUBMISSION, FOCUS_MOVE].concat());
     Some(match name {
+        "print" => Events::of(&["beforeprint", "afterprint"]),
+        "stop" => Events::of(&["navigateerror", "abort"]),
         "focus" | "blur" => Events::of(FOCUS_MOVE),
         "click" => click(),
         "requestSubmit" => Events::of(&[SUBMISSION, FOCUS_MOVE].concat()),
@@ -522,6 +693,17 @@ pub(crate) fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Opt
         },
         _ => Events::Any,
     })
+}
+
+/// The events a write of the member `field` of an object — `field` the
+/// member, or `location` itself for a write of a name — fires before it
+/// returns, `None` when it fires none: a navigating `Location` setter
+/// ([`NAVIGATING_SETTERS`]) fires a navigation (#428). The receiver's kind is
+/// not read: an `a.href = …` counts.
+pub(crate) fn fired_by_write(field: &str) -> Option<Events> {
+    NAVIGATING_SETTERS
+        .contains(&field)
+        .then(|| Events::of(NAVIGATION))
 }
 
 /// What the call `node.method()` fires, `fired` its events
@@ -786,6 +968,73 @@ mod tests {
         assert!(program.reach(&Events::of_name(Some("submit"))));
         program.add(&fired_events(&call("emit"), &[], &no_consts).unwrap());
         assert!(program.reach(&Events::of_name(Some("resize"))));
+    }
+
+    #[test]
+    fn a_dom_method_fires_its_own_events_and_no_other() {
+        // #428: each method fires what its steps fire before it returns.
+        let call = |field: &str| Expr::FieldAccess {
+            obj: Box::new(Expr::Var("x".into())),
+            field: field.into(),
+        };
+        let fires = |method: &str, event: &str| {
+            fired_events(&call(method), &[], &no_consts)
+                .is_some_and(|f| f.meets(&Events::of_name(Some(event))))
+        };
+        for (method, event) in [
+            ("reset", "reset"),
+            ("submit", "formdata"),
+            ("checkValidity", "invalid"),
+            ("reportValidity", "invalid"),
+            ("reportValidity", "focusin"),
+            ("showPopover", "beforetoggle"),
+            ("showModal", "focusin"),
+            ("close", "close"),
+            ("close", "beforetoggle"),
+            ("requestClose", "cancel"),
+            ("abort", "abort"),
+            ("abort", "loadend"),
+            ("open", "readystatechange"),
+            ("send", "load"),
+            ("print", "beforeprint"),
+            ("pushState", "navigate"),
+            ("replace", "popstate"),
+            ("execCommand", "input"),
+        ] {
+            assert!(fires(method, event), "{method} {event}");
+        }
+        for (method, event) in [
+            ("reset", "input"),
+            ("submit", "submit"),
+            ("close", "keydown"),
+            ("abort", "click"),
+            ("send", "message"),
+            ("pushState", "popstate"),
+            ("show", "toggle"),
+        ] {
+            assert!(!fires(method, event), "{method} {event}");
+        }
+        // Their events are queued: no dispatch.
+        for method in [
+            "select",
+            "setSelectionRange",
+            "play",
+            "pause",
+            "load",
+            "remove",
+        ] {
+            assert_eq!(
+                fired_events(&call(method), &[], &no_consts),
+                None,
+                "{method}"
+            );
+        }
+        assert!(fired_events(&Expr::Var("print".into()), &[], &no_consts).is_some());
+        assert!(
+            fired_by_write("hash").is_some_and(|f| f.meets(&Events::of_name(Some("popstate"))))
+        );
+        assert!(fired_by_write("location").is_some());
+        assert_eq!(fired_by_write("value"), None);
     }
 
     #[test]

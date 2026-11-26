@@ -411,9 +411,25 @@ impl<'a> Methods<'a> {
 /// joined into `out`: a call of `dispatchEvent`, of `emit` on a receiver,
 /// or of an element method that fires events before it returns
 /// ([`fired_events`](crate::engine::listeners::fired_events)), but a call of
-/// a module object's method ([`Methods`]).
+/// a module object's method ([`Methods`]); and a write that navigates
+/// ([`fired_by_write`](crate::engine::listeners::fired_by_write), #428).
 pub(crate) fn dispatches_events(cfg: &CFG, methods: &Methods<'_>, out: &mut Dispatches) {
     cfg.for_each_expr(&mut |e| expr_dispatches_events(e, methods, out));
+    for block in cfg.blocks.values() {
+        for stmt in &block.stmts {
+            let written = match stmt {
+                Stmt::MemberWrite {
+                    key: crate::ir::stmt::MemberKey::Field(field),
+                    ..
+                } => Some(field.as_str()),
+                Stmt::Assign { var, .. } if var == "location" => Some(var.as_str()),
+                _ => None,
+            };
+            if let Some(fired) = written.and_then(crate::engine::listeners::fired_by_write) {
+                out.add(&fired);
+            }
+        }
+    }
 }
 
 fn expr_dispatches_events(e: &Expr, methods: &Methods<'_>, out: &mut Dispatches) {

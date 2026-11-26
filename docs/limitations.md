@@ -773,9 +773,27 @@ carries an Error.
   form's navigation are queued by the Standard, so they run at an event's time. One premise: the
   Standard leaves a `label`'s activation to the platform, whose engines click its control and may
   focus it. Any other event name (a key, a pointer, `resize`, `scroll`, `storage`) is fired by no
-  click and no submission; the analysis does not model other methods that dispatch before they
-  return (`reset()`, `submit()`'s `formdata`, `reportValidity()`, `showPopover()`,
-  `showModal()`, `close()`), which stay unseen dispatches [#428](https://github.com/rboudrouss/reactant-analyzer/issues/428). React DOM's
+  click and no submission. The other DOM methods whose steps fire an event before they return
+  are dispatches of their own events, matched by name on any receiver
+  [#428](https://github.com/rboudrouss/reactant-analyzer/issues/428): `reset()` (`reset`),
+  `submit()` (`formdata`, a dialog's `beforetoggle`, a focus move), `checkValidity()` /
+  `reportValidity()` (`invalid`, a focus move), the popover methods and a dialog's `show()` /
+  `showModal()` (`beforetoggle`, a focus move), `close()` / `requestClose()` (`beforetoggle`,
+  `cancel`, a `CloseWatcher`'s `close`, `readystatechange`, a focus move), `abort()` (an
+  `AbortSignal`'s `abort`, an `XMLHttpRequest`'s or a `FileReader`'s `readystatechange`, `abort`,
+  `loadend`), `open()` / `send()` (an `XMLHttpRequest`'s `readystatechange`, `loadstart`, `load`,
+  `loadend`), `write()` / `writeln()` (`readystatechange`), `stop()`, `print()`, `pushState()` /
+  `replaceState()`, a `Location`'s `assign()` / `replace()` / `reload()`, the Navigation API's
+  `navigate()` / `reload()` / `updateCurrentEntry()` (the navigation events above), and
+  `execCommand()` (`beforeinput`, `input`, `copy`, `cut`, `paste`); a write of a `Location`
+  member that navigates (`href`, `hash`, `search`, `pathname`, …, `window.location = …`) is a
+  navigation too. A script a `document.write()` runs is code the analysis does not see. Methods
+  whose events the Standards queue — `select()`, a media element's `play()` / `pause()` /
+  `load()`, `postMessage()`, a `WebSocket`'s `close()`, `scrollIntoView()`, `requestFullscreen()`,
+  an `Animation`'s `finish()`, `history.back()` — fire nothing before they return; their
+  listeners then run on a later turn, which the analysis reads as an event's time: a loop through
+  such a queued event is not claimed
+  [#431](https://github.com/rboudrouss/reactant-analyzer/issues/431). React DOM's
   `onChange` table rests on one premise: the engine has the `input` event, which every engine
   React 19 supports has (React DOM takes a polyfill path that runs `onChange` on focus moves and
   keys only where it lacks it). A blurred control's `change` never runs `onChange`: React DOM

@@ -9,6 +9,35 @@ fn loop_claims(src: &str) -> usize {
     loop_severities(src).len()
 }
 
+/// Every Warning or Error row of `infinite-loop` on `App`, as its debug
+/// print (message and cycles).
+fn loop_rows(src: &str) -> Vec<String> {
+    use oxc_allocator::Allocator;
+    use oxc_parser::{ParseOptions, Parser};
+    use oxc_span::SourceType;
+
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, src, SourceType::tsx())
+        .with_options(ParseOptions::default())
+        .parse();
+    let path = std::path::Path::new("test.tsx");
+    let components = lower_program(&ret.program, src, path, &mut Default::default());
+    let r = analyze_program(
+        ComponentRegistry::from_components(components),
+        HookRegistry::new(),
+        RootStrategy::AllComponents,
+        &Config::default(),
+    );
+    let ctx = RuleCtx::new(&r, r.component_named("App").unwrap());
+    all_rules()
+        .iter()
+        .filter(|rule| rule.name() == "infinite-loop")
+        .flat_map(|rule| rule.check(&ctx))
+        .filter(|d| d.severity() != Severity::Info)
+        .map(|d| format!("{d:?}"))
+        .collect()
+}
+
 fn loop_severities(src: &str) -> Vec<Severity> {
     use oxc_allocator::Allocator;
     use oxc_parser::{ParseOptions, Parser};
@@ -94,6 +123,61 @@ fn a_listener_no_dispatch_of_the_program_fires_runs_only_on_events() {
     // A dispatched event the analysis cannot name may be any.
     let unnamed = "document.dispatchEvent(ev);";
     assert!(loop_claims(&listening_to("resize", unnamed)) > 0);
+}
+
+#[test]
+fn a_dom_method_that_dispatches_runs_the_listeners_of_its_own_events() {
+    // #428: a `reset()`, a dialog's `close()`, an `AbortController`'s
+    // `abort()`, a `location.hash` write fire their events before they
+    // return; a listener of another event stays a handler. (The oracle's
+    // jsdom does not run them all in a container no document holds: these
+    // readings are pinned here.)
+    for (event, trigger) in [
+        ("reset", "form.reset();"),
+        ("close", "dialog.close();"),
+        ("cancel", "dialog.requestClose();"),
+        ("beforetoggle", "el.showPopover();"),
+        ("invalid", "form.checkValidity();"),
+        ("formdata", "form.submit();"),
+        ("abort", "controller.abort();"),
+        ("readystatechange", "xhr.open(\"GET\", \"/x\");"),
+        ("beforeprint", "print();"),
+    ] {
+        assert!(
+            loop_claims(&listening_to(event, trigger)) > 0,
+            "{event} {trigger}"
+        );
+    }
+    // A navigation writes the URL store too, claimed as such: the listener's
+    // own cycle, through state `s`, is claimed besides, a keydown
+    // listener's is not.
+    let claims_s = |src: &str| loop_rows(src).iter().any(|d| d.contains("`s` →"));
+    for (event, trigger) in [
+        ("popstate", "location.hash = \"x\";"),
+        ("popstate", "window.location.assign(\"#x\");"),
+        ("navigate", "history.pushState(null, \"\", \"/x\");"),
+    ] {
+        assert!(claims_s(&listening_to(event, trigger)), "{event} {trigger}");
+        assert!(
+            !claims_s(&listening_to("keydown", trigger)),
+            "keydown {trigger}"
+        );
+    }
+    for (event, trigger) in [
+        ("keydown", "form.reset();"),
+        ("keydown", "dialog.close();"),
+        ("keydown", "controller.abort();"),
+        // (`history.pushState` and a `location` write are also store writes,
+        // claimed as such: no neighbour of theirs here.)
+        ("select", "input.select();"),
+        ("play", "video.play();"),
+    ] {
+        assert_eq!(
+            loop_claims(&listening_to(event, trigger)),
+            0,
+            "{event} {trigger}"
+        );
+    }
 }
 
 #[test]
