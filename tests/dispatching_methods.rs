@@ -181,6 +181,42 @@ fn a_dom_method_that_dispatches_runs_the_listeners_of_its_own_events() {
 }
 
 #[test]
+fn a_handler_a_spread_brings_to_a_host_element_is_a_listener() {
+    // #430: React calls a spread's `on*` members as it calls written ones.
+    let src = |props: &str, element: &str| {
+        format!(
+            r#"
+import {{ useEffect, useRef, useState }} from "react";
+export function App() {{
+  const [n, setN] = useState(0);
+  const ref = useRef<HTMLButtonElement>(null);
+  const props = {props};
+  useEffect(() => {{ ref.current?.click(); }});
+  return {element};
+}}
+"#
+        )
+    };
+    let button = "<button ref={ref} {...props}>{n}</button>";
+    assert!(loop_claims(&src("{ onClick: () => setN(n + 1) }", button)) > 0);
+    // A member React does not call is no listener.
+    assert_eq!(
+        loop_claims(&src(
+            "{ title: \"t\", describe: () => setN(n + 1) }",
+            button
+        )),
+        0
+    );
+    // A spread on a component element is the child's to call: unchanged.
+    let child = "<Child {...props} />";
+    let with_child = format!(
+        "{}\nfunction Child(p: {{ onClick?: () => void }}) {{ return <i>{{String(!!p)}}</i>; }}\n",
+        src("{ onClick: () => setN(n + 1) }", child)
+    );
+    assert_eq!(loop_claims(&with_child), 0);
+}
+
+#[test]
 fn a_click_or_a_submission_fires_what_activation_behaviour_fires_alone() {
     // #427: a click fires the `click` and what the activation behaviour of
     // any element fires before it returns — a checkbox's `input` and

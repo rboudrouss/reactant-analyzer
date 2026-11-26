@@ -744,8 +744,13 @@ carries an Error.
   [#277](https://github.com/rboudrouss/reactant-analyzer/issues/277),
   [#407](https://github.com/rboudrouss/reactant-analyzer/issues/407): every host element's `on*`
   prop whatever it holds, in any component (bubbling and capture reach ancestors, a ref handed
-  down reaches a child's element), every `addEventListener` argument and every package hook
-  argument timed as a listener. The target is resolved in one case: a `focus()` or `blur()` on
+  down reaches a child's element), every spread of a host element's props — one listener of any
+  event holding the `on*` members of the spread objects the analysis places, or everything the
+  spread value holds when it does not place every member (an object a hook or a package returns,
+  `{...rest}` of a component's props)
+  [#430](https://github.com/rboudrouss/reactant-analyzer/issues/430) —, every `addEventListener`
+  argument and every package hook argument timed as a listener. The target is resolved in one
+  case: a `focus()` or `blur()` on
   `r.current`, where `r` is a `useRef` the component binds only to its own host elements
   (`ref={r}`, and otherwise only `r.current` reads). Its focus-side events then reach no leaf
   element (no child but text, no spread, no `children`) that is not one of those elements, as

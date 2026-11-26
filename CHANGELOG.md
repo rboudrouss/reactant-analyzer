@@ -412,6 +412,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   it is called, as a `click()` does: an effect that resets a form whose
   `onReset` writes state, or aborts a controller whose signal's `abort`
   listener does, was silent though React loops (#428).
+- A handler a spread brings to a host element (`<button {...props}>`) is a
+  listener a dispatch reaches, as a written `onClick` is: the `on*` members
+  of the spread object when the analysis places it, else everything the
+  spread value holds. An effect that clicks such a button whose handler
+  writes state was silent though React loops (#430).
 - False Errors: a sync callback whose receiver may be empty
   (`(xs ?? []).forEach(() => setV(…))`), an unreadable deps argument on a
   mount-only effect, a memo over a fresh dependency, `frozen-initial-state`

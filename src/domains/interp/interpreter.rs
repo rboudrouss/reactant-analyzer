@@ -2217,8 +2217,31 @@ fn exec_callbacks_depth<T: Transfer>(
             run_conversions(transfer, expr, env, ctx, depth);
             if let Expr::ObjectLit { id, fields, .. } = props.peel_ts() {
                 for (i, (name, val)) in fields.iter().enumerate() {
-                    if crate::lowering::hook_extractor::invoked_prop(true, name) {
-                        escape_at(transfer, val, env, ctx, Some((*id, i)));
+                    if !crate::lowering::hook_extractor::invoked_prop(true, name) {
+                        continue;
+                    }
+                    // A spread hands React its operand's own members, and
+                    // React calls the `on*` ones (#430): those of the
+                    // objects the heap places, when it places every member
+                    // the operand may hold; else the whole value.
+                    match name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX) {
+                        true => match spread_handlers(transfer, val, env, ctx) {
+                            Some(handlers) => {
+                                for member in handlers {
+                                    let read = Expr::FieldAccess {
+                                        obj: Box::new(val.clone()),
+                                        field: member,
+                                    };
+                                    escape_at(transfer, &read, env, ctx, Some((*id, i)));
+                                }
+                            }
+                            None => {
+                                escape_at(transfer, val, env, ctx, Some((*id, i)));
+                            }
+                        },
+                        false => {
+                            escape_at(transfer, val, env, ctx, Some((*id, i)));
+                        }
                     }
                 }
             }
@@ -2235,6 +2258,43 @@ fn exec_callbacks_depth<T: Transfer>(
             None
         }
     }
+}
+
+/// The `on*` members a spread of `operand` on a host element hands React
+/// (#430), when the heap places every member the operand may hold: each of
+/// its sites is an object whose members are exactly the named ones (not
+/// open, no member under an unknown name, not held by code the analysis
+/// does not see, no synthetic key — a spread, a computed key, an accessor).
+/// `None` when it does not: then the whole value is handed.
+fn spread_handlers<T: Transfer>(
+    transfer: &T,
+    operand: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> Option<Vec<String>> {
+    let sites = alloc_literal(transfer, operand, env, ctx)?;
+    if sites.open || sites.ids.is_empty() {
+        return None;
+    }
+    let mut handlers: Vec<String> = Vec::new();
+    for id in &sites.ids {
+        let Some(HeapValue::Obj(obj)) = ctx.heap.get(*id) else {
+            return None;
+        };
+        if obj.open || obj.unseen || obj.others.is_some() {
+            return None;
+        }
+        for name in obj.named.keys() {
+            if crate::ir::expr::is_synthetic_key(name) {
+                return None;
+            }
+            if crate::lowering::hook_extractor::is_event_prop(name) && !handlers.contains(name) {
+                handlers.push(name.clone());
+            }
+        }
+    }
+    handlers.sort();
+    Some(handlers)
 }
 
 /// The construction body a `new` of `class` runs (#335), as a callee: the

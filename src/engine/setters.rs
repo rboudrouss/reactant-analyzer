@@ -3832,13 +3832,17 @@ impl<'a> SetterWalk<'a> {
                 // (#407), whatever it holds: a literal reified as a handler
                 // region, a setter, a prop. It hears the events React DOM
                 // runs it for; a seen child's prop, which the child may hand
-                // to any listener of its own, any event.
+                // to any listener of its own, any event. A spread of a host
+                // element's props brings `on*` members React calls as it
+                // calls written ones (#430): one listener of any event,
+                // holding what the relation says those members hold.
                 let event_prop = native && crate::lowering::hook_extractor::is_event_prop(name);
+                let spread = native && name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX);
                 let hears = match event_prop {
                     true => Events::of_prop(name),
                     false => Events::Any,
                 };
-                if event_prop {
+                if event_prop || spread {
                     self.hear((*id, i), val, None, hears.clone());
                     if let Some(l) = self.heard.positions.last_mut() {
                         l.element = Some((*id, leaf));
