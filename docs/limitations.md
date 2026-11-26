@@ -162,7 +162,11 @@ that writes it (see *Cross-file limits*).
   write, so no dispatch drops its row
   ([#439](https://github.com/rboudrouss/reactant-analyzer/issues/439)). Only React DOM's
   handlers are listeners by default: a host element's `on*` prop, and a component's prop where
-  the analysis runs the component, whose own bodies say when it calls it. A child component the
+  the analysis runs the component, whose own bodies say when it calls it. A component element's
+  JSX children are its `children` prop as the JSX runtime passes them, read as any named prop:
+  one child is the value itself (a function child is the function the component may call),
+  several are an array of them, the text React keeps included
+  ([#440](https://github.com/rboudrouss/reactant-analyzer/issues/440)). A child component the
   analysis does not see — a package's, an element value it does not resolve, a name several files
   define, a component rendering itself — may call what it is handed at any time, a render
   included: each prop is handed to unseen code, as an unknown callee's argument is, so a setter

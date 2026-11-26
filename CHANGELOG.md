@@ -336,6 +336,12 @@ on a program React settles; 323 oracle cases, none a known false negative.
   closure passed as JSX children, an object of callbacks) as a listener's
   write: no dispatch row held it, and a loop React runs got the green tick
   (#439).
+- A component element's JSX child is its `children` prop as React passes
+  it: one child is the value itself, several an array of them. A function
+  child (`<Form>{() => <X onChange={setC} />}</Form>`) the component calls
+  while it renders was read as an array, never run, and a loop through it was
+  silent; handed to a package's element it is now the Info hand-over, where
+  the array read made it a Warning (#440).
 - False Errors: a sync callback whose receiver may be empty
   (`(xs ?? []).forEach(() => setV(…))`), an unreadable deps argument on a
   mount-only effect, a memo over a fresh dependency, `frozen-initial-state`
