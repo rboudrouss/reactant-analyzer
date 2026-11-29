@@ -1,5 +1,4 @@
 // oracle: react=loop
-// oracle: known=fn
 // found by: oracle fuzz --seed 744441413, program 968 (fn)
 // React loops (render-budget) through App; no loop claim on them
 // The effect has no deps: it runs after every render and its last write is
