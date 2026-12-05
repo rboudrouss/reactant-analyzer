@@ -471,6 +471,7 @@ fn remap_hook_entry(entry: HookEntry, off: Offsets) -> HookEntry {
             binding,
             import_source,
             resolved_file,
+            callee,
             span,
         } => HookEntry::Custom {
             label: label + off.labels,
@@ -480,6 +481,7 @@ fn remap_hook_entry(entry: HookEntry, off: Offsets) -> HookEntry {
             binding,
             import_source,
             resolved_file,
+            callee,
             span,
         },
         HookEntry::Handler {

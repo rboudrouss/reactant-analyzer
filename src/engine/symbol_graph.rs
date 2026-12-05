@@ -417,6 +417,7 @@ mod tests {
             binding: None,
             import_source: None,
             resolved_file: Some(PathBuf::from("/lib/b.ts")),
+            callee: Default::default(),
             span: None,
         }];
         let graph = SymbolGraph::build(&[caller], &[h_a, h_b]);

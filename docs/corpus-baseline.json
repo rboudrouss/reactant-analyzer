@@ -1,6 +1,6 @@
 {
   "total": 6245,
-  "digest": "316ca1d37d850c8a2c2bbf7db05d1f1e94b10a75168702e8163d6c95dd3dbeba",
+  "digest": "edc638e11090b906b257014210ae91c97f32cc093bdc21cd34579e8d6d536562",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
@@ -93,7 +93,7 @@
       "setters": 2
     },
     "shadcn-admin": {
-      "infos": 379,
+      "infos": 383,
       "hand_overs": 17,
       "setters": 32
     },

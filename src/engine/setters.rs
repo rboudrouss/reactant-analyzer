@@ -1216,6 +1216,25 @@ pub(crate) fn must_state_vals(
         .collect()
 }
 
+/// The same must reading of `memo_val_labels`: the names the render binds to
+/// a memo's or a callback's value on every path. A name one path binds to the
+/// memo and another to a new literal (`m ?? {}`) holds their join, which may
+/// be fresh at every render (#444).
+pub(crate) fn must_memo_vals(
+    render_cfg: &CFG,
+    scopes: &[(&[Var], &CFG)],
+) -> HashMap<Var, HookLabel> {
+    resolve_setter_aliases(render_cfg, &memo_val_labels(render_cfg))
+        .into_iter()
+        .filter(|(v, l)| {
+            matches!(
+                crate::ir::bindings::must_binding(&Expr::Var(v.clone()), render_cfg, scopes),
+                Some(Expr::MemoVal(m) | Expr::CallbackVal(m)) if m == l
+            )
+        })
+        .collect()
+}
+
 /// The alias closure itself, for any fact keyed by a name: `let a = b` / `a = b`
 /// with `b` in the map gives `a` the same entry, chains included. A name
 /// already in the map keeps its own entry.

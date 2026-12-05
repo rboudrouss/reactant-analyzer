@@ -342,6 +342,7 @@ mod tests {
             binding: None,
             import_source: None,
             resolved_file: None,
+            callee: Default::default(),
             span: None,
         };
         let modal = component_rendering_child("useModalBody", "Modal").render_cfg;

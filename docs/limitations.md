@@ -529,9 +529,10 @@ that writes it (see *Cross-file limits*).
   [#294](https://github.com/rboudrouss/reactant-analyzer/issues/294),
   [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298)). So may a dep that is a new
   reference on one path and something else on another — `imported ?? {}`, `prop || []`,
-  `c ? CONST : {}`, or a memo such a dep recomputes whose body allocates — though nothing it is
-  computed from moved
-  [#304](https://github.com/rboudrouss/reactant-analyzer/issues/304), and an element read whose
+  `c ? CONST : {}`, `memo ?? {}`, or a memo such a dep recomputes whose body allocates — though
+  nothing it is computed from moved
+  [#304](https://github.com/rboudrouss/reactant-analyzer/issues/304),
+  [#444](https://github.com/rboudrouss/reactant-analyzer/issues/444), and an element read whose
   index or key may select such an element (`arr[c ? 1 : 0]` over `[CONST, {}]`), off a name or
   directly off a literal
   [#307](https://github.com/rboudrouss/reactant-analyzer/issues/307). A callback that only
@@ -663,7 +664,10 @@ carries an Error.
   bound only to those); a prop, a context value or a hook result — through a destructuring
   default too — is a possible loop, a Warning, even when the parent does re-render at every
   commit. A default counts as allocated where the prop holds no reference
-  [#309](https://github.com/rboudrouss/reactant-analyzer/issues/309).
+  [#309](https://github.com/rboudrouss/reactant-analyzer/issues/309), but not as a memo's
+  dep: the memo recomputes at every render only on a dep allocated as a reference at every
+  one, so a memo over a defaulted prop is a possible loop
+  [#446](https://github.com/rboudrouss/reactant-analyzer/issues/446).
 - **An effect loop is an Error only when nothing in the batch can undo it.** React re-renders on
   the last value a batch leaves in the slot, and the engine does not order the writes of one batch
   (two effects, a layout effect and the passive effects React flushes before its re-render, a
@@ -783,7 +787,11 @@ carries an Error.
   revive each other's guard — and reads a guard inside a callback the render runs synchronously
   (`[1].forEach(() => { if (n !== 1) setN(1); })`) in the env of the callback's run
   [#269](https://github.com/rboudrouss/reactant-analyzer/issues/269); a callback handed to a
-  callee with no timing summary keeps its hand-over row. The compared expression must hold across the
+  callee with no timing summary keeps its hand-over row. A render-phase update re-renders whatever
+  it stores, so only a dead guard ends it, and an updater's guard is read under its return
+  ([#443](https://github.com/rboudrouss/reactant-analyzer/issues/443)); an argument that may be a
+  function the walk does not prove a literal (`c ? (p) => 0 : (p) => 0`, a prop) is still read as
+  the reference it is ([#455](https://github.com/rboudrouss/reactant-analyzer/issues/455)). The compared expression must hold across the
   passes: a literal, a prop, a slot no render write moves, or a builtin the purity table knows
   over those; a call of a function the analysis does not see (an import, a `RegExp`'s `exec`, a
   prop's method) keeps the Warning, and so does a name of a callback's own scope
@@ -1186,9 +1194,14 @@ member call (`api.useQuery()`) resolves through the import of its receiver
 binding or namespace, at the root of any member chain, is that package's hook,
 a namespace import of a program file that file's export. A receiver no import
 settles (a local or module object, a prop, `this`, a member of a program
-file's named import) is still a call with no import, bound to the one program
-hook of that name, whose body may not be what the receiver holds
-[#451](https://github.com/rboudrouss/reactant-analyzer/issues/451).
+file's named import, a name a scope binds over an import of that name) runs
+the one program hook of that name or code the analysis does not see, a choice
+made once per run: the body's own loops are reported, as Warnings, and its
+result is joined with what unseen code may return, which the analysis does not
+narrow even where the receiver surely holds that hook (`const api = { useLoop
+}`) [#451](https://github.com/rboudrouss/reactant-analyzer/issues/451). A call
+through such a receiver inside a hook value's body (#344) or an optional chain
+(`api?.useX()`) still reads a same-named import as the receiver.
 
 Discovery is the sole producer of analyzed files, so on a **narrowed** run
 (`reactant check src/features`) an import resolved outside the named paths is

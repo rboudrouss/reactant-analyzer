@@ -1,13 +1,11 @@
 // oracle: react=loop
-// oracle: known=fn
 // found by: oracle fuzz --seed 901071047, program 425 (fn), shrunk then reduced by hand; also seeds 210657794 (91, 569) and 502890289 (92, `m2 || { v: 0 }`)
-// React loops (render-budget) through App; no loop claim on them
+// React loops (render-budget) through App; an infinite-loop Error since #444 (silent before: fn)
 // `m1 ?? { v: 0 }` is a new object at every render, so the effect re-runs and
-// writes after each one. A `useMemo` value on one side of the fallback is read
-// as keeping the whole value stable: the same with `0 ? m1 : { v: 0 }` and
-// `(0 ? m1 : null) ?? { v: 0 }`, and with a plain `s0 + 1` write. A constant,
-// a state value or `ref.current` in place of the memo keeps the claim (an
-// Error or a Warning); a memoized fallback settles.
+// writes after each one. `or2` lowers to two bindings of one temporary, the
+// memo and the object: a first-wins alias table read it as the memo, held
+// while the memo's deps hold. A name is the memo's value only when every
+// path binds it to the memo; here it is the join, and the memo is `null`.
 import { useState, useEffect, useMemo } from "react";
 
 export function App() {

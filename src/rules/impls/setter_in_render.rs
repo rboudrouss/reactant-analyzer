@@ -352,11 +352,14 @@ impl SetterInRender {
             // render-pass write: with two, the next render reads whichever
             // ran last. The guards are the write's own: the render's, or
             // those of a closure the render runs synchronously
-            // (`[1].forEach(() => { if (n !== 1) setN(1); })`, #269).
+            // (`[1].forEach(() => { if (n !== 1) setN(1); })`, #269). A
+            // render-phase update re-renders whatever it stores, so only a
+            // dead guard ends it: what an updater stores is its return
+            // (#443).
             if proof.is_none()
                 && sync
                 && w.owner.is_none()
-                && let Some(arg) = w.written.expr.as_ref()
+                && w.written.expr.is_some()
                 && let Some((site, bid)) = w.own
                 && sole_render_writer(result, component, w.slot)
             {
@@ -369,8 +372,8 @@ impl SetterInRender {
                         &state_vals,
                         &members,
                         w.slot,
-                        &eval_in_exit_env(arg, comp_result),
-                        Some(arg),
+                        &w.written.stored_value(|e| eval_in_exit_env(e, comp_result)),
+                        w.written.stored_expr(),
                         &|e| between.holds(e, render, &|x| eval_in_exit_env(x, comp_result)),
                         &comp_result.exit_env(),
                         &mut |e| eval_in_exit_env(e, comp_result),
@@ -378,7 +381,7 @@ impl SetterInRender {
                     Some(site) => settles_in_closure(
                         comp_result,
                         (site, bid),
-                        arg,
+                        &w.written,
                         w.slot,
                         &state_vals,
                         &members,
@@ -974,9 +977,10 @@ fn assigned_names(
     out
 }
 
-/// The write storing `arg` into slot `label` at block `block` of the closure
-/// at `site`, which the render runs synchronously, settles: its guards there
-/// die once the value sits in the slot ([`converges_once_written`], #269).
+/// The write storing `written` into slot `label` at block `block` of the
+/// closure at `site`, which the render runs synchronously, settles: its
+/// guards there die once the value sits in the slot
+/// ([`converges_once_written`], #269).
 ///
 /// The closure runs at its call, in the render, so what it captures is what
 /// the render's names hold there. The env is the render's exit env, read only
@@ -989,7 +993,7 @@ fn assigned_names(
 fn settles_in_closure(
     comp: &crate::engine::AnalysisResult<crate::domains::StateValue>,
     (site, block): (crate::ir::types::ExprId, BlockId),
-    arg: &Expr,
+    written: &crate::engine::Written,
     label: HookLabel,
     slots: &HashMap<Var, crate::engine::guards::SlotPath>,
     members: &crate::engine::guards::MemberWrites<'_>,
@@ -997,6 +1001,9 @@ fn settles_in_closure(
     between: &Between<'_>,
 ) -> bool {
     let Some(body) = comp.calls.body(site) else {
+        return false;
+    };
+    let Some(arg) = written.expr.as_ref() else {
         return false;
     };
     // Its parameters: the literal's, where the component writes it.
@@ -1037,15 +1044,15 @@ fn settles_in_closure(
         )
     };
     let mut heap = comp.heap.clone();
-    let written = value(arg, &mut heap);
+    let stored = written.stored_value(|e| value(e, &mut heap));
     converges_once_written(
         body,
         block,
         &slots,
         members,
         label,
-        &written,
-        Some(arg),
+        &stored,
+        written.stored_expr(),
         &|e| between.holds(e, body, &|x| value(x, &mut comp.heap.clone())),
         &env,
         &mut |e| value(e, &mut heap),

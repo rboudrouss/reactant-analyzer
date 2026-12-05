@@ -986,6 +986,7 @@ pub fn rename_hook_entry(entry: HookEntry, ren: &HashMap<Var, Var>) -> HookEntry
             binding,
             import_source,
             resolved_file,
+            callee,
             span,
         } => HookEntry::Custom {
             label,
@@ -995,6 +996,7 @@ pub fn rename_hook_entry(entry: HookEntry, ren: &HashMap<Var, Var>) -> HookEntry
             binding: binding.map(|b| rename_one(ren, &b)),
             import_source,
             resolved_file,
+            callee,
             span,
         },
     }
@@ -1267,6 +1269,7 @@ mod tests {
                 binding: None,
                 import_source: None,
                 resolved_file: None,
+                callee: Default::default(),
                 span: None,
             },
         ];

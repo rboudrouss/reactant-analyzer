@@ -337,6 +337,25 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A guarded functional updater in the render (`if (!s) setS((p) => 0)`,
+  `!s && setS(reset)`) settles only when its return kills the guard: the
+  proof read the function as the value stored, and a loop React runs was
+  silent. It is a `setter-in-render` Warning (#443).
+- An effect or memo dep that joins a `useMemo` or `useCallback` value with
+  a fresh fallback (`m ?? { v: 0 }`, `m || {}`) is read as the join, not as
+  the memo: a loop React runs was silent. It is an `infinite-loop` Error
+  when the memo is surely nullish, a Warning when it may be (#444).
+- False Error: a memo or callback over a prop the parent allocates and a
+  primitive dep (`useMemo(() => ({}), [p0, s1])`) was certified new at every
+  render of the child, because the primitive holds no reference. A primitive
+  dep is the same value at each render: the effect over it is a Warning
+  (#446).
+- A member hook call whose receiver no import settles (`api.useX()` over a
+  module object, `props.useX()`, a local or a prop shadowing a namespace
+  import) runs the program hook of that name or code the analysis does not
+  see: its result is the join of the two, and a loop through what the
+  receiver holds was silent. The program hook's own loops stay reported, as
+  Warnings (#451).
 - An array method's callback the analysis does not run as a body of the
   program (`[setN].map(bump)` with `bump` a module function, an import or a
   prop, or a callback past the inlining budget) is handed the receiver's

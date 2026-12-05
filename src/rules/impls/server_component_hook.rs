@@ -227,6 +227,7 @@ mod tests {
             binding: None,
             import_source: import_source.map(str::to_string),
             resolved_file: None,
+            callee: Default::default(),
             span: None,
         }
     }

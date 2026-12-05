@@ -119,6 +119,31 @@ fn a_guard_settles_only_on_the_values_its_write_reads() {
     );
 }
 
+/// #443: a render-phase update re-renders whatever it stores, so a guarded
+/// write ends only when its guard dies under what the slot then holds. An
+/// updater stores its return, never the function: `(p) => 0` keeps `!n`
+/// true, inline, bound to a name, under `&&` or `?:`, or in a closure the
+/// render runs. One that returns a value the guard refuses settles.
+#[test]
+fn an_updater_settles_on_what_it_returns() {
+    for body in [
+        "if (!n) setN((p) => 0);",
+        "!n && setN((p) => 0);",
+        "n ? 0 : setN((p) => 0);",
+        "const up = (p: number) => 0; if (!n) setN(up);",
+        "[1].forEach(() => { if (!n) setN((p) => 0); });",
+    ] {
+        assert_eq!(levels(body), ["warning"], "{body}");
+    }
+    for body in [
+        "if (!n) setN((p) => 1);",
+        "!n && setN((p) => 1);",
+        "[1].forEach(() => { if (!n) setN((p) => 1); });",
+    ] {
+        assert!(levels(body).is_empty(), "{body}: {:?}", levels(body));
+    }
+}
+
 /// #331: `n !== x` dies once `x` sits in the slot only when the next pass
 /// computes the same `x`. A value read off the slot, a name some function
 /// assigns, a memo of the slot, a call that may return another value, or a

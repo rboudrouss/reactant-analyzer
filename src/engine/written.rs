@@ -65,12 +65,13 @@ pub enum Change {
 pub struct Written {
     pub change: Change,
     /// The abstract value stored. A functional updater stores its return
-    /// value, approximated as a fresh reference: the proofs only ever read
-    /// the reference part, and a fresh-returning updater stores a truthy,
-    /// non-null one.
+    /// value, read off its returns without an env.
     pub value: StateValue,
     /// The argument as written, `None` for a bare `setX()`.
     pub expr: Option<Expr>,
+    /// React calls the argument: it is an updater, and the slot holds its
+    /// return (`value`), never the function `expr` spells (#443).
+    pub applied: bool,
     /// The write stores a value the slot held at some render: its own read,
     /// current or stale (`setX(x)` in a cleanup, a timer, a handler), or an
     /// updater's identity `p => p`. A slot every write of which does so
@@ -102,6 +103,7 @@ impl Written {
             change,
             value: self.value.join(&other.value),
             expr: None,
+            applied: false,
             own_read: self.own_read && other.own_read,
             step: None,
         }
@@ -115,6 +117,18 @@ impl Written {
             && self.expr.is_none()
             && self.step.is_none()
             && self.value == StateValue::top()
+    }
+
+    /// The argument as the value the slot holds after the write, for a proof
+    /// that compares the slot against that spelling: none for an updater.
+    pub fn stored_expr(&self) -> Option<&Expr> {
+        self.expr.as_ref().filter(|_| !self.applied)
+    }
+
+    /// What the slot holds after the write, `eval` reading the argument
+    /// where the proof stands: the argument's value, or an updater's return.
+    pub fn stored_value(&self, eval: impl FnOnce(&Expr) -> StateValue) -> StateValue {
+        self.stored_expr().map_or_else(|| self.value.clone(), eval)
     }
 }
 
@@ -160,6 +174,7 @@ pub fn classify(
             change: Change::Once,
             value: StateValue::undefined(),
             expr: None,
+            applied: false,
             own_read: false,
             step: None,
         };
@@ -171,8 +186,24 @@ pub fn classify(
         change,
         value,
         expr: expr.clone(),
+        applied: true,
         step,
     };
+    // A function argument is an updater, whatever the walk could certify
+    // from where it stood: React calls it, and the slot holds its return.
+    if let (
+        Updater::Unknown,
+        Some(Expr::FnLit {
+            params, body_cfg, ..
+        }),
+    ) = (updater, bound(arg))
+    {
+        return returned(
+            returns_change(&body_cfg, &params),
+            returns_value(&body_cfg),
+            returns_step(&body_cfg, &params),
+        );
+    }
     match (arg, updater) {
         (
             Expr::FnLit {
@@ -196,31 +227,24 @@ pub fn classify(
         ),
         (other, Updater::Unknown) => {
             let value = value_of(other);
-            let step = match bound(other) {
-                // A function argument is an updater, whatever the walk could
-                // certify from where it stood: React calls it.
-                Some(Expr::FnLit {
-                    params, body_cfg, ..
-                }) => returns_step(&body_cfg, &params),
-                // A closure of an older render reads that render's value
-                // (#205): its read moved by a step is no step from what the
-                // slot holds. A name steps as the expression it is bound to,
-                // its operands read as written: one reassigned since holds
-                // another value.
-                held => own_slot
-                    .filter(|_| reads_committed_state(phase))
-                    .and_then(|slot| {
-                        let is_read = |e: &Expr| must_read(e) == Some(slot);
-                        match held {
-                            Some(held) => step_of(&held, &is_read, &StateValue::from_init),
-                            None => step_of(other, &is_read, &value_of),
-                        }
-                    }),
-            };
+            // A closure of an older render reads that render's value (#205):
+            // its read moved by a step is no step from what the slot holds. A
+            // name steps as the expression it is bound to, its operands read
+            // as written: one reassigned since holds another value.
+            let step = own_slot
+                .filter(|_| reads_committed_state(phase))
+                .and_then(|slot| {
+                    let is_read = |e: &Expr| must_read(e) == Some(slot);
+                    match bound(other) {
+                        Some(held) => step_of(&held, &is_read, &StateValue::from_init),
+                        None => step_of(other, &is_read, &value_of),
+                    }
+                });
             Written {
                 change: value_change(&value, identity),
                 value,
                 expr,
+                applied: false,
                 own_read,
                 step,
             }
@@ -301,6 +325,7 @@ pub fn dispatched(reducer: &Reducer) -> Written {
                 change,
                 value: returns_value(body),
                 expr: None,
+                applied: false,
                 own_read: change == Change::Never,
                 step: None,
             }
@@ -309,6 +334,7 @@ pub fn dispatched(reducer: &Reducer) -> Written {
             change: Change::May,
             value: StateValue::top(),
             expr: None,
+            applied: false,
             own_read: false,
             step: None,
         },
@@ -323,6 +349,7 @@ pub fn carried() -> Written {
         change: Change::May,
         value: StateValue::top(),
         expr: None,
+        applied: false,
         own_read: false,
         step: None,
     }

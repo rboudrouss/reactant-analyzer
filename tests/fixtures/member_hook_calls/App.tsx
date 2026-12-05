@@ -71,3 +71,42 @@ export function ProgramObject() {
   const v = api.useLoop();
   return <p>{v}</p>;
 }
+
+const pkg = { useThing: trpc.useThing };
+
+export function PackageInObject() {
+  const [n, setN] = useState(0);
+  const v = pkg.useThing();
+  useEffect(() => {
+    setN((x) => x + 1);
+  }, [v]);
+  return <p>{n}</p>;
+}
+
+export function PropReceiver({ hooks }: { hooks: { useThing: () => unknown } }) {
+  const [n, setN] = useState(0);
+  const v = hooks.useThing();
+  useEffect(() => {
+    setN((x) => x + 1);
+  }, [v]);
+  return <p>{n}</p>;
+}
+
+export function PropShadowsNamespace({ h }: { h: { useConst: () => unknown } }) {
+  const [n, setN] = useState(0);
+  const v = h.useConst();
+  useEffect(() => {
+    setN((x) => x + 1);
+  }, [v]);
+  return <p>{n}</p>;
+}
+
+export function LocalShadowsNamespace() {
+  const [n, setN] = useState(0);
+  const h = (globalThis as any).lib;
+  const v = h.useConst();
+  useEffect(() => {
+    setN((x) => x + 1);
+  }, [v]);
+  return <p>{n}</p>;
+}

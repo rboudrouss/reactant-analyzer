@@ -165,7 +165,8 @@ pub struct WriteSite<'a> {
     pub convergent: bool,
     /// The value the write leaves in the slot.
     pub value: &'a StateValue,
-    /// Argument 0 as written.
+    /// Argument 0 as written, when it is what the write leaves in the slot
+    /// ([`Written::stored_expr`](crate::engine::Written::stored_expr)).
     pub expr: Option<&'a Expr>,
 }
 
@@ -424,6 +425,8 @@ pub struct LoopFacts<'a> {
     /// The names some render binding ties to a slot's read: a may reading,
     /// for what may move.
     pub state_vals: HashMap<Var, HookLabel>,
+    /// The names the render binds to a memo's value on every path: a must
+    /// reading, for what holds while the memo does (#444).
     pub memo_vals: HashMap<Var, HookLabel>,
     /// The deps of each memo and callback whose list is exact.
     pub memo_deps: HashMap<HookLabel, &'a [Expr]>,
@@ -446,7 +449,9 @@ pub struct LoopFacts<'a> {
 
 impl<'a> LoopFacts<'a> {
     pub fn of(comp: &'a crate::engine::AnalysisResult<StateValue>, written: &HashSet<Var>) -> Self {
-        use crate::engine::setters::{memo_val_labels, resolve_setter_aliases, state_val_labels};
+        use crate::engine::setters::{
+            must_alias_scopes, must_memo_vals, resolve_setter_aliases, state_val_labels,
+        };
         let cfg = &comp.render_cfg;
         let bodies = || comp.hooks.iter().filter_map(HookEntry::body_cfg);
         let mut mutated = written.clone();
@@ -476,7 +481,7 @@ impl<'a> LoopFacts<'a> {
         LoopFacts {
             render_lets: let_bindings(cfg),
             state_vals: resolve_setter_aliases(cfg, &state_val_labels(cfg)),
-            memo_vals: resolve_setter_aliases(cfg, &memo_val_labels(cfg)),
+            memo_vals: must_memo_vals(cfg, &must_alias_scopes(cfg, &comp.hooks)),
             memo_deps: comp
                 .hooks
                 .iter()
