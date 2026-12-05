@@ -1,12 +1,11 @@
 // oracle: react=converges
-// oracle: known=error-unsound
 // found by: oracle fuzz --seed 351439869, program 222 (error-unsound), shrunk then reduced by hand
-// React settles; error infinite-loop on C0
+// React settles; a Warning on C0 since #446 (an Error before: error-unsound)
 // `p0` is a fresh object per render of App, which renders once; `s1` is never
 // written. So the memo is stable across C0's re-render and the effect runs
-// once. A memo over `[p0]` alone, or the effect over `[p0, s1]` directly, is a
-// Warning; the memo over both deps is certified (an Error). Same on main at
-// 872b016 and with `useCallback`. Next to #199.
+// once. The proof that the memo recomputes at every render of C0 took `s1`
+// as a dep new at each, because it holds no reference: a number is the same
+// value at every render.
 import { useState, useEffect, useMemo } from "react";
 
 function C0({ p0 }) {

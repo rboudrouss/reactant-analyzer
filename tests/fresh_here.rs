@@ -65,3 +65,23 @@ fn a_default_the_child_allocates_is_a_certain_loop() {
 fn a_builtin_allocation_is_a_certain_loop() {
     assert_eq!(loop_level("DepMapped").as_deref(), Some("error"));
 }
+
+/// #446: a memo over a prop the parent allocates and a number nothing
+/// writes recomputes when the parent renders, not at every render of the
+/// child: React settles (`memo-over-parent-literal-and-state-dep`). A dep
+/// the child allocates recomputes it at every render: a certain loop.
+#[test]
+fn a_memo_recomputes_at_every_render_only_on_a_dep_new_at_each() {
+    assert_eq!(
+        loop_level("MemoOverPropAndState").as_deref(),
+        Some("warning")
+    );
+    assert_eq!(
+        loop_level("CallbackOverPropAndState").as_deref(),
+        Some("warning")
+    );
+    assert_eq!(
+        loop_level("MemoOverStateAndLiteral").as_deref(),
+        Some("error")
+    );
+}

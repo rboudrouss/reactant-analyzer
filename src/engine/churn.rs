@@ -2017,6 +2017,14 @@ struct Allocated<'a> {
 
 impl<'a> Allocated<'a> {
     fn fresh(&self, e: &'a Expr, scope: &'a CFG, depth: usize) -> bool {
+        self.allocated(e, scope, depth, true)
+    }
+
+    /// [`Self::fresh`]; `unheld`: a render name that holds no reference
+    /// where it runs counts, as no input's value. Not for a memo's dep: the
+    /// memo recomputes at every run only on a dep that is a new reference at
+    /// every run, and a primitive is the same value at each one (#446).
+    fn allocated(&self, e: &'a Expr, scope: &'a CFG, depth: usize, unheld: bool) -> bool {
         if depth == 0 {
             return false;
         }
@@ -2032,25 +2040,27 @@ impl<'a> Allocated<'a> {
                 returns_no_input(fn_, &mut |o| self.kind(o, scope, next)),
                 None | Some(Kind::Str)
             ),
-            Expr::FieldAccess { obj, field } => self.read(obj, field, scope, next),
+            Expr::FieldAccess { obj, field } => self.read(obj, field, scope, next, unheld),
             Expr::IndexAccess { arr, idx } => {
                 let key = match idx.peel_ts() {
                     Expr::Lit(Prim::Int(i)) => i.to_string(),
                     Expr::Lit(Prim::String(s)) => s.to_string(),
                     _ => return false,
                 };
-                self.read(arr, &key, scope, next)
+                self.read(arr, &key, scope, next, unheld)
             }
             Expr::MemoVal(l) | Expr::CallbackVal(l) => {
                 self.memos.get(l).is_some_and(|(body, deps)| {
-                    deps.iter().any(|d| self.fresh(d, self.render, next))
+                    deps.iter()
+                        .any(|d| self.allocated(d, self.render, next, false))
                         && body.is_none_or(|b| self.returns_fresh(b, next))
                 })
             }
             Expr::Var(v) => self.bindings(v, scope).is_some_and(|(in_render, rhss)| {
                 !rhss.is_empty()
                     && rhss.iter().all(|&(at, rhs, s)| {
-                        self.fresh(rhs, s, next) || (in_render && (self.no_reference)(at, rhs))
+                        self.allocated(rhs, s, next, unheld)
+                            || (unheld && in_render && (self.no_reference)(at, rhs))
                     })
             }),
             _ => false,
@@ -2104,9 +2114,9 @@ impl<'a> Allocated<'a> {
     /// Is the read of a constant `key` of `e` allocated afresh: the member as
     /// written, or a call of the getter it is read through (#321), every
     /// return of which is.
-    fn read(&self, e: &'a Expr, key: &str, scope: &'a CFG, depth: usize) -> bool {
+    fn read(&self, e: &'a Expr, key: &str, scope: &'a CFG, depth: usize, unheld: bool) -> bool {
         self.member(e, key, scope, depth)
-            .is_some_and(|(m, s)| self.fresh(m, s, depth))
+            .is_some_and(|(m, s)| self.allocated(m, s, depth, unheld))
             || self
                 .getter(e, key, scope, depth)
                 .is_some_and(|body| self.returns_fresh(body, depth))

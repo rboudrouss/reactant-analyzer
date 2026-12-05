@@ -345,6 +345,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   a fresh fallback (`m ?? { v: 0 }`, `m || {}`) is read as the join, not as
   the memo: a loop React runs was silent. It is an `infinite-loop` Error
   when the memo is surely nullish, a Warning when it may be (#444).
+- False Error: a memo or callback over a prop the parent allocates and a
+  primitive dep (`useMemo(() => ({}), [p0, s1])`) was certified new at every
+  render of the child, because the primitive holds no reference. A primitive
+  dep is the same value at each render: the effect over it is a Warning
+  (#446).
 - An array method's callback the analysis does not run as a body of the
   program (`[setN].map(bump)` with `bump` a module function, an import or a
   prop, or a callback past the inlining budget) is handed the receiver's

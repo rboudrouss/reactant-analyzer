@@ -664,7 +664,10 @@ carries an Error.
   bound only to those); a prop, a context value or a hook result — through a destructuring
   default too — is a possible loop, a Warning, even when the parent does re-render at every
   commit. A default counts as allocated where the prop holds no reference
-  [#309](https://github.com/rboudrouss/reactant-analyzer/issues/309).
+  [#309](https://github.com/rboudrouss/reactant-analyzer/issues/309), but not as a memo's
+  dep: the memo recomputes at every render only on a dep allocated as a reference at every
+  one, so a memo over a defaulted prop is a possible loop
+  [#446](https://github.com/rboudrouss/reactant-analyzer/issues/446).
 - **An effect loop is an Error only when nothing in the batch can undo it.** React re-renders on
   the last value a batch leaves in the slot, and the engine does not order the writes of one batch
   (two effects, a layout effect and the passive effects React flushes before its re-render, a
