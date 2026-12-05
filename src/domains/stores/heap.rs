@@ -521,6 +521,22 @@ impl Heap {
                 .all(|id| matches!(self.get(*id), Some(HeapValue::Obj(_))))
     }
 
+    /// May `value`, placed at `sites`, be a function the analysis knows of
+    /// (#455): a setter it names, or a site that is a closure or a class's
+    /// value? The reference kind covers objects and functions alike, so a
+    /// reference no site places is not read as one, nor is ⊤: what they are
+    /// lies beyond the heap (#458).
+    pub fn may_be_function(&self, value: &StateValue, sites: Option<&Sites>) -> bool {
+        !value.setters().is_empty()
+            || sites.is_some_and(|s| {
+                s.ids.iter().any(|id| match self.get(*id) {
+                    Some(HeapValue::Obj(o)) => o.named.contains_key(crate::ir::expr::CONSTRUCT_KEY),
+                    Some(HeapValue::Fn { .. }) => true,
+                    None => false,
+                })
+            })
+    }
+
     /// Is every object `sites` may name an array, and nothing else (#336,
     /// #312)?
     pub fn arrays(&self, sites: &Sites) -> bool {

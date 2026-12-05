@@ -2259,6 +2259,7 @@ pub(crate) fn collect_slot_writers(
                         |e| (!reads_hidden(e)).then(|| must_read(e)).flatten(),
                         |e| envs.eval(region, cfg, at, e, &hides),
                         |e| (!reads_hidden(e)).then(|| bound(e, at)).flatten(),
+                        |e| envs.may_call(region, cfg, at, e, &hides),
                     ),
                 };
                 if written.expr.as_ref().is_some_and(reads_hidden) {

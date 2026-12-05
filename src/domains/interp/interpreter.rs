@@ -1824,7 +1824,19 @@ fn write_one_slot<T: Transfer>(
                 bind_params(&mut sub_env, params, Args::exactly(&given));
                 run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1).ret
             }
-            Some(a) => transfer.eval_expr(a, env, ctx),
+            // Any other function React calls too, and what it returns no run
+            // here bounds (#455).
+            Some(a) => {
+                let value = transfer.eval_expr(a, env, ctx);
+                let sites = alloc_literal(transfer, a, env, ctx);
+                let called = value
+                    .as_state_value()
+                    .is_none_or(|v| ctx.heap.may_be_function(&v, sites.as_ref()));
+                match called {
+                    true => T::Domain::top(),
+                    false => value,
+                }
+            }
             None => T::Domain::top(),
         },
     };

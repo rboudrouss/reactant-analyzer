@@ -800,9 +800,14 @@ carries an Error.
   [#269](https://github.com/rboudrouss/reactant-analyzer/issues/269); a callback handed to a
   callee with no timing summary keeps its hand-over row. A render-phase update re-renders whatever
   it stores, so only a dead guard ends it, and an updater's guard is read under its return
-  ([#443](https://github.com/rboudrouss/reactant-analyzer/issues/443)); an argument that may be a
-  function the walk does not prove a literal (`c ? (p) => 0 : (p) => 0`, a prop) is still read as
-  the reference it is ([#455](https://github.com/rboudrouss/reactant-analyzer/issues/455)). The compared expression must hold across the
+  ([#443](https://github.com/rboudrouss/reactant-analyzer/issues/443)); any other argument the
+  heap places at a closure (`c ? (p) => 0 : (p) => 0`, `fs[0]`, a prop where the parent's context
+  places it), or that may be a setter, stores anything, since React calls it
+  ([#455](https://github.com/rboudrouss/reactant-analyzer/issues/455)). The value domain's
+  reference kind covers objects and functions alike, so a reference no site places — a prop in the
+  child's own analysis, a call's result, a module `const`, a slot's read — is still read as the
+  value stored, which is wrong when it is a function
+  ([#458](https://github.com/rboudrouss/reactant-analyzer/issues/458)). The compared expression must hold across the
   passes: a literal, a prop, a slot no render write moves, or a builtin the purity table knows
   over those; a call of a function the analysis does not see (an import, a `RegExp`'s `exec`, a
   prop's method) keeps the Warning, and so does a name of a callback's own scope

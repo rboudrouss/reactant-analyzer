@@ -144,6 +144,23 @@ fn an_updater_settles_on_what_it_returns() {
     }
 }
 
+/// #455: an argument that may be a function is called by React, which
+/// stores what it returns, so the guard is not read under the function: a
+/// choice of two updaters, an array's entry. An object literal is no
+/// function: it is what the slot holds, and its guard dies.
+#[test]
+fn an_argument_that_may_be_a_function_stores_what_it_returns() {
+    for body in [
+        "const up = props.c ? (p: number) => 0 : (p: number) => 0; if (!n) setN(up);",
+        "const fs = [(p: number) => 0]; if (!n) setN(fs[0]);",
+    ] {
+        assert_eq!(levels(body), ["warning"], "{body}");
+    }
+    let object = "const [o, setO] = useState<{ a: number } | null>(null); \
+                  const cfg = { a: 1 }; if (!o) setO(cfg);";
+    assert!(levels(object).is_empty(), "{:?}", levels(object));
+}
+
 /// #331: `n !== x` dies once `x` sits in the slot only when the next pass
 /// computes the same `x`. A value read off the slot, a name some function
 /// assigns, a memo of the slot, a call that may return another value, or a
