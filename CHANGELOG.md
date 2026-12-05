@@ -337,6 +337,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A child component an element built past the inlining budget instantiates
+  (`<><Child onPick={…} /></>` returned by a table column's `render`) was
+  neither analysed nor handed its props, and a loop it closes was silent: it
+  is analysed there too (#460).
 - A setter argument the analysis places at a closure (`setS(c ? f : g)`,
   `setS(fs[0])`, an updater a parent passes as a prop) is called by React,
   which stores its return: it was read as the function itself, a truthy

@@ -1850,8 +1850,9 @@ fn write_one_slot<T: Transfer>(
 /// ([`exec_slot_write`]).
 ///
 /// The inlining budget bounds the bodies this walk executes, never the walk:
-/// past [`MAX_INLINE_DEPTH`] a callback or a child component is skipped, but a
-/// slot write still lands — dropping it would be a missed write.
+/// past [`MAX_INLINE_DEPTH`] a callback is skipped, but a child component
+/// still runs in its own analysis (#460) and a slot write still lands —
+/// dropping either would be a missed write.
 ///
 /// Invariant: never recurse INTO a `FnLit` body here bodies run only via
 /// `exec_body_depth`; otherwise `run_cfg → exec_full_stmt → exec_callbacks_depth`
@@ -2103,10 +2104,9 @@ fn exec_callbacks_depth<T: Transfer>(
             // it, before the child renders (#371); a host element's props
             // too, which one whose type a scope binds may be.
             run_conversions(transfer, expr, env, ctx, depth);
-            // Fire inter-component inlining for CompApp inside children/fields.
-            if !capped {
-                transfer.eval_expr(expr, env, ctx);
-            }
+            // Fire inter-component inlining for CompApp inside children/fields,
+            // past the budget too (#460): the child's analysis is its own.
+            transfer.eval_expr(expr, env, ctx);
             // What each prop the child may invoke holds (ADR-047).
             if let Expr::ObjectLit { id, fields, .. } = props.peel_ts() {
                 for (i, (name, val)) in fields.iter().enumerate() {
