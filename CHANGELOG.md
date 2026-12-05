@@ -337,6 +337,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A handler a listener calls, inside a closure a handed literal holds
+  (`columns={[{ render: (u) => <button onClick={() => edit(u)} /> }]}`), is
+  that listener's write: it was read as called by the literal's receiver at
+  any time, a `setter-in-render` Warning on programs React settles (#453).
 - What a closure handed to code the analysis does not see returns (a setter,
   a closure it allocates, an object holding either) is handed there too: a
   receiver calling it while it renders looped in React with nothing

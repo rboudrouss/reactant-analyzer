@@ -235,9 +235,9 @@ pub struct Escapes {
     /// `members` and `member_setters`, what they found the value holding
     /// through a member of an object (an array's entries included) it is or
     /// holds, at any depth — what code given the value reaches without
-    /// calling it. The rest of what they found is the value itself and what
-    /// a closure it is reaches by its captures, which only a call of that
-    /// closure runs. Recorded at a JSX element's props only, and only when
+    /// calling it. The rest of what they found is the value itself, which
+    /// only a call of it runs. Recorded at a JSX element's props only, and
+    /// only when
     /// the run declares
     /// [`crate::assumptions::Assumption::PackagePropsRunOnEvents`], their
     /// one reader ([`Self::split_called`]).
@@ -271,12 +271,11 @@ impl Escapes {
     }
 
     /// This row in two: what runs only when the handed value is called — the
-    /// setters and closures it may be, and what their captures reach — and
-    /// everything else, which keeps the module flag: what it holds through a
-    /// member of an object, what those closures return
-    /// ([`CallRelation::close_returns`]), and what an evaluation recorded
-    /// without saying how ([`Self::reached`]; fail closed). Each part is sure
-    /// only if the row is.
+    /// setters and closures it may be — and everything else, which keeps the
+    /// module flag: what it holds through a member of an object, what those
+    /// closures return ([`CallRelation::close_returns`]), and what an
+    /// evaluation recorded without saying how ([`Self::reached`]; fail
+    /// closed). Each part is sure only if the row is.
     pub fn split_called(&self) -> (Escapes, Escapes) {
         let sure = if self.sure() { self.sure } else { Some(false) };
         let is_setter =

@@ -758,11 +758,13 @@ impl Heap {
         })
     }
 
-    /// What a value at `sites` reaches, as [`Heap::escape`] and
-    /// [`Heap::escaped_fns`] walk it, without escaping anything: the
+    /// What a value at `sites` reaches, without escaping anything: the
     /// setters the objects on the way hold, and the closures (by site, with
-    /// their bodies) reached through members and captures. What the call
-    /// relation records of a value handed to a callee (ADR-047).
+    /// their bodies) it is or holds through members. What the call relation
+    /// records of a value handed to a callee (ADR-047): the code given it may
+    /// call those closures. A closure's captures are not followed (#453):
+    /// a call runs its body, and what that body calls, hands on and returns
+    /// is recorded where it does so ([`crate::engine::calls::RETURNED`]).
     ///
     /// It reads neither the `unseen` marks nor the escaped set, which is
     /// what lets [`Heap::hand_over`] reuse an answer across an escape: a
@@ -780,13 +782,8 @@ impl Heap {
                     stack.extend(obj.values().filter_map(EnvVal::locs).flatten().copied());
                     setters.extend(obj.values().flat_map(|ev| ev.as_val().setters()));
                 }
-                Some(HeapValue::Fn {
-                    body_cfg,
-                    captured_locs,
-                    ..
-                }) => {
+                Some(HeapValue::Fn { body_cfg, .. }) => {
                     fns.push((id, Arc::clone(body_cfg)));
-                    stack.extend(captured_locs.values().flat_map(|s| s.ids.iter().copied()));
                 }
                 None => {}
             }
@@ -1966,5 +1963,47 @@ mod tests {
         // A write into a reached object is a changed cell: no memo.
         heap.write_after(ExprId(3), |m| m.write(Some(&"set".to_string()), &setter(2)));
         assert!(heap.hand_memo_for(&handed, true).is_none());
+    }
+
+    #[test]
+    fn a_handed_value_reaches_no_closure_a_closure_only_captures() {
+        // The literal at 2 holds the closure at 1 (`render`), which captures
+        // the closure at 3 (`handleEdit`) and the object at 4.
+        let comp = crate::test_support::cid(0);
+        let closure = |captured: HashMap<String, Sites>| HeapValue::Fn {
+            params: vec![],
+            body_cfg: Arc::new(crate::test_support::single_block_cfg(vec![])),
+            captured: HashMap::new(),
+            captured_locs: captured,
+            owner: comp,
+            captured_slots: HashMap::new(),
+            event: false,
+        };
+        let mut heap = Heap::new();
+        heap.insert(
+            ExprId(1),
+            closure(HashMap::from([
+                ("handleEdit".to_string(), Sites::closed([ExprId(3)])),
+                ("api".to_string(), Sites::closed([ExprId(4)])),
+            ])),
+        );
+        heap.insert(ExprId(3), closure(HashMap::new()));
+        heap.insert(
+            ExprId(4),
+            HeapValue::Obj(Members::exactly(HashMap::from([(
+                "set".to_string(),
+                EnvVal::Val(StateValue::component_setter(comp, 0)),
+            )]))),
+        );
+        heap.insert(
+            ExprId(2),
+            HeapValue::Obj(Members::exactly(HashMap::from([(
+                "render".to_string(),
+                EnvVal::located(Some(Sites::closed([ExprId(1)])), StateValue::top()),
+            )]))),
+        );
+        let (setters, fns) = heap.reach_of(&Sites::closed([ExprId(2)]));
+        assert!(setters.is_empty());
+        assert_eq!(fns.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [ExprId(1)]);
     }
 }

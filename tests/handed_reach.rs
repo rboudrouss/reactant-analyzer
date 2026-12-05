@@ -1,6 +1,8 @@
-//! What code handed a value may run: what each closure it can call returns
-//! (#425). A child component an element built past the inlining budget
-//! instantiates is still analysed (#460).
+//! What code handed a value may run (#453): the closures it can read from the
+//! value, through members, and what each returns (#425) — never a closure one
+//! of them merely creates or captures, which runs only where it flows. A
+//! child component an element built past the inlining budget instantiates is
+//! still analysed (#460).
 
 use std::process::Command;
 
@@ -45,6 +47,23 @@ fn setter_rows(dir: &str) -> Vec<(String, String)> {
 
 fn row(rule: &str, component: &str) -> (String, String) {
     (rule.to_string(), component.to_string())
+}
+
+#[test]
+fn a_handler_a_listener_calls_inside_a_handed_closure_is_no_hand_over() {
+    assert_eq!(setter_rows("listener"), Vec::<(String, String)>::new());
+}
+
+#[test]
+fn a_handler_the_handed_closure_runs_or_hands_on_stays_handed() {
+    assert_eq!(
+        setter_rows("in_body"),
+        vec![
+            row("setter-in-render", "Direct"),
+            row("setter-in-render", "Member"),
+            row("setter-in-render", "UnseenChild"),
+        ]
+    );
 }
 
 #[test]
