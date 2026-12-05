@@ -815,6 +815,12 @@ carries an Error.
   fails closed on what the program shows of `Array`: a binding of the name in any file and any
   scope, a write into it as a write into a package import counts (below), an assignment
   `Array = …`. A replacement through the global object (`globalThis.Array = …`) is not seen.
+- **`cross-setter-in-render` is an Error only for a write that stores a new reference at every
+  call.** React drops an update of another component's state that stores what its slot holds (the
+  eager bailout), so a parent's setter called on every render with a primitive or a stable value is
+  a Warning: the analysis does not tell that value from the slot's at the call
+  ([#447](https://github.com/rboudrouss/reactant-analyzer/issues/447)). A component's own setter
+  called in its render is an Error whatever it stores: a render-phase update has no such bailout.
 - **`setter-in-render`** reports a setter that reaches a callee with no timing summary
   (`composeEventHandlers(a, cb)`, `@mantine/form`'s `form.watch(path, cb)`, a package's component,
   a builtin the analysis does not model, a getter it cannot place, and what a generator yields to

@@ -125,7 +125,8 @@ export const Section8_App = () => {
 
 // ── SECTION 9: cross-setter-in-render — unconditional call ───────────────────
 // Child receives a ComponentSetter as prop and calls it unconditionally in render.
-// cross-setter-in-render must fire on Section9_Child (Error: call dominates all exits).
+// cross-setter-in-render must fire on Section9_Child (Warning: the parent's slot may
+// already hold 0, an update React drops, #447).
 
 export const Section9_Child = ({ reset }) => {
     reset(0); // unconditional call in render via ComponentSetter prop
@@ -248,7 +249,8 @@ export const Section24_Counter = () => {
 
 // ── SECTION 25: cross-setter-in-render via local wrapper in child ─────────────
 // Child wraps the ComponentSetter prop in a local function, then calls it in render.
-// cross-setter-in-render must fire (Error: unconditional + outer block_id propagated).
+// cross-setter-in-render must fire (unconditional + outer block_id propagated; a
+// Warning: `reset(0)` may store what the parent's slot holds, #447).
 
 export const Section25_Child = ({ reset }) => {
     const handleReset = () => reset(0); // wraps parent's setter

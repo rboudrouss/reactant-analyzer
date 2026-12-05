@@ -89,6 +89,8 @@ fn a_switch_component_gets_the_findings_an_if_component_gets() {
             .into_iter()
             .map(|d| d.severity())
             .collect();
-        assert_eq!(sev, vec![Severity::Error], "{name}");
+        // A Warning: `onChange(1)` may store what `n` holds, an update
+        // React drops (#447).
+        assert_eq!(sev, vec![Severity::Warning], "{name}");
     }
 }

@@ -342,6 +342,10 @@ on a program React settles; 323 oracle cases, none a known false negative.
   while it renders was read as an array, never run, and a loop through it was
   silent; handed to a package's element it is now the Info hand-over, where
   the array read made it a Warning (#440).
+- `cross-setter-in-render` no longer certifies an Error for a parent's setter
+  called on every render with a value the parent's state may already hold:
+  React drops that update and settles. It is a Warning, worded as a possible
+  re-render; a write of a new reference at every call stays an Error (#447).
 - False Errors: a sync callback whose receiver may be empty
   (`(xs ?? []).forEach(() => setV(…))`), an unreadable deps argument on a
   mount-only effect, a memo over a fresh dependency, `frozen-initial-state`
