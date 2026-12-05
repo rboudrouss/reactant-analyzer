@@ -337,6 +337,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- What a closure handed to code the analysis does not see returns (a setter,
+  a closure it allocates, an object holding either) is handed there too: a
+  receiver calling it while it renders looped in React with nothing
+  reported. It is a `setter-in-render` row (#425).
 - A child component an element built past the inlining budget instantiates
   (`<><Child onPick={…} /></>` returned by a table column's `render`) was
   neither analysed nor handed its props, and a loop it closes was silent: it

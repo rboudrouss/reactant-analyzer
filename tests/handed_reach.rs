@@ -1,5 +1,6 @@
-//! A child component an element built past the inlining budget instantiates
-//! is still analysed (#460).
+//! What code handed a value may run: what each closure it can call returns
+//! (#425). A child component an element built past the inlining budget
+//! instantiates is still analysed (#460).
 
 use std::process::Command;
 
@@ -44,6 +45,19 @@ fn setter_rows(dir: &str) -> Vec<(String, String)> {
 
 fn row(rule: &str, component: &str) -> (String, String) {
     (rule.to_string(), component.to_string())
+}
+
+#[test]
+fn what_a_handed_closure_returns_is_handed_too() {
+    assert_eq!(
+        setter_rows("returned"),
+        vec![
+            row("setter-in-render", "ReturnsHandler"),
+            row("setter-in-render", "ReturnsNewClosure"),
+            row("setter-in-render", "ReturnsObject"),
+            row("setter-in-render", "ReturnsSetter"),
+        ]
+    );
 }
 
 #[test]

@@ -1942,8 +1942,15 @@ fn exec_callbacks_depth<T: Transfer>(
                     );
                     // What it returns goes back to the callee: it escapes
                     // there, at the call (ADR-047).
-                    if let Some(sites) = returned.as_ref().and_then(EnvVal::sites) {
-                        record_reach((*id, crate::engine::calls::CALLEE), Some(sites), &[], ctx);
+                    if let Some(returned) = &returned {
+                        let setters = returned
+                            .as_val()
+                            .as_state_value()
+                            .map_or_else(Vec::new, |v| v.setters());
+                        if returned.sites().is_some() || !setters.is_empty() {
+                            let at = (*id, crate::engine::calls::CALLEE);
+                            record_reach(at, returned.sites(), &setters, ctx);
+                        }
                     }
                     escape_returned(returned.as_ref(), ctx);
                     // A setter is run as a call of it (#291).
@@ -2640,10 +2647,40 @@ fn record_reach<D: AbstractDomain>(
             false,
             ctx.escaped,
         );
+        r.mark_reach(at.0, at.1);
         if let Some((reached, members)) = reached {
             r.record_reached(at.0, at.1, reached, members);
         }
     });
+}
+
+/// Record what one run of the closure at `site` returned, at its
+/// [`crate::engine::calls::RETURNED`] row: the setters it may be and what
+/// `sites` reaches, read off a module binding when a `return` of `body` is.
+/// Whoever called the closure holds it (#425).
+fn record_returned<D: AbstractDomain>(
+    site: ExprId,
+    body: &CFG,
+    sites: Option<&Sites>,
+    ret: &D,
+    ctx: &AnalysisCtx<D>,
+) {
+    if ctx.calls.is_none() {
+        return;
+    }
+    let at = (site, crate::engine::calls::RETURNED);
+    let setters = ret.as_state_value().map_or_else(Vec::new, |v| v.setters());
+    let module = body
+        .blocks
+        .values()
+        .any(|block| matches!(&block.term, Terminator::Return(expr, _) if reads_module(expr, ctx)));
+    if sites.is_none() && setters.is_empty() && !module {
+        return;
+    }
+    record_reach(at, sites, &setters, ctx);
+    if module {
+        ctx.record(|r| r.mark_module_escape(at.0, at.1));
+    }
 }
 
 /// What a body returns to code the analysis does not see escapes with it.
@@ -3373,6 +3410,7 @@ fn exec_heap_fns<T: Transfer>(
             bind_params(&mut sub_env, &params, args);
             let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, depth + 1);
             let sites = returned_sites(transfer, &body_cfg, &run.exits, ctx);
+            record_returned(id, &body_cfg, sites.as_ref(), &run.ret, ctx);
             placed = Some(match placed {
                 None => sites,
                 Some(acc) => Sites::join_opt(acc.as_ref(), sites.as_ref()),

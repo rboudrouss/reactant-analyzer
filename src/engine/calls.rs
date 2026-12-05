@@ -54,6 +54,11 @@ pub const CALLEE: usize = usize::MAX;
 /// function the effect returns: its cleanup, which React calls.
 pub const CLEANUP: usize = usize::MAX - 1;
 
+/// The position [`Escapes`] records, at a closure's site, for what its runs
+/// returned: what code that calls the closure gets back
+/// ([`CallRelation::close_returns`]).
+pub const RETURNED: usize = usize::MAX - 2;
+
 /// Where a statement (or a terminator) is, as the rows of its member accesses
 /// and conversions are keyed ([`CallRelation::accesses`],
 /// [`CallRelation::handed`]): the copy of the statement — the component
@@ -250,6 +255,11 @@ pub struct Escapes {
     /// The value handed is read off a module binding (#335): it may be
     /// anything the module scope holds ([`CallRelation::module_anchors`]).
     pub module: bool,
+    /// Some evaluation handed the value to code that may call any closure it
+    /// lists ([`crate::domains::stores::heap::Heap::reach_of`]), not only to
+    /// an in-cycle callee that runs it: that code gets back what each
+    /// returns ([`CallRelation::close_returns`]).
+    pub reach: bool,
 }
 
 impl Escapes {
@@ -263,9 +273,10 @@ impl Escapes {
     /// This row in two: what runs only when the handed value is called — the
     /// setters and closures it may be, and what their captures reach — and
     /// everything else, which keeps the module flag: what it holds through a
-    /// member of an object, and what an evaluation recorded without saying
-    /// how ([`Self::reached`]; fail closed). Each part is sure only if the
-    /// row is.
+    /// member of an object, what those closures return
+    /// ([`CallRelation::close_returns`]), and what an evaluation recorded
+    /// without saying how ([`Self::reached`]; fail closed). Each part is sure
+    /// only if the row is.
     pub fn split_called(&self) -> (Escapes, Escapes) {
         let sure = if self.sure() { self.sure } else { Some(false) };
         let is_setter =
@@ -460,6 +471,57 @@ impl CallRelation {
     /// ([`Escapes::module`]).
     pub fn mark_module_escape(&mut self, anchor: ExprId, pos: usize) {
         self.escapes.entry((anchor, pos)).or_default().module = true;
+    }
+
+    /// The row at `pos` of `anchor` lists what a value handed to code that
+    /// may call it reaches ([`Escapes::reach`]).
+    pub fn mark_reach(&mut self, anchor: ExprId, pos: usize) {
+        self.escapes.entry((anchor, pos)).or_default().reach = true;
+    }
+
+    /// Close every row listing what code given a value may call — those
+    /// marked [`Escapes::reach`], and every [`Self::handed`] row — under
+    /// what those closures return ([`RETURNED`]): that code gets it back and
+    /// may call it in turn (#425). Run once the relation holds every
+    /// evaluation.
+    pub fn close_returns(&mut self) {
+        let returned: HashMap<ExprId, Escapes> = self
+            .escapes
+            .iter()
+            .filter(|((_, pos), _)| *pos == RETURNED)
+            .map(|((site, _), row)| (*site, row.clone()))
+            .collect();
+        if returned.is_empty() {
+            return;
+        }
+        let close = |row: &mut Escapes| {
+            let mut stack: Vec<ExprId> = row.bodies.iter().copied().collect();
+            while let Some(site) = stack.pop() {
+                let Some(back) = returned.get(&site) else {
+                    continue;
+                };
+                row.setters.extend(back.setters.iter().copied());
+                row.module |= back.module;
+                stack.extend(
+                    back.bodies
+                        .iter()
+                        .copied()
+                        .filter(|b| row.bodies.insert(*b)),
+                );
+            }
+        };
+        for row in self.escapes.values_mut().filter(|row| row.reach) {
+            close(row);
+        }
+        for row in self.handed.values_mut() {
+            close(row);
+        }
+        for (&(anchor, _), row) in &self.escapes {
+            let holds = !row.setters.is_empty() || !row.bodies.is_empty();
+            if holds && crate::engine::ModuleScope::is_anchor(anchor) {
+                self.module.insert(anchor);
+            }
+        }
     }
 
     /// The row of call `id`; `None` when no pass reached it.
@@ -787,6 +849,7 @@ impl CallRelation {
             row.member_setters.extend(e.member_setters.iter().copied());
             row.placed |= e.placed;
             row.module |= e.module;
+            row.reach |= e.reach;
             row.sure = match (row.sure, e.sure) {
                 (None, s) | (s, None) => s,
                 (Some(a), Some(b)) => Some(a && b),
@@ -981,5 +1044,29 @@ mod tests {
         assert!(!esc.escapes(id, 0).unwrap().sure());
         esc.record_escape(id, 0, [slot(0)], [], [], true, false);
         assert!(esc.escapes(id, 0).unwrap().sure());
+    }
+
+    #[test]
+    fn what_a_handed_closure_returns_is_handed_with_it() {
+        let (handed, ran) = ((ExprId(1), 0), (ExprId(2), 0));
+        let (f, g, h) = (ExprId(10), ExprId(11), ExprId(12));
+        let mut rel = CallRelation::default();
+        rel.record_escape(handed.0, handed.1, [], [], [f], false, false);
+        rel.mark_reach(handed.0, handed.1);
+        // An in-cycle callee ran `f`: what `f` returns goes back to it, at
+        // the call's own row.
+        rel.record_escape(ran.0, ran.1, [], [], [f], true, false);
+        // `f` returns `g`, which returns a setter and `h`.
+        rel.record_escape(f, RETURNED, [], [], [g], false, false);
+        rel.mark_reach(f, RETURNED);
+        rel.record_escape(g, RETURNED, [slot(0)], [], [h], false, false);
+        rel.mark_reach(g, RETURNED);
+        rel.close_returns();
+        let row = rel.escapes(handed.0, handed.1).unwrap();
+        assert_eq!(row.bodies, BTreeSet::from([f, g, h]));
+        assert_eq!(row.setters, BTreeSet::from([slot(0)]));
+        let ran = rel.escapes(ran.0, ran.1).unwrap();
+        assert_eq!(ran.bodies, BTreeSet::from([f]));
+        assert!(ran.setters.is_empty());
     }
 }
