@@ -99,6 +99,10 @@ pub struct LowerCtx {
     /// Shared with every other body of this file — see [`TempSpans`].
     pub temps: TempSpans,
     pub jsx: JsxOrigins,
+    /// Shared with every other body of this file: the member calls whose
+    /// receiver a scope binds where the call is written
+    /// ([`JsxOrigins::scoped_call`], #451), by call site.
+    pub scoped_calls: Rc<RefCell<std::collections::HashSet<ExprId>>>,
     /// What `this` is in the body being lowered.
     pub this: ThisScope,
     /// The body being lowered is a class's constructor (#335), not a
@@ -142,6 +146,7 @@ impl LowerCtx {
             ids: ExprIds::default(),
             temps: TempSpans::default(),
             jsx,
+            scoped_calls: Rc::default(),
             this: ThisScope::Opaque,
             ctor: None,
         }

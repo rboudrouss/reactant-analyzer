@@ -350,6 +350,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   render of the child, because the primitive holds no reference. A primitive
   dep is the same value at each render: the effect over it is a Warning
   (#446).
+- A member hook call whose receiver no import settles (`api.useX()` over a
+  module object, `props.useX()`, a local or a prop shadowing a namespace
+  import) runs the program hook of that name or code the analysis does not
+  see: its result is the join of the two, and a loop through what the
+  receiver holds was silent. The program hook's own loops stay reported, as
+  Warnings (#451).
 - An array method's callback the analysis does not run as a body of the
   program (`[setN].map(bump)` with `bump` a module function, an import or a
   prop, or a callback past the inlining budget) is handed the receiver's

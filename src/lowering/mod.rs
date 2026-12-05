@@ -472,6 +472,7 @@ impl HookNames {
             receivers: &self.receivers,
             current_file: Some(&self.file),
             bound: hook_extractor::ImportCtx::unbound(),
+            scoped: None,
         }
     }
 }
@@ -534,7 +535,10 @@ pub(crate) fn lower_file_hooks(
         local_hooks,
         receivers: build_receiver_origins(program, file, resolver),
     };
-    let imports = names.imports();
+    let imports = hook_extractor::ImportCtx {
+        scoped: Some(&ctx.scoped_calls),
+        ..names.imports()
+    };
     let mut out: Vec<HookIR> = candidates
         .into_iter()
         .map(|candidate| {
@@ -1211,6 +1215,7 @@ fn local_hooks(
         receivers: hook_extractor::ImportCtx::no_receivers(),
         current_file: Some(file),
         bound: hook_extractor::ImportCtx::unbound(),
+        scoped: None,
     };
     let aliases: Vec<(hook_detector::HookAlias, String)> =
         hook_detector::detect_hook_aliases(program)
@@ -1276,6 +1281,7 @@ pub fn lower_program_with_resolver(
         receivers: &receivers,
         current_file: Some(file),
         bound: hook_extractor::ImportCtx::unbound(),
+        scoped: Some(&ctx.scoped_calls),
     };
     let forward_ref_targets =
         react_wrappers::ReactWrappers::of(program).forward_ref_targets(program);

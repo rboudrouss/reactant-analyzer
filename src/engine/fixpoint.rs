@@ -13,7 +13,7 @@ use crate::{
         component::{ComponentIR, ModuleConstInit},
         expr::{Expr, SummaryValue},
         free_vars::{compute_free_vars, free_paths_and_pinned},
-        hooks::HookEntry,
+        hooks::{HookCallee, HookEntry},
         module::{AccessorNames, ProgramAccessors},
         stmt::Stmt,
         types::{BlockId, HookLabel, Var},
@@ -1753,18 +1753,20 @@ fn expand_custom_hooks(
 
     let mut i = 0;
     while i < hooks.len() {
-        let (name, call_args, import_source, resolved_file) = match &hooks[i] {
+        let (name, call_args, import_source, resolved_file, callee) = match &hooks[i] {
             HookEntry::Custom {
                 name,
                 args,
                 import_source,
                 resolved_file,
+                callee,
                 ..
-            } => (
+            } if *callee != HookCallee::Unseen => (
                 name.clone(),
                 args.clone(),
                 import_source.clone(),
                 resolved_file.clone(),
+                *callee,
             ),
             _ => {
                 i += 1;
@@ -1778,6 +1780,13 @@ fn expand_custom_hooks(
         // an unimported name falls back to the name (ADR-013, #226).
         let hook_ir_opt =
             reg.resolve_call(&name, import_source.as_deref(), resolved_file.as_deref());
+        // A receiver no import settles holds no package's hook a summary
+        // could answer for: with no program hook of the name, it is code the
+        // analysis does not see (#451).
+        if hook_ir_opt.is_none() && callee == HookCallee::Either {
+            i += 1;
+            continue;
+        }
         let Some(hook_ir) = hook_ir_opt else {
             // Not in HookRegistry check SummaryRegistry as fallback.
             // Known library hooks (TanStack, React Router, etc.) are removed from the
@@ -1945,6 +1954,13 @@ fn expand_custom_hooks(
         // multi-block-body FN (only the entry block used to survive) and the
         // destructuring rebind (the return is now actually bound).
         let body = remap_cfg(hook_ir.body_cfg.clone(), off);
+        let body = match callee {
+            HookCallee::Either => or_unseen(
+                body,
+                Expr::HookMarker(custom_label, crate::ir::expr::MarkerVal::Unknown),
+            ),
+            _ => body,
+        };
         let marker = find_hook_marker(render_cfg, custom_label);
         let bound_temp = marker.as_ref().and_then(|(_, _, v)| v.clone());
         if let Some((block_id, stmt_idx, bound_var)) = marker {
@@ -2045,13 +2061,61 @@ fn expand_custom_hooks(
                 .insert(h.label(), hook_ir.body_file().to_path_buf());
         }
 
-        // Replace the Custom entry with the hook's remapped sub-entries.
-        hooks.remove(i);
+        // Replace the Custom entry with the hook's remapped sub-entries; an
+        // `Either` call keeps it as its unseen side, after them.
+        match &mut hooks[i] {
+            HookEntry::Custom { callee, .. } if *callee == HookCallee::Either => {
+                *callee = HookCallee::Unseen;
+            }
+            _ => {
+                hooks.remove(i);
+            }
+        }
         for (j, h) in remapped.into_iter().enumerate() {
             hooks.insert(i + j, h);
         }
         // Don't increment i re-examine position i (first inlined entry, may itself be Custom).
     }
+}
+
+/// `body`, or code the analysis does not see that hands back `unseen`: a
+/// side chosen once per run, as a hook value's closures are (#344). What a
+/// member hook call whose receiver no import settles runs (#451).
+fn or_unseen(mut body: CFG, unseen: Expr) -> CFG {
+    use crate::ir::cfg::{BasicBlock, Edge, EdgeKind};
+    let side = body.blocks.keys().next_back().map_or(0, |b| b + 1);
+    let choice = side + 1;
+    body.blocks.insert(
+        side,
+        BasicBlock {
+            id: side,
+            stmts: Vec::new(),
+            term: Terminator::Return(unseen, None),
+        },
+    );
+    body.blocks.insert(
+        choice,
+        BasicBlock {
+            id: choice,
+            stmts: Vec::new(),
+            term: Terminator::Branch {
+                cond: Expr::SummaryVal(SummaryValue::Top),
+                then_: body.entry,
+                else_: side,
+                span: None,
+                chain_link: false,
+            },
+        },
+    );
+    for to in [body.entry, side] {
+        body.edges.push(Edge {
+            from: choice,
+            to,
+            kind: EdgeKind::RunChoice,
+        });
+    }
+    body.entry = choice;
+    body
 }
 
 /// Locate the call site of the custom hook labelled `label` in `render_cfg`:

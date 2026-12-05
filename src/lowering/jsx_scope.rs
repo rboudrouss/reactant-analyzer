@@ -26,14 +26,24 @@ use oxc_ast_visit::{Visit, walk};
 use crate::ir::expr::{ElementLeaf, ElementOrigin};
 use crate::ir::types::Symbol;
 
-/// The elements of `program` whose name a scope binds, by the start of the
-/// opening tag's span, each stamped [`ElementOrigin::Local`] with the types
-/// its binding may hold. `origins` is the file's stamp of the names no scope
-/// binds.
+/// What the scopes of a file bind at its JSX elements and member hook calls.
+pub(crate) struct Scoped {
+    /// The elements whose name a scope binds, by the start of the opening
+    /// tag's span, each stamped [`ElementOrigin::Local`] with the types its
+    /// binding may hold.
+    pub elements: HashMap<u32, Arc<ElementOrigin>>,
+    /// The member hook calls (`r.useX()`, `r.a.useX()`) whose receiver's
+    /// root a scope binds, by the start of the call: the receiver is that
+    /// binding's value, never an import of its name (#451).
+    pub calls: HashSet<u32>,
+}
+
+/// What the scopes of `program` bind ([`Scoped`]). `origins` is the file's
+/// stamp of the names no scope binds.
 pub(crate) fn scoped_elements(
     program: &Program,
     origins: &HashMap<Symbol, Arc<ElementOrigin>>,
-) -> HashMap<u32, Arc<ElementOrigin>> {
+) -> Scoped {
     let mut module = Vec::new();
     declarations(&program.body, true, &mut module);
     let module = module
@@ -45,9 +55,13 @@ pub(crate) fn scoped_elements(
         origins,
         scopes: vec![module],
         found: HashMap::new(),
+        calls: HashSet::new(),
     };
     scan.visit_program(program);
-    scan.found
+    Scoped {
+        elements: scan.found,
+        calls: scan.calls,
+    }
 }
 
 /// What a scope binds a name to.
@@ -71,6 +85,7 @@ struct Scan<'o> {
     /// The scopes around the node visited, outermost (the module's) first.
     scopes: Vec<HashMap<String, Binding>>,
     found: HashMap<u32, Arc<ElementOrigin>>,
+    calls: HashSet<u32>,
 }
 
 impl Scan<'_> {
@@ -384,7 +399,34 @@ fn head(v: &VariableDeclaration) -> Vec<String> {
         .collect()
 }
 
+/// The root name of a member hook callee (`r.useX`, `r.a.useX`).
+fn member_hook_root<'s>(callee: &'s Expression<'_>) -> Option<&'s str> {
+    let Expression::StaticMemberExpression(m) = callee.get_inner_expression() else {
+        return None;
+    };
+    if !super::is_hook_name(m.property.name.as_str()) {
+        return None;
+    }
+    let mut object = &m.object;
+    loop {
+        match object.get_inner_expression() {
+            Expression::StaticMemberExpression(inner) => object = &inner.object,
+            Expression::Identifier(id) => return Some(id.name.as_str()),
+            _ => return None,
+        }
+    }
+}
+
 impl<'a> Visit<'a> for Scan<'_> {
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if let Some(root) = member_hook_root(&it.callee)
+            && self.lookup(root, self.scopes.len()).is_some()
+        {
+            self.calls.insert(it.span.start);
+        }
+        walk::walk_call_expression(self, it);
+    }
+
     fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
         if super::expr_lower::jsx_name_is_reference(&it.name) {
             let name = super::expr_lower::jsx_element_name(&it.name);
@@ -679,6 +721,32 @@ mod tests {
     fn a_module_binding_the_origins_do_not_stamp_is_a_value() {
         let src = "const { Quiet } = parts;\nfunction App() { return <Quiet />; }";
         assert_eq!(scoped(src, "Quiet", 0), Some(vec![ElementLeaf::Value]));
+    }
+
+    /// #451: a member hook call reads its receiver where the scope binds
+    /// it; only a name no scope binds may be the import.
+    #[test]
+    fn a_member_hook_call_through_a_bound_receiver_is_scoped() {
+        use oxc_allocator::Allocator;
+        use oxc_parser::Parser as OxcParser;
+        use oxc_span::SourceType;
+        let src = "import * as h from './hooks';\n\
+                   function A({ h }) { return h.useX(); }\n\
+                   function B() { const h = g(); return h.a.useX(); }\n\
+                   function C() { return h.useX(); }\n\
+                   function D(h) { return h.notAHook(); }";
+        let alloc = Allocator::default();
+        let ret = OxcParser::new(&alloc, src, SourceType::tsx()).parse();
+        let origins = crate::lowering::build_jsx_origins(
+            &ret.program,
+            Path::new("/root/App.tsx"),
+            &FakeResolver,
+        );
+        let at = |needle: &str| src.find(needle).expect("call") as u32;
+        assert!(origins.scoped_call(at("h.useX(); }\nfunction B")));
+        assert!(origins.scoped_call(at("h.a.useX()")));
+        assert!(!origins.scoped_call(at("h.useX(); }\nfunction D")));
+        assert!(!origins.scoped_call(at("h.notAHook()")));
     }
 
     #[test]

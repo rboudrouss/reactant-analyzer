@@ -6,7 +6,7 @@ use super::import_resolution::{HookOrigin, ReceiverOrigin};
 use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
     expr::{Expr, MarkerVal, Prim},
-    hooks::{DepsArg, HookEntry, HookProvenance},
+    hooks::{DepsArg, HookCallee, HookEntry, HookProvenance},
     source_range::SourceRange,
     stmt::{MemberKey, Stmt},
     types::{BlockId, ExprId, HookLabel, Var},
@@ -983,6 +983,8 @@ pub struct ResolvedHookCall {
     pub specifier: Option<String>,
     /// File the definition resolved to; the current file for a local decl.
     pub resolved_file: Option<PathBuf>,
+    /// What code the call may run besides what the import settles.
+    pub callee: HookCallee,
 }
 
 impl ResolvedHookCall {
@@ -1015,7 +1017,7 @@ fn try_consume_hook_call(
     match expr {
         Expr::TSAnnotated(inner) => {
             if let Expr::Call { id, fn_, args } = *inner {
-                match imports.classify_callee(&fn_) {
+                match imports.classify_call(id, &fn_) {
                     Some(call) => Ok((call, args, id)),
                     None => Err(Expr::TSAnnotated(Box::new(Expr::Call { id, fn_, args }))),
                 }
@@ -1023,7 +1025,7 @@ fn try_consume_hook_call(
                 Err(Expr::TSAnnotated(inner))
             }
         }
-        Expr::Call { id, fn_, args } => match imports.classify_callee(&fn_) {
+        Expr::Call { id, fn_, args } => match imports.classify_call(id, &fn_) {
             Some(call) => Ok((call, args, id)),
             None => Err(Expr::Call { id, fn_, args }),
         },
@@ -1055,6 +1057,10 @@ pub struct ImportCtx<'a> {
     /// a hook, bound to the module call's arguments. `Some`: the argument is
     /// that hook. `None`: the argument is a value that is no hook.
     pub bound: &'a HashMap<String, Option<ResolvedHookCall>>,
+    /// The member calls whose receiver a scope binds where the call is
+    /// written (the JSX scope scan, #451), as lowering finds them. `None`
+    /// for a body lowered without the file's scopes.
+    pub scoped: Option<&'a std::cell::RefCell<HashSet<ExprId>>>,
 }
 
 impl ImportCtx<'static> {
@@ -1071,6 +1077,7 @@ impl ImportCtx<'static> {
             receivers: Self::no_receivers(),
             current_file: None,
             bound: Self::unbound(),
+            scoped: None,
         }
     }
 
@@ -1124,8 +1131,20 @@ impl ImportCtx<'_> {
     ///   is the conventional unimported global `React`; else the receiver's
     ///   import decides ([`Self::receiver`]): a namespace of a program file
     ///   is that file's export, a package's binding that package's hook.
-    ///   Any other receiver is a custom hook with unknown provenance.
+    ///   Any other receiver settles nothing: the program hook of the
+    ///   member's name, or code the analysis does not see (#451).
     pub(crate) fn classify_callee(&self, fn_: &Expr) -> Option<ResolvedHookCall> {
+        self.classify(fn_, false)
+    }
+
+    /// [`Self::classify_callee`] for the call `id`, whose receiver is no
+    /// import where a scope binds it at the call (#451).
+    fn classify_call(&self, id: ExprId, fn_: &Expr) -> Option<ResolvedHookCall> {
+        let scoped = self.scoped.is_some_and(|s| s.borrow().contains(&id));
+        self.classify(fn_, scoped)
+    }
+
+    fn classify(&self, fn_: &Expr, scoped: bool) -> Option<ResolvedHookCall> {
         match fn_ {
             Expr::Var(name) => {
                 if let Some(bound) = self.bound.get(name) {
@@ -1137,6 +1156,7 @@ impl ImportCtx<'_> {
                         is_react: false,
                         specifier: None,
                         resolved_file: self.current_file.map(Path::to_path_buf),
+                        callee: HookCallee::Named,
                     });
                 }
                 if let Some(origin) = self.origins.get(name) {
@@ -1146,6 +1166,7 @@ impl ImportCtx<'_> {
                             is_react: true,
                             specifier: Some("react".to_string()),
                             resolved_file: None,
+                            callee: HookCallee::Named,
                         },
                         HookOrigin::File {
                             file,
@@ -1156,6 +1177,7 @@ impl ImportCtx<'_> {
                             is_react: false,
                             specifier: Some(specifier.clone()),
                             resolved_file: Some(file.clone()),
+                            callee: HookCallee::Named,
                         },
                         HookOrigin::Package {
                             specifier,
@@ -1165,6 +1187,7 @@ impl ImportCtx<'_> {
                             is_react: false,
                             specifier: Some(specifier.clone()),
                             resolved_file: None,
+                            callee: HookCallee::Named,
                         },
                     });
                 }
@@ -1176,6 +1199,7 @@ impl ImportCtx<'_> {
                     is_react: true,
                     specifier: None,
                     resolved_file: None,
+                    callee: HookCallee::Named,
                 })
             }
             // React.useState / R.useMemo / store.useThing.
@@ -1184,19 +1208,25 @@ impl ImportCtx<'_> {
                     Expr::Var(ns) => self.react_ns.contains(ns) || ns == "React",
                     _ => false,
                 };
-                let (specifier, resolved_file) = match self.receiver(obj) {
-                    _ if is_react => (None, None),
-                    Some(ReceiverOrigin::Namespace { file, specifier }) => {
-                        (Some(specifier.clone()), Some(file.clone()))
+                let receiver = (!scoped).then(|| self.receiver(obj)).flatten();
+                let (specifier, resolved_file, callee) = match receiver {
+                    _ if is_react => (None, None, HookCallee::Named),
+                    Some(ReceiverOrigin::Namespace { file, specifier }) => (
+                        Some(specifier.clone()),
+                        Some(file.clone()),
+                        HookCallee::Named,
+                    ),
+                    Some(ReceiverOrigin::Package { specifier }) => {
+                        (Some(specifier.clone()), None, HookCallee::Named)
                     }
-                    Some(ReceiverOrigin::Package { specifier }) => (Some(specifier.clone()), None),
-                    None => (None, None),
+                    None => (None, None, HookCallee::Either),
                 };
                 Some(ResolvedHookCall {
                     origin_name: field.clone(),
                     is_react,
                     specifier,
                     resolved_file,
+                    callee,
                 })
             }
             _ => None,
@@ -1228,6 +1258,7 @@ pub fn react_hook_entry(
         is_react: true,
         specifier: Some("react".to_string()),
         resolved_file: None,
+        callee: HookCallee::Named,
     };
     make_hook_entry(&call, label, args, span, site)
 }
@@ -1261,6 +1292,7 @@ fn make_hook_entry(
             binding: None,
             import_source: call.import_source(),
             resolved_file: call.resolved_file.clone(),
+            callee: call.callee,
             span,
         });
     }
@@ -1344,6 +1376,7 @@ fn make_hook_entry(
                 binding: None,
                 import_source: call.import_source(),
                 resolved_file: None,
+                callee: HookCallee::Named,
                 span,
             })
         }
@@ -2304,6 +2337,7 @@ mod tests {
             receivers: ImportCtx::no_receivers(),
             current_file: None,
             bound: ImportCtx::unbound(),
+            scoped: None,
         };
         let (hooks, _, _) = extract_hooks(&mut cfg, &ctx, &lower.ids);
 

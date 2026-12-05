@@ -959,8 +959,12 @@ fn bind_call_value(value: Expr, at: oxc_span::Span, builder: &mut BlockBuilder) 
 fn finish_call(call: &CallExpression, fn_: Expr, builder: &mut BlockBuilder) -> Expr {
     let fn_ = bind_call_value(fn_, call.callee.span(), builder);
     let args = lower_arguments(&call.arguments, builder);
+    let id = builder.next_call_id();
+    if builder.ctx.jsx.scoped_call(call.span.start) {
+        builder.ctx.scoped_calls.borrow_mut().insert(id);
+    }
     let call_expr = Expr::Call {
-        id: builder.next_call_id(),
+        id,
         fn_: Box::new(fn_),
         args,
     };

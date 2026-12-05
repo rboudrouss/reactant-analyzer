@@ -78,3 +78,25 @@ fn react_namespace_and_a_program_object_keep_their_hooks() {
     );
     assert!(loop_level(&all, "ProgramObject").is_some(), "{all:#?}");
 }
+
+/// #451: a receiver no import settles — a module object, a prop, a local,
+/// one that shadows a namespace import — holds the program hook of the
+/// member's name or code the analysis does not see. The call runs the one
+/// and its result is joined with what the other may return: a loop through
+/// it is possible.
+#[test]
+fn a_receiver_no_import_settles_is_the_program_hook_or_unseen_code() {
+    let all = findings();
+    for component in [
+        "PackageInObject",
+        "PropReceiver",
+        "PropShadowsNamespace",
+        "LocalShadowsNamespace",
+    ] {
+        assert_eq!(
+            loop_level(&all, component).as_deref(),
+            Some("warning"),
+            "{component}: {all:#?}"
+        );
+    }
+}

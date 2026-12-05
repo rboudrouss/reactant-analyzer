@@ -1,7 +1,9 @@
 // oracle: react=loop
 // #434's neighbour. A program object holding the program's hook: the call
 // runs that hook's body, whose own effect loops. A receiver no import
-// settles still binds the one program hook of that name.
+// settles holds the one program hook of that name or code the analysis does
+// not see (#451): the body still runs, on one side of that choice, so its
+// loop is a Warning where the body alone made it an Error.
 import { useEffect, useState } from "react";
 
 function useLoop() {

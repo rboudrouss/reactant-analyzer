@@ -286,6 +286,9 @@ pub struct JsxOrigins {
     /// The elements whose name a scope of the file binds, by the start of
     /// the opening tag ([`super::jsx_scope::scoped_elements`], #392).
     scoped: Arc<HashMap<u32, Arc<ElementOrigin>>>,
+    /// The member hook calls whose receiver a scope of the file binds, by
+    /// the start of the call (#451).
+    scoped_calls: Arc<std::collections::HashSet<u32>>,
 }
 
 impl JsxOrigins {
@@ -300,6 +303,12 @@ impl JsxOrigins {
     /// never [`Self::get`].
     pub fn scoped(&self, start: u32) -> Option<&Arc<ElementOrigin>> {
         self.scoped.get(&start)
+    }
+
+    /// The member hook call starting at `start` reads its receiver through
+    /// a binding a scope makes, never through an import of that name.
+    pub fn scoped_call(&self, start: u32) -> bool {
+        self.scoped_calls.contains(&start)
     }
 }
 
@@ -375,6 +384,7 @@ pub fn build_jsx_origins(
     let scoped = super::jsx_scope::scoped_elements(program, &map);
     JsxOrigins {
         names: Arc::new(map),
-        scoped: Arc::new(scoped),
+        scoped: Arc::new(scoped.elements),
+        scoped_calls: Arc::new(scoped.calls),
     }
 }

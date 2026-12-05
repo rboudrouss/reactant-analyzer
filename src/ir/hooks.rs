@@ -257,6 +257,20 @@ impl DepsList {
     }
 }
 
+/// The code a custom hook call runs, as far as its spelling tells (#451).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HookCallee {
+    /// What the call's import settles, or its bare name.
+    #[default]
+    Named,
+    /// A member whose receiver no import settles (`api.useX()`,
+    /// `props.useX()`): the program hook of its name, or code the analysis
+    /// does not see.
+    Either,
+    /// Code the analysis does not see: the unseen side of an `Either` call.
+    Unseen,
+}
+
 #[derive(Debug, Clone)]
 pub enum HookEntry {
     State {
@@ -328,6 +342,8 @@ pub enum HookEntry {
         /// relative or aliased specifier — or the current file for a local
         /// definition. `None` for unresolved (plain npm) imports.
         resolved_file: Option<PathBuf>,
+        /// What code the call may run besides what its import settles.
+        callee: HookCallee,
         span: Option<SourceRange>,
     },
     Handler {

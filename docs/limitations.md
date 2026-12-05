@@ -1194,9 +1194,14 @@ member call (`api.useQuery()`) resolves through the import of its receiver
 binding or namespace, at the root of any member chain, is that package's hook,
 a namespace import of a program file that file's export. A receiver no import
 settles (a local or module object, a prop, `this`, a member of a program
-file's named import) is still a call with no import, bound to the one program
-hook of that name, whose body may not be what the receiver holds
-[#451](https://github.com/rboudrouss/reactant-analyzer/issues/451).
+file's named import, a name a scope binds over an import of that name) runs
+the one program hook of that name or code the analysis does not see, a choice
+made once per run: the body's own loops are reported, as Warnings, and its
+result is joined with what unseen code may return, which the analysis does not
+narrow even where the receiver surely holds that hook (`const api = { useLoop
+}`) [#451](https://github.com/rboudrouss/reactant-analyzer/issues/451). A call
+through such a receiver inside a hook value's body (#344) or an optional chain
+(`api?.useX()`) still reads a same-named import as the receiver.
 
 Discovery is the sole producer of analyzed files, so on a **narrowed** run
 (`reactant check src/features`) an import resolved outside the named paths is
