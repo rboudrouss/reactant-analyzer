@@ -55,6 +55,17 @@ export function PastBudget() {
   return <p>{n}</p>;
 }
 
+export function OwnForEach() {
+  const [n, setN] = useState(0);
+  const o = {
+    forEach(_cb: () => void) {
+      setN((c) => c + 1);
+    },
+  };
+  o.forEach(() => {});
+  return <p>{n}</p>;
+}
+
 export function ForEachLocal() {
   const [n, setN] = useState(0);
   const local = (s: S) => {

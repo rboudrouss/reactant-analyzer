@@ -1883,7 +1883,12 @@ fn exec_callbacks_depth<T: Transfer>(
                 return None;
             }
             let runs_args = class == TriggerClass::InCycle && !capped;
-            let binds_args = class == TriggerClass::Unknown && !capped;
+            // A builtin's name is no proof the builtin runs: a function of the
+            // program the callee may be runs as an unknown callee's does,
+            // beside the builtin's callbacks (#452).
+            let program_callee =
+                class == TriggerClass::InCycle && places_closures(transfer, fn_, env, ctx);
+            let binds_args = (class == TriggerClass::Unknown || program_callee) && !capped;
             let inert = class == TriggerClass::Unknown && inert_builtin(fn_, args, env, ctx);
             // What a local callee's parameters are bound to (#253): the
             // arguments up to the first spread, whose entries may take any
@@ -1954,9 +1959,10 @@ fn exec_callbacks_depth<T: Transfer>(
                     if ran.open {
                         hand_callback_args(&given, *id, ctx);
                     }
-                } else if !inert {
+                }
+                if (!(runs_args && i < positional) || program_callee) && !inert {
                     let sites = escape_at(transfer, arg, env, ctx, Some((*id, i)));
-                    if class == TriggerClass::InCycle && i < positional {
+                    if class == TriggerClass::InCycle && !runs_args && i < positional {
                         let given = callback_args(transfer, fn_, i, env, ctx);
                         hand_callback_args(&given, *id, ctx);
                     }
@@ -1989,7 +1995,7 @@ fn exec_callbacks_depth<T: Transfer>(
             // the budget with the handlers (#254).
             let mut returned = None;
             let mut ran = Ran::default();
-            if class == TriggerClass::Unknown {
+            if class == TriggerClass::Unknown || program_callee {
                 if capped {
                     // What the call stands for, resolved without a run: the
                     // relation's row, and whether its receiver is handed on.
@@ -2009,6 +2015,13 @@ fn exec_callbacks_depth<T: Transfer>(
                     };
                     let args = args.on(receiver.as_ref());
                     returned = exec_fn_value(transfer, fn_, args, env, ctx, depth, &mut ran);
+                }
+                // The builtin may be what runs instead, returning anything.
+                if program_callee {
+                    ran.open = true;
+                    returned = returned.map(|r| {
+                        EnvVal::located(r.sites().cloned().map(Sites::opened), T::Domain::top())
+                    });
                 }
                 // What the call evaluates to wherever no `let` binds it: a
                 // member, an argument, a return (#333).
@@ -2408,6 +2421,22 @@ fn inert_builtin<D: AbstractDomain>(
         _ => Kind::Unknown,
     };
     crate::engine::purity::hands_nothing(crate::engine::purity::Callee::of(fn_, &mut kind))
+}
+
+/// The value of `fn_` may be a function of the program: some site it is
+/// placed at holds a closure.
+fn places_closures<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    alloc_literal(transfer, fn_, env, ctx).is_some_and(|sites| {
+        sites
+            .ids
+            .iter()
+            .any(|id| matches!(ctx.heap.get(*id), Some(HeapValue::Fn { .. })))
+    })
 }
 
 /// `expr` is read off a module binding (#335): it may be anything the

@@ -68,6 +68,13 @@ fn what_an_unrun_callback_is_passed_is_handed_over() {
     }
 }
 
+/// #452: a method of the program named like a builtin runs.
+#[test]
+fn a_program_method_named_like_a_builtin_runs() {
+    let all = findings();
+    assert!(row(&all, "OwnForEach").is_some(), "{all:#?}");
+}
+
 #[test]
 fn a_callback_the_pass_runs_keeps_its_placed_write() {
     let all = findings();

@@ -141,7 +141,10 @@ that writes it (see *Cross-file limits*).
   a body of the program — a module function or an import read as a value, a prop, a closure past
   the inlining budget — is handed what the method passes it, the receiver's entries and the
   receiver: a possible write at the call, a Warning, where a callback it runs may give the Error
-  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). The writer rows every loop rule reads
+  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). A builtin is recognised by
+  its member's name only where the callee holds no function of the program: an object's own
+  `forEach` or `then` runs as any method of the program does, beside the builtin's callbacks
+  [#452](https://github.com/rboudrouss/reactant-analyzer/issues/452). The writer rows every loop rule reads
   are the fixpoint's own answer (the call relation, ADR-047): a call writes the setters and runs
   the bodies its evaluations saw, joined over every context, and a value handed to code the
   analysis does not run writes, at that point, every setter it reaches and runs every closure it

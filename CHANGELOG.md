@@ -336,6 +336,9 @@ on a program React settles; 323 oracle cases, none a known false negative.
   prop, or a callback past the inlining budget) is handed the receiver's
   entries and the receiver: a loop React runs through it was silent at every
   level, and is now the hand-over Warning (#433).
+- A program object's own method named like a builtin (`o.forEach(cb)`,
+  `t.then(cb)`) runs: the builtin's name hid its body, and a setter it calls
+  in the render was silent (#452).
 - A member hook call resolves through its receiver's import: `trpc.useX()`
   or `lib.useX()` with the receiver imported from a package is that
   package's hook, `h.useX()` with `h` a namespace import of a program file
