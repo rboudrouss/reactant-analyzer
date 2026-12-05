@@ -1,18 +1,18 @@
 {
-  "total": 6245,
-  "digest": "edc638e11090b906b257014210ae91c97f32cc093bdc21cd34579e8d6d536562",
+  "total": 5759,
+  "digest": "79aca2ff71561e6b5b678e226460440928494f30f56269d4953e95d369171ccf",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
-    "cross-component-infinite-loop": 277,
-    "cross-setter-in-render": 1426,
+    "cross-component-infinite-loop": 263,
+    "cross-setter-in-render": 1086,
     "frozen-initial-state": 73,
-    "infinite-loop": 476,
+    "infinite-loop": 474,
     "lazy-init": 223,
     "missing-cleanup": 4,
     "missing-deps": 498,
     "redundant-set-state": 5,
-    "setter-in-render": 1768,
+    "setter-in-render": 1638,
     "stale-closure": 1,
     "state-lifted-too-high": 179,
     "state-mutation": 18,
@@ -23,24 +23,24 @@
   "by_repo": {
     "ai-chatbot": 52,
     "bulletproof-react": 25,
-    "chakra-ui": 376,
+    "chakra-ui": 366,
     "commerce": 5,
-    "dub": 1319,
-    "excalidraw": 142,
-    "mantine": 1888,
-    "memos": 192,
-    "next-shadcn-dashboard-starter": 41,
+    "dub": 1263,
+    "excalidraw": 139,
+    "mantine": 1744,
+    "memos": 182,
+    "next-shadcn-dashboard-starter": 40,
     "novel": 10,
     "precedent": 1,
     "shadcn-admin": 34,
-    "twenty": 2157,
+    "twenty": 1895,
     "zustand": 3
   },
   "hidden": {
     "ai-chatbot": {
       "infos": 266,
       "hand_overs": 22,
-      "setters": 40
+      "setters": 39
     },
     "bulletproof-react": {
       "infos": 368,
@@ -48,9 +48,9 @@
       "setters": 30
     },
     "chakra-ui": {
-      "infos": 10720,
-      "hand_overs": 6,
-      "setters": 6
+      "infos": 10718,
+      "hand_overs": 4,
+      "setters": 4
     },
     "commerce": {
       "infos": 60,
@@ -58,9 +58,9 @@
       "setters": 2
     },
     "dub": {
-      "infos": 4433,
-      "hand_overs": 337,
-      "setters": 7710
+      "infos": 4354,
+      "hand_overs": 261,
+      "setters": 6602
     },
     "excalidraw": {
       "infos": 370,
@@ -73,13 +73,13 @@
       "setters": 1
     },
     "memos": {
-      "infos": 661,
-      "hand_overs": 123,
-      "setters": 236
+      "infos": 659,
+      "hand_overs": 119,
+      "setters": 229
     },
     "next-shadcn-dashboard-starter": {
-      "infos": 665,
-      "hand_overs": 18,
+      "infos": 667,
+      "hand_overs": 20,
       "setters": 46
     },
     "novel": {
@@ -98,9 +98,9 @@
       "setters": 32
     },
     "twenty": {
-      "infos": 10843,
-      "hand_overs": 87,
-      "setters": 2745
+      "infos": 10845,
+      "hand_overs": 85,
+      "setters": 4487
     },
     "zustand": {
       "infos": 14,
