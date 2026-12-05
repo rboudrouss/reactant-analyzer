@@ -41,7 +41,7 @@ use crate::{
         AnalysisResult, FreshDeps,
         guards::{call_may_differ, site_guards, write_settles_member},
         render_deps::{Deps, Source},
-        setters::{memo_val_labels, resolve_setter_aliases},
+        setters::must_memo_vals,
         store::STORE_SLOT,
     },
     ir::{
@@ -160,8 +160,7 @@ pub(crate) fn collect_effect_triggers(
     sources: &BTreeMap<HookLabel, Vec<Deps>>,
     mut eval: impl FnMut(&Expr) -> StateValue,
 ) -> EffectTriggers {
-    let memo_vals: HashMap<Var, HookLabel> =
-        resolve_setter_aliases(render_cfg, &memo_val_labels(render_cfg));
+    let memo_vals: HashMap<Var, HookLabel> = must_memo_vals(render_cfg, &[]);
     let mut out = EffectTriggers {
         rows: Vec::new(),
         reruns: HashMap::new(),

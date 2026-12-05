@@ -341,6 +341,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `!s && setS(reset)`) settles only when its return kills the guard: the
   proof read the function as the value stored, and a loop React runs was
   silent. It is a `setter-in-render` Warning (#443).
+- An effect or memo dep that joins a `useMemo` or `useCallback` value with
+  a fresh fallback (`m ?? { v: 0 }`, `m || {}`) is read as the join, not as
+  the memo: a loop React runs was silent. It is an `infinite-loop` Error
+  when the memo is surely nullish, a Warning when it may be (#444).
 - An array method's callback the analysis does not run as a body of the
   program (`[setN].map(bump)` with `bump` a module function, an import or a
   prop, or a callback past the inlining budget) is handed the receiver's

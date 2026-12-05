@@ -529,9 +529,10 @@ that writes it (see *Cross-file limits*).
   [#294](https://github.com/rboudrouss/reactant-analyzer/issues/294),
   [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298)). So may a dep that is a new
   reference on one path and something else on another — `imported ?? {}`, `prop || []`,
-  `c ? CONST : {}`, or a memo such a dep recomputes whose body allocates — though nothing it is
-  computed from moved
-  [#304](https://github.com/rboudrouss/reactant-analyzer/issues/304), and an element read whose
+  `c ? CONST : {}`, `memo ?? {}`, or a memo such a dep recomputes whose body allocates — though
+  nothing it is computed from moved
+  [#304](https://github.com/rboudrouss/reactant-analyzer/issues/304),
+  [#444](https://github.com/rboudrouss/reactant-analyzer/issues/444), and an element read whose
   index or key may select such an element (`arr[c ? 1 : 0]` over `[CONST, {}]`), off a name or
   directly off a literal
   [#307](https://github.com/rboudrouss/reactant-analyzer/issues/307). A callback that only
