@@ -31,7 +31,9 @@ use crate::rules::{
 /// - `"cross-setter-in-render"`  parent's setter (prop) called in render.
 ///
 /// Severity:
-/// - `Error`   call block dominates all render exits (unconditional).
+/// - `Error`   call block dominates all render exits (unconditional), and,
+///   for a parent's setter, the write stores a new reference at every call:
+///   React drops a parent's update that stores what its slot holds (#447).
 /// - `Warning` conditional path or nested FnLit (dominance unknowable).
 /// - `Info`    a setter handed to a package's code (a hand-over the walk
 ///   proves goes there, `row`): a limit of the analysis, behind `--info`.
@@ -42,8 +44,8 @@ use crate::rules::{
 /// writes, such that once the written value sits in the slot the guard is
 /// dead (`if (changed && open) setOpen(false)`). React explicitly allows
 /// this shape (one convergent extra render, no loop); warning on it is
-/// noise. Cross-component calls are never silenced — setting another
-/// component's state during render is a runtime error regardless of guards.
+/// noise. Cross-component calls are never silenced: a guard proves nothing
+/// about another component's slot.
 pub struct SetterInRender;
 
 impl SetterInRender {
@@ -331,12 +333,18 @@ impl SetterInRender {
             // the relation is sure writes that one slot (ADR-047, design-walk
             // §3); its block must dominate every exit (#279). A ⊤ row is
             // never certain, whatever block it sits in.
+            // A parent's slot takes a normal update, which React drops when
+            // it stores what the slot holds (the eager bailout): only a
+            // write that stores a new reference at every call re-renders the
+            // parent at every render (#447). The rendering component's own
+            // slot takes a render-phase update, which nothing drops.
+            let changes = w.owner.is_none() || w.written.change == Change::Must;
             let proof = match sync.then_some(w.placed).flatten() {
-                Some(block) => match must_render_write(exit_dom, block) {
+                Some(block) if changes => match must_render_write(exit_dom, block) {
                     MustResult::All(c) => Some(c),
                     _ => None,
                 },
-                None => None,
+                _ => None,
             };
             // Sanctioned adjust-during-render idiom: a conditional local
             // write whose guards die once the written value is in the slot
@@ -443,13 +451,19 @@ impl SetterInRender {
                 (Some(parent), through, _) if sync => (
                     "cross-setter-in-render",
                     format!(
-                        "{} called during render of `{}`{}, which triggers a parent \
-                         re-render on every render",
+                        "{} called during render of `{}`{}, which {}",
                         wording.of_parent(&result.display_name(parent)),
                         result.display_name(component),
                         through
                             .as_ref()
-                            .map_or_else(String::new, |t| format!(" through `{t}`"))
+                            .map_or_else(String::new, |t| format!(" through `{t}`")),
+                        match proof {
+                            Some(_) => "triggers a parent re-render on every render",
+                            None => {
+                                "re-renders the parent whenever it stores a value the \
+                                 parent's state does not hold"
+                            }
+                        }
                     ),
                 ),
                 (Some(parent), _, _) => {

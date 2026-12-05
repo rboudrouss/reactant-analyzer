@@ -157,9 +157,16 @@ that writes it (see *Cross-file limits*).
   where the loop rules read it as ⊤ ([#219](https://github.com/rboudrouss/reactant-analyzer/issues/219)):
   a render or an effect that dispatches an event to such a listener holds the listener's writes
   as its own, at the dispatching call, which is where they report it
-  ([#407](https://github.com/rboudrouss/reactant-analyzer/issues/407)). Only React DOM's
+  ([#407](https://github.com/rboudrouss/reactant-analyzer/issues/407)). What a literal holds
+  (an object or an array handed on, the closures in them) is ⊤ on its own and never a listener's
+  write, so no dispatch drops its row
+  ([#439](https://github.com/rboudrouss/reactant-analyzer/issues/439)). Only React DOM's
   handlers are listeners by default: a host element's `on*` prop, and a component's prop where
-  the analysis runs the component, whose own bodies say when it calls it. A child component the
+  the analysis runs the component, whose own bodies say when it calls it. A component element's
+  JSX children are its `children` prop as the JSX runtime passes them, read as any named prop:
+  one child is the value itself (a function child is the function the component may call),
+  several are an array of them, the text React keeps included
+  ([#440](https://github.com/rboudrouss/reactant-analyzer/issues/440)). A child component the
   analysis does not see — a package's, an element value it does not resolve, a name several files
   define, a component rendering itself — may call what it is handed at any time, a render
   included: each prop is handed to unseen code, as an unknown callee's argument is, so a setter
@@ -808,6 +815,12 @@ carries an Error.
   fails closed on what the program shows of `Array`: a binding of the name in any file and any
   scope, a write into it as a write into a package import counts (below), an assignment
   `Array = …`. A replacement through the global object (`globalThis.Array = …`) is not seen.
+- **`cross-setter-in-render` is an Error only for a write that stores a new reference at every
+  call.** React drops an update of another component's state that stores what its slot holds (the
+  eager bailout), so a parent's setter called on every render with a primitive or a stable value is
+  a Warning: the analysis does not tell that value from the slot's at the call
+  ([#447](https://github.com/rboudrouss/reactant-analyzer/issues/447)). A component's own setter
+  called in its render is an Error whatever it stores: a render-phase update has no such bailout.
 - **`setter-in-render`** reports a setter that reaches a callee with no timing summary
   (`composeEventHandlers(a, cb)`, `@mantine/form`'s `form.watch(path, cb)`, a package's component,
   a builtin the analysis does not model, a getter it cannot place, and what a generator yields to

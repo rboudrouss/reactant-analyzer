@@ -75,7 +75,9 @@ function genComp(r, p, name, isApp) {
     const n = r.int(0, 2);
     for (let i = 0; i < n; i++) {
       const type = r.weighted([[4, "num"], [2, "fn"], [2, "obj"], [1, "str"], [1, "arr"]]);
-      const pname = type === "fn" ? `on${i}` : `p${i}`;
+      // The last callback prop may be `children`, which the parent writes as
+      // the element's JSX child (#440).
+      const pname = type === "fn" ? (i === n - 1 && r.chance(0.5) ? "children" : `on${i}`) : `p${i}`;
       // An optional callback prop: the parent may leave it undefined, and
       // every call of it is `on0?.(…)` (#301).
       const optional = type === "fn" && r.chance(0.5);

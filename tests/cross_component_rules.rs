@@ -53,7 +53,9 @@ fn fixture() -> String {
 
 // ── cross-setter-in-render ────────────────────────────────────────────────────
 
-/// Section 9: reset(0) called unconditionally in render → Error.
+/// Section 9: reset(0) called unconditionally in render. The parent's slot
+/// may already hold 0, and React drops an update that stores what the slot
+/// holds: a Warning, never an Error (#447).
 #[test]
 fn cross_setter_in_render_fires_unconditional() {
     let result = parse_and_analyze(&fixture());
@@ -67,8 +69,8 @@ fn cross_setter_in_render_fires_unconditional() {
     );
     assert_eq!(
         diags[0].severity(),
-        Severity::Error,
-        "unconditional call dominates all exits → Error"
+        Severity::Warning,
+        "a value the parent's slot may hold proves no re-render"
     );
     assert!(
         diags[0].message.contains("reset"),
@@ -236,10 +238,11 @@ fn setter_in_render_via_local_wrapper_is_error() {
     );
 }
 
-/// Section 25: child wraps ComponentSetter prop in local fn, calls it in render.
-/// cross-setter-in-render fires Error (block_id propagated through B6).
+/// Section 25: child wraps ComponentSetter prop in local fn, calls it in render
+/// (block_id propagated through B6). `reset(0)` may store what the parent's
+/// slot holds: a Warning (#447).
 #[test]
-fn cross_setter_in_render_via_wrapper_is_error() {
+fn cross_setter_in_render_via_wrapper_is_found() {
     let result = parse_and_analyze(&fixture());
     let Some(child) = result.component_named("Section25_Child") else {
         return;
@@ -249,11 +252,40 @@ fn cross_setter_in_render_via_wrapper_is_error() {
         !diags.is_empty(),
         "cross-setter-in-render should fire: handleReset() wraps ComponentSetter prop"
     );
-    assert_eq!(
-        diags[0].severity(),
-        Severity::Error,
-        "B6 block_id propagated → unconditional call → Error"
-    );
+    assert_eq!(diags[0].severity(), Severity::Warning);
+}
+
+/// A parent's setter called on every render of the child with a new
+/// reference re-renders the parent at every render: the certified Error.
+/// The same write of a primitive is a Warning (#447).
+#[test]
+fn cross_setter_in_render_is_an_error_only_for_a_new_reference() {
+    let src = |arg: &str| {
+        format!(
+            r#"
+import {{ useState }} from "react";
+const Child = ({{ reset }}: {{ reset: (v: unknown) => void }}) => {{
+  reset({arg});
+  return <span />;
+}};
+export function App() {{
+  const [o, setO] = useState<unknown>(0);
+  return <><Child reset={{setO}} />{{String(o)}}</>;
+}}
+"#
+        )
+    };
+    let severities = |arg: &str| {
+        let result = parse_and_analyze(&src(arg));
+        let child = result.component_named("Child").unwrap();
+        SetterInRender
+            .check(&RuleCtx::new(&result, child))
+            .iter()
+            .map(|d| d.severity())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(severities("{}"), [Severity::Error]);
+    assert_eq!(severities("0"), [Severity::Warning]);
 }
 
 /// Section 26: two-level wrapper (outer → inner → setter). depth=2 required.

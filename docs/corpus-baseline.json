@@ -1,18 +1,18 @@
 {
-  "total": 6154,
-  "digest": "01d874b1cfd8fb4e3f33ea301c71a2e45a405a72982a02d2b3689a4de737b26f",
+  "total": 6245,
+  "digest": "316ca1d37d850c8a2c2bbf7db05d1f1e94b10a75168702e8163d6c95dd3dbeba",
   "by_rule": {
-    "always-unstable-deps": 613,
+    "always-unstable-deps": 610,
     "conditional-hook": 11,
-    "cross-component-infinite-loop": 275,
-    "cross-setter-in-render": 1356,
+    "cross-component-infinite-loop": 277,
+    "cross-setter-in-render": 1426,
     "frozen-initial-state": 73,
-    "infinite-loop": 477,
+    "infinite-loop": 476,
     "lazy-init": 223,
     "missing-cleanup": 4,
     "missing-deps": 498,
     "redundant-set-state": 5,
-    "setter-in-render": 1745,
+    "setter-in-render": 1768,
     "stale-closure": 1,
     "state-lifted-too-high": 179,
     "state-mutation": 18,
@@ -21,19 +21,19 @@
     "wasted-subtree-render": 479
   },
   "by_repo": {
-    "ai-chatbot": 54,
-    "bulletproof-react": 28,
-    "chakra-ui": 379,
+    "ai-chatbot": 52,
+    "bulletproof-react": 25,
+    "chakra-ui": 376,
     "commerce": 5,
-    "dub": 1307,
-    "excalidraw": 141,
-    "mantine": 1881,
-    "memos": 179,
+    "dub": 1319,
+    "excalidraw": 142,
+    "mantine": 1888,
+    "memos": 192,
     "next-shadcn-dashboard-starter": 41,
-    "novel": 9,
+    "novel": 10,
     "precedent": 1,
     "shadcn-admin": 34,
-    "twenty": 2092,
+    "twenty": 2157,
     "zustand": 3
   },
   "hidden": {
@@ -43,12 +43,12 @@
       "setters": 40
     },
     "bulletproof-react": {
-      "infos": 359,
-      "hand_overs": 21,
-      "setters": 27
+      "infos": 368,
+      "hand_overs": 24,
+      "setters": 30
     },
     "chakra-ui": {
-      "infos": 10467,
+      "infos": 10720,
       "hand_overs": 6,
       "setters": 6
     },
@@ -58,17 +58,17 @@
       "setters": 2
     },
     "dub": {
-      "infos": 4426,
+      "infos": 4433,
       "hand_overs": 337,
       "setters": 7710
     },
     "excalidraw": {
-      "infos": 367,
+      "infos": 370,
       "hand_overs": 7,
       "setters": 8
     },
     "mantine": {
-      "infos": 8992,
+      "infos": 9008,
       "hand_overs": 1,
       "setters": 1
     },
@@ -98,7 +98,7 @@
       "setters": 32
     },
     "twenty": {
-      "infos": 10836,
+      "infos": 10843,
       "hand_overs": 87,
       "setters": 2745
     },

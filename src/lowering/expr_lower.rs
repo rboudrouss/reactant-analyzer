@@ -1318,36 +1318,24 @@ fn lower_logical(log: &LogicalExpression, builder: &mut BlockBuilder) -> Expr {
 
 fn lower_jsx_element(jsx: &JSXElement, builder: &mut BlockBuilder) -> Expr {
     let name = jsx_element_name(&jsx.opening_element.name);
-    let children: Vec<Expr> = jsx
+    let lowered: Vec<JsxChild> = jsx
         .children
         .iter()
-        .filter_map(|c| lower_jsx_child(c, builder))
+        .filter_map(|c| lower_jsx_child_value(c, builder))
         .collect();
     let reference = jsx_name_is_reference(&jsx.opening_element.name);
     let (props, prop_spans) = lower_jsx_props(&jsx.opening_element.attributes, !reference, builder);
 
     if reference {
-        // React semantics: nested JSX children ARE `props.children`.
-        // Dropping them here would erase the whole subtree from the CFG
-        // (`<Dialog><Select onValueChange={setX}/></Dialog>` — the Select
-        // would never be visited, its escaping setter never havocked).
+        // React semantics: nested JSX children ARE `props.children` (#440):
+        // one child is that value, several an array of them, as the JSX
+        // runtime passes them. Dropping them would erase the whole subtree
+        // from the CFG (`<Dialog><Select onValueChange={setX}/></Dialog>`).
         let mut props = props;
-        if !children.is_empty()
+        if let Some(value) = children_prop(lowered, builder)
             && let Expr::ObjectLit { fields, .. } = &mut props
         {
-            let id = builder.next_expr_id();
-            fields.push((
-                "children".to_string(),
-                Expr::ArrayLit {
-                    id,
-                    // Synthetic container, not a written array literal: it
-                    // stands for the children the walk kept, so it claims only
-                    // a lower bound on anything in the source.
-                    arity: Arity::AtLeast(children.len()),
-                    elems: children,
-                    spread_at: vec![],
-                },
-            ));
+            fields.push(("children".to_string(), value));
         }
         let span = builder.span_at(jsx.opening_element.span.start);
         // Who `<Name/>` refers to is settled by the scope at the element
@@ -1392,7 +1380,7 @@ fn lower_jsx_element(jsx: &JSXElement, builder: &mut BlockBuilder) -> Expr {
         Expr::NativeElem {
             tag: name,
             props: Box::new(props),
-            children,
+            children: lowered.into_iter().filter_map(JsxChild::node).collect(),
             span: builder.span_at(jsx.opening_element.span.start),
             prop_spans,
         }
@@ -1631,18 +1619,96 @@ fn jsx_member_obj_name(obj: &JSXMemberExpressionObject) -> String {
     }
 }
 
-fn lower_jsx_child(child: &JSXChild, builder: &mut BlockBuilder) -> Option<Expr> {
+/// One JSX child as the JSX runtime passes it: a node, the text React keeps
+/// (a string), or a spread child.
+enum JsxChild {
+    Node(Expr),
+    Text(String),
+    Spread(Expr),
+}
+
+impl JsxChild {
+    /// The child as a host element's children list keeps it: its text is
+    /// no node.
+    fn node(self) -> Option<Expr> {
+        match self {
+            JsxChild::Node(e) | JsxChild::Spread(e) => Some(e),
+            JsxChild::Text(_) => None,
+        }
+    }
+}
+
+/// `child` lowered, `None` for what React drops: an empty `{}` and text the
+/// JSX whitespace rule empties ([`jsx_text`]).
+fn lower_jsx_child_value(child: &JSXChild, builder: &mut BlockBuilder) -> Option<JsxChild> {
     match child {
-        JSXChild::Element(el) => Some(lower_jsx_element(el, builder)),
-        JSXChild::Fragment(frag) => Some(lower_jsx_fragment(frag, builder)),
+        JSXChild::Element(el) => Some(JsxChild::Node(lower_jsx_element(el, builder))),
+        JSXChild::Fragment(frag) => Some(JsxChild::Node(lower_jsx_fragment(frag, builder))),
         JSXChild::ExpressionContainer(ec) => ec
             .expression
             .as_expression()
-            .map(|e| lower_expr(e, builder)),
+            .map(|e| JsxChild::Node(lower_expr(e, builder))),
         // `<div>{...items}</div>`: the children are whatever `items` holds.
         // Keeping the source as a child mirrors the array-literal spread.
-        JSXChild::Spread(sp) => Some(lower_expr(&sp.expression, builder)),
-        JSXChild::Text(_) => None,
+        JSXChild::Spread(sp) => Some(JsxChild::Spread(lower_expr(&sp.expression, builder))),
+        JSXChild::Text(t) => jsx_text(&t.value).map(JsxChild::Text),
+    }
+}
+
+/// The string a JSX text child is, as the JSX transform cleans it: each line
+/// trimmed of the whitespace next to a line break, empty lines dropped, the
+/// rest joined by one space; `None` when nothing is left.
+fn jsx_text(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.split(['\n', '\r']).collect();
+    let last_non_empty = lines
+        .iter()
+        .rposition(|l| l.chars().any(|c| c != ' ' && c != '\t'))
+        .unwrap_or(0);
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut text = *line;
+        if i > 0 {
+            text = text.trim_start_matches([' ', '\t']);
+        }
+        if i + 1 < lines.len() {
+            text = text.trim_end_matches([' ', '\t']);
+        }
+        if !text.is_empty() {
+            out.push_str(&text.replace('\t', " "));
+            if i != last_non_empty {
+                out.push(' ');
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// A component element's `children` prop from its JSX children (#440): none
+/// when it has none, the one child itself, or an array of exactly those
+/// children. A spread child leaves the count open: an array of at least the
+/// others.
+fn children_prop(children: Vec<JsxChild>, builder: &mut BlockBuilder) -> Option<Expr> {
+    let spread = children.iter().any(|c| matches!(c, JsxChild::Spread(_)));
+    let mut elems: Vec<Expr> = children
+        .into_iter()
+        .map(|c| match c {
+            JsxChild::Node(e) | JsxChild::Spread(e) => e,
+            JsxChild::Text(s) => Expr::Lit(Prim::String(s)),
+        })
+        .collect();
+    match (elems.len(), spread) {
+        (0, _) => None,
+        (1, false) => elems.pop(),
+        (n, _) => Some(Expr::ArrayLit {
+            id: builder.next_expr_id(),
+            arity: if spread {
+                Arity::AtLeast(n)
+            } else {
+                Arity::Exact(n)
+            },
+            elems,
+            spread_at: vec![],
+        }),
     }
 }
 
@@ -1651,7 +1717,8 @@ fn lower_jsx_fragment(frag: &JSXFragment, builder: &mut BlockBuilder) -> Expr {
     let children = frag
         .children
         .iter()
-        .filter_map(|c| lower_jsx_child(c, builder))
+        .filter_map(|c| lower_jsx_child_value(c, builder))
+        .filter_map(JsxChild::node)
         .collect();
     Expr::NativeElem {
         tag: "Fragment".to_string(),
@@ -2790,6 +2857,59 @@ mod tests {
         };
         assert!(tests_nullish(cond, &tmp), "{cond:?}");
         assert_eq!(calls_of(&cfg.blocks[&rest], &tmp), 1);
+    }
+
+    /// The `children` prop of the one component element `f` returns.
+    fn children_of(src: &str) -> Option<Expr> {
+        let cfg = build(src);
+        let Terminator::Return(Expr::CompApp { props, .. }, _) = &cfg.blocks[&cfg.entry].term
+        else {
+            panic!(
+                "`f` returns a component element: {:?}",
+                cfg.blocks[&cfg.entry]
+            );
+        };
+        let Expr::ObjectLit { fields, .. } = props.as_ref() else {
+            panic!("props literal: {props:?}");
+        };
+        fields
+            .iter()
+            .find(|(k, _)| k == "children")
+            .map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn one_jsx_child_is_the_children_value_several_an_array() {
+        // #440: as the JSX runtime passes them.
+        let one = children_of("function f() { return <Form>{() => 1}</Form>; }");
+        assert!(matches!(one, Some(Expr::FnLit { .. })), "{one:?}");
+        let blank = children_of("function f() { return <Form>\n  {g}\n</Form>; }");
+        assert!(matches!(blank, Some(Expr::Var(_))), "{blank:?}");
+        let two = children_of("function f() { return <Form>{g} <i /></Form>; }");
+        let Some(Expr::ArrayLit { arity, elems, .. }) = two else {
+            panic!("{two:?}");
+        };
+        assert_eq!(arity, Arity::Exact(3));
+        assert!(matches!(&elems[1], Expr::Lit(Prim::String(s)) if s == " "));
+        assert!(children_of("function f() { return <Form>{}</Form>; }").is_none());
+        assert!(matches!(
+            children_of("function f() { return <Form>{...xs}</Form>; }"),
+            Some(Expr::ArrayLit {
+                arity: Arity::AtLeast(1),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn jsx_text_is_cleaned_as_the_transform_does() {
+        assert_eq!(jsx_text("\n   \n  "), None);
+        assert_eq!(jsx_text(" "), Some(" ".into()));
+        assert_eq!(
+            jsx_text("\n  Hello\n  world  \n"),
+            Some("Hello world".into())
+        );
+        assert_eq!(jsx_text("a\tb"), Some("a b".into()));
     }
 
     #[test]
