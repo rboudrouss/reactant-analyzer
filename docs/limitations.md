@@ -137,7 +137,11 @@ that writes it (see *Cross-file limits*).
   local function's parameter (`const f = (g) => g(); f(() => setN(1))`) or an array method's
   callback parameter (`fs.forEach((f) => f())`, the parameter being the array's entries) runs
   where it is called [#253](https://github.com/rboudrouss/reactant-analyzer/issues/253), a possible
-  write: the call is not proven to be of that one closure. The writer rows every loop rule reads
+  write: the call is not proven to be of that one closure. A callback the analysis does not run as
+  a body of the program — a module function or an import read as a value, a prop, a closure past
+  the inlining budget — is handed what the method passes it, the receiver's entries and the
+  receiver: a possible write at the call, a Warning, where a callback it runs may give the Error
+  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). The writer rows every loop rule reads
   are the fixpoint's own answer (the call relation, ADR-047): a call writes the setters and runs
   the bodies its evaluations saw, joined over every context, and a value handed to code the
   analysis does not run writes, at that point, every setter it reaches and runs every closure it

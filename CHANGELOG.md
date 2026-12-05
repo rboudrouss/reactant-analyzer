@@ -331,6 +331,11 @@ on a program React settles; 323 oracle cases, none a known false negative.
 
 ### Fixed
 
+- An array method's callback the analysis does not run as a body of the
+  program (`[setN].map(bump)` with `bump` a module function, an import or a
+  prop, or a callback past the inlining budget) is handed the receiver's
+  entries and the receiver: a loop React runs through it was silent at every
+  level, and is now the hand-over Warning (#433).
 - A dispatching call anywhere in the program, even in a function nothing
   calls, no longer hides the hand-over row of what a literal holds (a
   closure passed as JSX children, an object of callbacks) as a listener's

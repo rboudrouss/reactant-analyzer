@@ -1,0 +1,20 @@
+// oracle: react=loop
+// #433. The child hands its own setter to `forEach` with a callback it got
+// as a prop, a module function that calls it in the render.
+import { useState } from "react";
+
+type S = (f: (c: number) => number) => void;
+
+function bump(set: S) {
+  set((c) => c + 1);
+}
+
+function Child({ f }: { f: (s: S) => void }) {
+  const [n, setN] = useState(0);
+  [setN].forEach(f);
+  return <div>{n}</div>;
+}
+
+export function App() {
+  return <Child f={bump} />;
+}
