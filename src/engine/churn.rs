@@ -1071,7 +1071,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
             bounded: s.row.phase != WriterPhase::Unknown,
             convergent,
             value: &s.row.written.value,
-            expr: s.row.written.expr.as_ref(),
+            expr: s.row.written.stored_expr(),
         }
     }
     /// Does every write of `slot` the automatic loop runs move it one way by
@@ -1375,7 +1375,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
             // updater, an opaque value — may change it whatever moved, and so
             // does a write that reads its own slot, which its last run moved,
             // or a slot another write moves away.
-            let reads = match (&w.written.expr, w.written.change) {
+            let reads = match (w.written.stored_expr(), w.written.change) {
                 _ if moved => None,
                 (Some(e), Change::May) => {
                     let r = &f.comp_result;

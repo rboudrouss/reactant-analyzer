@@ -165,7 +165,8 @@ pub struct WriteSite<'a> {
     pub convergent: bool,
     /// The value the write leaves in the slot.
     pub value: &'a StateValue,
-    /// Argument 0 as written.
+    /// Argument 0 as written, when it is what the write leaves in the slot
+    /// ([`Written::stored_expr`](crate::engine::Written::stored_expr)).
     pub expr: Option<&'a Expr>,
 }
 

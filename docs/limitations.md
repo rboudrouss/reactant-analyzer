@@ -783,7 +783,11 @@ carries an Error.
   revive each other's guard — and reads a guard inside a callback the render runs synchronously
   (`[1].forEach(() => { if (n !== 1) setN(1); })`) in the env of the callback's run
   [#269](https://github.com/rboudrouss/reactant-analyzer/issues/269); a callback handed to a
-  callee with no timing summary keeps its hand-over row. The compared expression must hold across the
+  callee with no timing summary keeps its hand-over row. A render-phase update re-renders whatever
+  it stores, so only a dead guard ends it, and an updater's guard is read under its return
+  ([#443](https://github.com/rboudrouss/reactant-analyzer/issues/443)); an argument that may be a
+  function the walk does not prove a literal (`c ? (p) => 0 : (p) => 0`, a prop) is still read as
+  the reference it is ([#455](https://github.com/rboudrouss/reactant-analyzer/issues/455)). The compared expression must hold across the
   passes: a literal, a prop, a slot no render write moves, or a builtin the purity table knows
   over those; a call of a function the analysis does not see (an import, a `RegExp`'s `exec`, a
   prop's method) keeps the Warning, and so does a name of a callback's own scope
