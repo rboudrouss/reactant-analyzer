@@ -141,7 +141,18 @@ that writes it (see *Cross-file limits*).
   a body of the program — a module function or an import read as a value, a prop, a closure past
   the inlining budget — is handed what the method passes it, the receiver's entries and the
   receiver: a possible write at the call, a Warning, where a callback it runs may give the Error
-  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). The writer rows every loop rule reads
+  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). A member call named like a
+  builtin (`r.map(f)`, `r.then(f)`) runs the member where the heap places `r` at an object of the
+  program holding it, and the builtin wherever else `r` may be
+  [#452](https://github.com/rboudrouss/reactant-analyzer/issues/452). Off a receiver the heap does
+  not place — a prop, a hook's or a package's value — the builtin is a premise: a package's
+  method of that name (`query.then(f)`, an immutable `List.map(f)`) is read as calling `f` within
+  the call, in its phase, with ⊤ arguments, which place nothing (handing them over would reach
+  nothing more: a value of the program reaches a package only where it was handed over, which
+  runs its closures there); a package that calls `f` later, at a render, is outside what that
+  reading covers, and so is a method of the program reached through such a receiver that keeps `f`
+  to call it later
+  [#457](https://github.com/rboudrouss/reactant-analyzer/issues/457). The writer rows every loop rule reads
   are the fixpoint's own answer (the call relation, ADR-047): a call writes the setters and runs
   the bodies its evaluations saw, joined over every context, and a value handed to code the
   analysis does not run writes, at that point, every setter it reaches and runs every closure it
@@ -789,9 +800,14 @@ carries an Error.
   [#269](https://github.com/rboudrouss/reactant-analyzer/issues/269); a callback handed to a
   callee with no timing summary keeps its hand-over row. A render-phase update re-renders whatever
   it stores, so only a dead guard ends it, and an updater's guard is read under its return
-  ([#443](https://github.com/rboudrouss/reactant-analyzer/issues/443)); an argument that may be a
-  function the walk does not prove a literal (`c ? (p) => 0 : (p) => 0`, a prop) is still read as
-  the reference it is ([#455](https://github.com/rboudrouss/reactant-analyzer/issues/455)). The compared expression must hold across the
+  ([#443](https://github.com/rboudrouss/reactant-analyzer/issues/443)); any other argument the
+  heap places at a closure (`c ? (p) => 0 : (p) => 0`, `fs[0]`, a prop where the parent's context
+  places it), or that may be a setter, stores anything, since React calls it
+  ([#455](https://github.com/rboudrouss/reactant-analyzer/issues/455)). The value domain's
+  reference kind covers objects and functions alike, so a reference no site places — a prop in the
+  child's own analysis, a call's result, a module `const`, a slot's read — is still read as the
+  value stored, which is wrong when it is a function
+  ([#458](https://github.com/rboudrouss/reactant-analyzer/issues/458)). The compared expression must hold across the
   passes: a literal, a prop, a slot no render write moves, or a builtin the purity table knows
   over those; a call of a function the analysis does not see (an import, a `RegExp`'s `exec`, a
   prop's method) keeps the Warning, and so does a name of a callback's own scope

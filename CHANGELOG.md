@@ -337,6 +337,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A setter argument the analysis places at a closure (`setS(c ? f : g)`,
+  `setS(fs[0])`, an updater a parent passes as a prop) is called by React,
+  which stores its return: it was read as the function itself, a truthy
+  reference, and a guarded loop React runs was silent. It is a
+  `setter-in-render` Warning (#455).
+- A member call named like a builtin (`o.forEach(cb)`, `o.map(cb)`,
+  `t.then(cb)`) off an object of the program that holds that member runs
+  the program's method, not the builtin: a setter the method calls in the
+  render was silent, and a callback the method never calls was read as
+  called in the render (#452, #347).
 - A guarded functional updater in the render (`if (!s) setS((p) => 0)`,
   `!s && setS(reset)`) settles only when its return kills the guard: the
   proof read the function as the value stored, and a loop React runs was

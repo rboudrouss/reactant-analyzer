@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     domains::{
         AbstractDomain, AnalysisCtx, Interval, Stability, StateValue, StateValueTransfer, Transfer,
-        interp::{entry_env_of, exit_env_of},
+        interp::{alloc_literal, entry_env_of, exit_env_of},
         stores::{AbstractEnv, Heap, MemoStore, StateStore},
         transfer::as_arith,
     },
@@ -155,7 +155,11 @@ pub fn keeps_initial<'a>(mut rows: impl Iterator<Item = &'a Written>, escapes: b
 /// the write runs: together they say whether the write stores the slot's own
 /// content, or that content moved by a step. `bound` is what a name the write
 /// passes surely holds where it runs, so a step written into a name or an
-/// updater bound to one is the write's step too (#280).
+/// updater bound to one is the write's step too (#280). `may_call` is whether
+/// a value expression may be a function where the write runs: React then
+/// calls it and stores what it returns, which no body the walk certified
+/// bounds — anything (#455).
+#[allow(clippy::too_many_arguments)]
 pub fn classify(
     arg: Option<&Expr>,
     updater: &Updater,
@@ -164,6 +168,7 @@ pub fn classify(
     must_read: impl Fn(&Expr) -> Option<HookLabel>,
     value_of: impl Fn(&Expr) -> StateValue,
     bound: impl Fn(&Expr) -> Option<Expr>,
+    may_call: impl Fn(&Expr) -> bool,
 ) -> Written {
     // The slot's own read, in whatever render's closure the write runs.
     let own_read = own_slot.is_some_and(|slot| stores_own_content(arg, slot, &must_read));
@@ -203,6 +208,9 @@ pub fn classify(
             returns_value(&body_cfg),
             returns_step(&body_cfg, &params),
         );
+    }
+    if matches!(updater, Updater::Unknown) && !matches!(arg, Expr::FnLit { .. }) && may_call(arg) {
+        return returned(Change::May, StateValue::top(), None);
     }
     match (arg, updater) {
         (
@@ -528,23 +536,57 @@ impl SiteEnvs<'_> {
         expr: &Expr,
         hides: &dyn Fn(&str) -> bool,
     ) -> StateValue {
+        self.read(region, cfg, at, expr, hides, |env, ac| {
+            StateValueTransfer.eval_expr(expr, env, ac)
+        })
+        .unwrap_or_else(StateValue::bottom)
+    }
+
+    /// May `expr` be a function where a write at `at` in `region`'s `cfg`
+    /// runs ([`Heap::may_be_function`]), read as [`Self::eval`] reads it: a
+    /// site the converged run never reaches stores nothing, so no.
+    pub fn may_call(
+        &self,
+        region: WriterRegion,
+        cfg: &CFG,
+        at: Option<(BlockId, usize)>,
+        expr: &Expr,
+        hides: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        self.read(region, cfg, at, expr, hides, |env, ac| {
+            let value = StateValueTransfer.eval_expr(expr, env, ac);
+            let sites = alloc_literal(&StateValueTransfer, expr, env, ac);
+            ac.heap.may_be_function(&value, sites.as_ref())
+        })
+        .unwrap_or(false)
+    }
+
+    /// `read` in the env [`Self::eval`] reads `expr` in; `None` where the
+    /// converged run never reaches the site.
+    fn read<R>(
+        &self,
+        region: WriterRegion,
+        cfg: &CFG,
+        at: Option<(BlockId, usize)>,
+        expr: &Expr,
+        hides: &dyn Fn(&str) -> bool,
+        read: impl FnOnce(&AbstractEnv<StateValue>, &mut AnalysisCtx<'_, StateValue>) -> R,
+    ) -> Option<R> {
         let mut state = self.state.clone();
         let mut heap = self.heap.clone();
         let mut ac = AnalysisCtx::null(self.component, &mut state, self.memo, &mut heap);
-        let Some((mut env, holds_body)) = self.env_at(region, cfg, at, &mut ac) else {
-            return StateValue::bottom();
-        };
+        let (mut env, holds_body) = self.env_at(region, cfg, at, &mut ac)?;
         let own: HashSet<&str> = if holds_body {
             HashSet::new()
         } else {
             crate::ir::bindings::own_names(&[], cfg).collect()
         };
-        let mut read = HashSet::new();
-        crate::ir::free_vars::collect_used_vars(expr, &mut read);
-        for v in read.iter().filter(|v| hides(v) || own.contains(v.as_str())) {
+        let mut used = HashSet::new();
+        crate::ir::free_vars::collect_used_vars(expr, &mut used);
+        for v in used.iter().filter(|v| hides(v) || own.contains(v.as_str())) {
             env.forget(v);
         }
-        StateValueTransfer.eval_expr(expr, &env, &mut ac)
+        Some(read(&env, &mut ac))
     }
 
     /// `None` for a site in a block the converged run never reaches — a side
@@ -610,7 +652,8 @@ mod tests {
         panic!("a function literal is classified without an env")
     }
 
-    /// `classify` with no name the tests pass bound to anything known.
+    /// `classify` with no name the tests pass bound to anything known, nor
+    /// any value that may be a function.
     fn classify(
         arg: Option<&Expr>,
         updater: &Updater,
@@ -619,7 +662,37 @@ mod tests {
         must_read: impl Fn(&Expr) -> Option<HookLabel>,
         value_of: impl Fn(&Expr) -> StateValue,
     ) -> Written {
-        super::classify(arg, updater, own_slot, phase, must_read, value_of, |_| None)
+        super::classify(
+            arg,
+            updater,
+            own_slot,
+            phase,
+            must_read,
+            value_of,
+            |_| None,
+            |_| false,
+        )
+    }
+
+    /// #455: an argument that may be a function is called, and stores what
+    /// it returns: anything, never the argument's spelling.
+    #[test]
+    fn an_argument_that_may_be_a_function_stores_anything() {
+        let up = Expr::Var("up".into());
+        let w = super::classify(
+            Some(&up),
+            &Updater::Unknown,
+            T,
+            FX,
+            |_| None,
+            |_| StateValue::reference(crate::domains::impls::Stability::Stable),
+            |_| None,
+            |_| true,
+        );
+        assert_eq!(w.change, Change::May);
+        assert!(w.value.is_top_value());
+        assert!(w.stored_expr().is_none());
+        assert!(!w.own_read);
     }
 
     /// The slot the tests write, the writer's own.
@@ -813,6 +886,7 @@ mod tests {
                 states,
                 StateValue::from_init,
                 move |_| Some(held.clone()),
+                |_| false,
             )
             .step
         };
@@ -836,6 +910,7 @@ mod tests {
             states,
             opaque,
             |_| Some(inc.clone()),
+            |_| false,
         );
         assert_eq!(named.step, Some(Interval::point(1.0)));
     }
