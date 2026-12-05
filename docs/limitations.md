@@ -141,7 +141,18 @@ that writes it (see *Cross-file limits*).
   a body of the program — a module function or an import read as a value, a prop, a closure past
   the inlining budget — is handed what the method passes it, the receiver's entries and the
   receiver: a possible write at the call, a Warning, where a callback it runs may give the Error
-  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). The writer rows every loop rule reads
+  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). A member call named like a
+  builtin (`r.map(f)`, `r.then(f)`) runs the member where the heap places `r` at an object of the
+  program holding it, and the builtin wherever else `r` may be
+  [#452](https://github.com/rboudrouss/reactant-analyzer/issues/452). Off a receiver the heap does
+  not place — a prop, a hook's or a package's value — the builtin is a premise: a package's
+  method of that name (`query.then(f)`, an immutable `List.map(f)`) is read as calling `f` within
+  the call, in its phase, with ⊤ arguments, which place nothing (handing them over would reach
+  nothing more: a value of the program reaches a package only where it was handed over, which
+  runs its closures there); a package that calls `f` later, at a render, is outside what that
+  reading covers, and so is a method of the program reached through such a receiver that keeps `f`
+  to call it later
+  [#457](https://github.com/rboudrouss/reactant-analyzer/issues/457). The writer rows every loop rule reads
   are the fixpoint's own answer (the call relation, ADR-047): a call writes the setters and runs
   the bodies its evaluations saw, joined over every context, and a value handed to code the
   analysis does not run writes, at that point, every setter it reaches and runs every closure it

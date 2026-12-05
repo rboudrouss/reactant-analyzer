@@ -139,6 +139,11 @@ pub struct Targets {
     /// to no file, free, or a member chain rooted at one — a package's code
     /// ([`crate::engine::Handover`]). `None`: no evaluation decided.
     package: Option<bool>,
+    /// The callee is a member a builtin table names (`xs.map`, `p.then`) and,
+    /// at some evaluation, an object of the program the heap places holds it
+    /// as its own (#452, #347): there the builtin's timing of the arguments
+    /// does not hold.
+    pub beside_builtin: bool,
 }
 
 impl Targets {
@@ -166,6 +171,7 @@ impl Targets {
         self.escaped |= other.escaped;
         self.placed |= other.placed;
         self.module |= other.module;
+        self.beside_builtin |= other.beside_builtin;
         self.sure = match (self.sure, other.sure) {
             (None, s) | (s, None) => s,
             (Some(a), Some(b)) => Some(a && b),
@@ -203,6 +209,8 @@ pub struct Evaluation {
     pub module: bool,
     /// The callee was read off a package import ([`Targets::package`]).
     pub package: bool,
+    /// See [`Targets::beside_builtin`].
+    pub beside_builtin: bool,
 }
 
 /// What a value handed at one position may reach: every setter and every
@@ -529,6 +537,7 @@ impl CallRelation {
             placed: !eval.escaped,
             module: eval.module,
             package: Some(false),
+            beside_builtin: false,
         });
     }
 
@@ -667,6 +676,7 @@ impl CallRelation {
             placed: !eval.escaped && !eval.unreached,
             module: eval.module,
             package: Some(eval.package),
+            beside_builtin: eval.beside_builtin,
         });
     }
 

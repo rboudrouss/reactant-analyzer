@@ -3137,6 +3137,11 @@ impl<'a> SetterWalk<'a> {
     /// anywhere disables its summary (`shadowed`).
     fn arg_class(&self, id: crate::ir::types::ExprId, fn_: &Expr, mode: WalkClass) -> WalkClass {
         use crate::engine::registrations::Timing;
+        // A program's own member named like a builtin is no registrar the
+        // table times (#452, #347).
+        if self.calls.targets(id).is_some_and(|row| row.beside_builtin) {
+            return WalkClass::Unknown(self.callee(id));
+        }
         if let Some((reg, _)) = crate::engine::registrations::match_registrar(fn_) {
             let shadowed = !reg.method_only
                 && matches!(fn_.peel_ts(), Expr::Var(n) if self.shadowed.contains(n.as_str()));
