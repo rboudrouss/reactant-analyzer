@@ -19,6 +19,7 @@ use crate::{
         AnalysisResult,
         calls::{CallRelation, Slot, StmtAt},
         dominance::on_all_paths,
+        listeners::{Events, Fired, Listener, Listeners},
         store::STORE_SLOT,
         timing::ArgTiming,
         written::{self, SiteEnvs, Written},
@@ -113,8 +114,50 @@ pub(crate) struct WriteSite {
     pub own: Option<(Option<crate::ir::types::ExprId>, BlockId)>,
     /// [`SlotWriter::listener`].
     pub listener: bool,
+    /// [`SlotWriter::dispatch`].
+    pub dispatch: Option<Rc<DispatchSite>>,
     /// [`SlotWriter::accessor`].
     pub accessor: Option<AccessorOf>,
+    /// The setter call the site is, when it is one ([`Stored::call`]).
+    pub call: Option<crate::ir::types::ExprId>,
+    /// The other writes collapsed into this site ([`also_stores`]): what
+    /// the row stores is the join of what this site and each of them store.
+    pub also: Vec<Stored>,
+}
+
+/// What one write stores, as the walk read it where it found it: the fields
+/// of a site its row's value is classified from (#421).
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    /// The setter call the write is: a local helper called twice reaches one
+    /// call twice, one write; the closures a call through a value may run
+    /// are as many calls. `None` for a setter handed to a callee, or one
+    /// written past the walk's budget.
+    pub call: Option<crate::ir::types::ExprId>,
+    pub updater: Updater,
+    pub arg: Option<Expr>,
+    pub foreign: Foreign,
+    pub applied: bool,
+}
+
+/// Collapse into a site — its setter call `call` and the writes `also` it
+/// already stands for — another site naming the same span, region and class,
+/// `other` with the writes it stands for. The same setter call is the same
+/// write. Another one is a write the row also stores: a call through a value
+/// that may be several closures runs one of them, and they all carry the
+/// call's span, so a row that kept one of them would store that closure's
+/// value alone (#421).
+fn also_stores(
+    call: Option<crate::ir::types::ExprId>,
+    also: &mut Vec<Stored>,
+    other: Stored,
+    other_also: Vec<Stored>,
+) {
+    for w in std::iter::once(other).chain(other_also) {
+        if w.call != call && !also.iter().any(|a| a.call == w.call) {
+            also.push(w);
+        }
+    }
 }
 
 /// What every walk of a component's bodies reads besides the call relation
@@ -136,6 +179,202 @@ pub(crate) struct WriterTables<'a> {
     handlers: HashSet<Var>,
     /// What the walks of this component ask of a body alone, once per body.
     facts: BodyFacts,
+    /// The program's listener positions, which a dispatch runs (#407).
+    listeners: &'a Listeners,
+    /// The component's module constants: an event name written through one
+    /// is its string (#407).
+    module_consts: &'a HashMap<Var, crate::ir::ModuleConstInit>,
+    /// The component's refs bound only to its own host elements, with those
+    /// elements' props sites ([`host_refs`]).
+    host_refs: HashMap<Var, Vec<crate::ir::types::ExprId>>,
+}
+
+/// The names the render binds, once and in no other body, to a `useRef`
+/// whose every use in the component — the render, every hook body and
+/// argument, every function nested in them — is a read of `.current` or the
+/// `ref` prop of a host element, with the props sites of those elements
+/// (#407): what `name.current` holds is one of them or nothing. React sets
+/// a host element's ref to its DOM node; nothing else writes the container,
+/// and nothing that may is handed it.
+fn host_refs(render: &CFG, hooks: &[HookEntry]) -> HashMap<Var, Vec<crate::ir::types::ExprId>> {
+    let refs: HashSet<HookLabel> = hooks
+        .iter()
+        .filter_map(|h| match h {
+            HookEntry::Ref { label, .. } => Some(*label),
+            _ => None,
+        })
+        .collect();
+    // The candidates and how many times any body binds each name.
+    let mut binds: HashMap<Var, usize> = HashMap::new();
+    let mut candidates: HashSet<Var> = HashSet::new();
+    fn count_binders(cfg: &CFG, binds: &mut HashMap<Var, usize>) {
+        for stmt in cfg.blocks.values().flat_map(|b| &b.stmts) {
+            if let Stmt::Let { var, .. } | Stmt::Assign { var, .. } = stmt {
+                *binds.entry(var.clone()).or_default() += 1;
+            }
+        }
+        cfg.for_each_expr(&mut |e| count_in(e, binds));
+    }
+    fn count_in(e: &Expr, binds: &mut HashMap<Var, usize>) {
+        if let Expr::FnLit {
+            params, body_cfg, ..
+        } = e
+        {
+            for p in params {
+                *binds.entry(p.clone()).or_default() += 1;
+            }
+            count_binders(body_cfg, binds);
+            return;
+        }
+        e.for_each_child(&mut |c| count_in(c, binds));
+    }
+    for stmt in render.blocks.values().flat_map(|b| &b.stmts) {
+        if let Stmt::Let { var, rhs, .. } = stmt
+            && matches!(rhs.peel_ts(), Expr::HookMarker(l, _) if refs.contains(l))
+        {
+            candidates.insert(var.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+    count_binders(render, &mut binds);
+    let bodies: Vec<&CFG> = hooks
+        .iter()
+        .filter(|h| h.written())
+        .filter_map(HookEntry::body_cfg)
+        .collect();
+    for body in &bodies {
+        count_binders(body, &mut binds);
+    }
+    for h in hooks {
+        if let HookEntry::Callback { params, .. } | HookEntry::Handler { params, .. } = h {
+            for p in params {
+                *binds.entry(p.clone()).or_default() += 1;
+            }
+        }
+    }
+    // Every use of a candidate: `.current` reads and host `ref` props are
+    // kept, anything else disqualifies it.
+    let mut targets: HashMap<Var, Vec<crate::ir::types::ExprId>> = HashMap::new();
+    let mut other: HashSet<Var> = HashSet::new();
+    fn uses(
+        e: &Expr,
+        candidates: &HashSet<Var>,
+        targets: &mut HashMap<Var, Vec<crate::ir::types::ExprId>>,
+        other: &mut HashSet<Var>,
+    ) {
+        match e {
+            Expr::FieldAccess { obj, field }
+                if field == "current"
+                    && matches!(obj.peel_ts(), Expr::Var(v) if candidates.contains(v)) => {}
+            Expr::NativeElem {
+                props, children, ..
+            } => {
+                if let Expr::ObjectLit { id, fields } = props.peel_ts() {
+                    for (k, v) in fields {
+                        match v.peel_ts() {
+                            Expr::Var(r) if k == "ref" && candidates.contains(r) => {
+                                targets.entry(r.clone()).or_default().push(*id);
+                            }
+                            // React's call of the `ref` (#412): of a `useRef`
+                            // object, a write of its `current`.
+                            _ if k.starts_with(crate::ir::expr::COMMIT_KEY_PREFIX) => {}
+                            _ => uses(v, candidates, targets, other),
+                        }
+                    }
+                } else {
+                    uses(props, candidates, targets, other);
+                }
+                for c in children {
+                    uses(c, candidates, targets, other);
+                }
+            }
+            Expr::Var(v) if candidates.contains(v) => {
+                other.insert(v.clone());
+            }
+            Expr::FnLit { body_cfg, .. } => {
+                body_cfg.for_each_expr(&mut |c| uses(c, candidates, targets, other));
+            }
+            _ => e.for_each_child(&mut |c| uses(c, candidates, targets, other)),
+        }
+    }
+    let mut exprs: Vec<&Expr> = Vec::new();
+    for h in hooks {
+        match h {
+            HookEntry::State { init, reducer, .. } => {
+                exprs.push(init);
+                exprs.extend(reducer);
+            }
+            HookEntry::Ref { init, .. } => exprs.push(init),
+            HookEntry::Custom { args, .. } => exprs.extend(args),
+            _ => {}
+        }
+    }
+    for cfg in std::iter::once(render).chain(bodies.iter().copied()) {
+        cfg.for_each_expr(&mut |e| uses(e, &candidates, &mut targets, &mut other));
+    }
+    for e in exprs {
+        uses(e, &candidates, &mut targets, &mut other);
+    }
+    targets
+        .into_iter()
+        .filter(|(v, _)| !other.contains(v) && binds.get(v) == Some(&1))
+        .collect()
+}
+
+/// What one listener runs when a dispatch reaches it (#407), walked once
+/// for the program, in its own component: its rows, in classes relative to
+/// the dispatch's (`Sync` is the dispatch's own), and the events each
+/// dispatch in it fires, with that dispatch's relative class.
+pub(crate) struct ListenerRun {
+    found: Found,
+    nested: Vec<(Events, WalkClass)>,
+}
+
+/// What a dispatch firing some events runs, in some class: every listener
+/// its events may reach, and every listener the events a dispatch in one
+/// of those fires may reach, in that dispatch's class
+/// ([`SetterWalk::dispatched`]).
+pub(crate) struct Dispatched {
+    found: Found,
+    /// The component of the listeners each setter site of `found` was found
+    /// below, in order (`None`: listeners of several).
+    owners: Vec<Option<ComponentId>>,
+}
+
+/// Walk every listener of `listeners` once, in its own component
+/// (`owners`: each component's result and whether the program its walks
+/// read dispatches events) — what [`SetterWalk::dispatched`] combines.
+pub(crate) fn run_listeners(
+    listeners: &Listeners,
+    owners: &HashMap<ComponentId, (&AnalysisResult<StateValue>, bool)>,
+) -> Vec<ListenerRun> {
+    let mut tables: HashMap<ComponentId, WriterTables<'_>> = HashMap::new();
+    listeners
+        .iter()
+        .map(|l| {
+            let Some(&(comp, dispatches)) = owners.get(&l.owner) else {
+                return ListenerRun {
+                    found: Found::default(),
+                    nested: Vec::new(),
+                };
+            };
+            tables
+                .entry(l.owner)
+                .or_insert_with(|| WriterTables::of_result(comp))
+                .run_listener(l, &comp.render_cfg, &comp.calls, dispatches)
+        })
+        .collect()
+}
+
+/// What a walk saw of the program's listeners (#407): every listener
+/// position it read ([`Listeners`]), and whether it reached a call that
+/// dispatches events.
+#[derive(Default)]
+pub(crate) struct Heard {
+    pub positions: Vec<Listener>,
+    pub dispatch: bool,
 }
 
 /// The answers a walk asks of a body that depend on the body alone — its
@@ -200,6 +439,8 @@ impl<'a> WriterTables<'a> {
         hooks: &'a [HookEntry],
         provenance: &[HookProvenance],
         component: ComponentId,
+        listeners: &'a Listeners,
+        module_consts: &'a HashMap<Var, crate::ir::ModuleConstInit>,
     ) -> Self {
         let mut shadowed: HashSet<Var> = HashSet::new();
         for cfg in std::iter::once(render).chain(hooks.iter().filter_map(|h| h.body_cfg())) {
@@ -229,6 +470,9 @@ impl<'a> WriterTables<'a> {
             callback_bodies: callback_bodies(hooks),
             handlers: crate::lowering::hook_extractor::handler_names(render, hooks),
             facts: BodyFacts::default(),
+            listeners,
+            module_consts,
+            host_refs: host_refs(render, hooks),
         }
     }
 
@@ -239,6 +483,8 @@ impl<'a> WriterTables<'a> {
             &comp.hooks,
             &comp.hook_provenance,
             comp.component,
+            &comp.listeners,
+            &comp.module_consts,
         )
     }
 
@@ -256,20 +502,21 @@ impl<'a> WriterTables<'a> {
     /// ([`SetterWalk::dispatches`]).
     ///
     /// The same walk places the writes of the store (ADR-046), the second
-    /// list.
+    /// list, and records what it saw of the program's listeners, the third.
     pub(crate) fn write_sites(
         &self,
         cfg: &CFG,
         calls: &CallRelation,
         cleanup: Option<crate::ir::types::ExprId>,
         dispatches: bool,
-    ) -> (Vec<WriteSite>, Vec<StoreSite>) {
+    ) -> (Vec<WriteSite>, Vec<StoreSite>, Heard) {
         let channels = Channels {
             stores: true,
             calls: false,
             reads: &NO_VARS,
         };
-        let found = self.walk(cfg, calls, cleanup, dispatches, channels, WALK_DEPTH);
+        let (found, heard, _) =
+            self.walk(cfg, calls, cleanup, dispatches, channels, WALK_DEPTH, None);
         let setters = found
             .setters
             .into_iter()
@@ -290,14 +537,19 @@ impl<'a> WriterTables<'a> {
                 sure: s.sure,
                 own: s.own,
                 listener: s.listener,
+                dispatch: s.dispatch,
                 accessor: s.accessor,
+                call: s.call,
+                also: s.also,
             })
             .collect();
-        (setters, found.stores)
+        (setters, found.stores, heard)
     }
 
     /// One walk of `cfg`, recording what `channels` asks besides the setter
-    /// sites, `depth` bodies deep.
+    /// sites, `depth` bodies deep — or, with `run`, of that listener from
+    /// `cfg` ([`Self::run_listener`]), with the dispatches below it.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &self,
         cfg: &CFG,
@@ -306,7 +558,8 @@ impl<'a> WriterTables<'a> {
         dispatches: bool,
         channels: Channels<'_>,
         depth: usize,
-    ) -> Found {
+        run: Option<&Listener>,
+    ) -> (Found, Heard, Vec<(Events, WalkClass)>) {
         let mut found = Found::default();
         let wrappers = wrapper_callees(cfg);
         let mut fn_bindings = collect_fn_bindings(cfg);
@@ -357,9 +610,47 @@ impl<'a> WriterTables<'a> {
             listening: false,
             accessor: None,
             facts: &self.facts,
+            listeners: self.listeners,
+            heard: Heard::default(),
+            nested: run.map(|_| Vec::new()),
+            absorbed: HashSet::new(),
+            module_consts: self.module_consts,
+            host_refs: &self.host_refs,
         };
-        walk.cfg(cfg, depth, &mut found, WalkClass::Sync, None, None);
-        found
+        match run {
+            None => walk.cfg(cfg, depth, &mut found, WalkClass::Sync, None, None),
+            Some(l) => walk.dispatch_to(l, depth, &mut found, WalkClass::Sync, None, None),
+        }
+        let nested = walk.nested.take().unwrap_or_default();
+        (found, walk.heard, nested)
+    }
+
+    /// What the listener `l` of this component runs when a dispatch
+    /// reaches it ([`ListenerRun`]): its position walked as a dispatch
+    /// walks it, from the render, the dispatches below it recorded instead
+    /// of run.
+    fn run_listener(
+        &self,
+        l: &Listener,
+        render: &CFG,
+        calls: &CallRelation,
+        dispatches: bool,
+    ) -> ListenerRun {
+        let channels = Channels {
+            stores: true,
+            calls: false,
+            reads: &NO_VARS,
+        };
+        let (found, _, nested) = self.walk(
+            render,
+            calls,
+            None,
+            dispatches,
+            channels,
+            WALK_DEPTH,
+            Some(l),
+        );
+        ListenerRun { found, nested }
     }
 }
 
@@ -388,6 +679,29 @@ pub(crate) fn body_writes(comp: &AnalysisResult<StateValue>, body: &CFG) -> Vec<
     WriterTables::of_result(comp)
         .write_sites(body, &comp.calls, None, false)
         .0
+}
+
+/// Is `w` a listener's write that the rules judging the phase it runs in
+/// read as the event handler it is: a row ⊤ only because the program
+/// dispatches events itself (#219, [`SlotWriter::listener`])?
+/// `setter-in-render` and `infinite-loop` skip it.
+///
+/// Sound because every dispatch site claims those writes (#407): wherever a
+/// call may fire an event, the writer walk runs there, in that body's phase,
+/// every listener of the program the event may reach
+/// ([`crate::engine::listeners`]), so a render, an effect or a handler that
+/// dispatches holds those writes as its own rows. Beyond a dispatch, what
+/// runs a marked row runs it as in a program that does not dispatch, where
+/// its timing is an event's: a host element's `on*` prop, an
+/// `addEventListener` argument and a package hook's argument timed
+/// `Listener`, all table entries; a seen child's prop runs where the child's
+/// own bodies run it, a listener of the child's (an entry) included. A host
+/// element's `ref` is no listener: React calls it at commit, its element's
+/// commit effect (#412), whose rows are an effect's and never marked. A row
+/// the table does not cover — a value handed to code the analysis does not
+/// see — is never marked: its ⊤ stays.
+pub(crate) fn dispatch_claims(w: &SlotWriter) -> bool {
+    w.phase == WriterPhase::Unknown && w.listener
 }
 
 /// One setter a variable may denote. A may fact only: whether a call through
@@ -556,6 +870,21 @@ impl<'a> WalkTables<'a> {
                 ..
             } if l == label => crate::engine::timing::result_member(src, name, field),
             _ => None,
+        })
+    }
+
+    /// The hook at `label` is imported from a specifier the resolver maps to
+    /// no file: a package's (#254), whose arguments are handed to code the
+    /// analysis does not see. A hook defined in the program, or resolved to a
+    /// file by an alias, is not.
+    fn package_hook(&self, label: HookLabel) -> bool {
+        self.hooks.iter().any(|h| {
+            matches!(h, HookEntry::Custom {
+                label: l,
+                import_source: Some(_),
+                resolved_file: None,
+                ..
+            } if *l == label)
         })
     }
 
@@ -1187,6 +1516,10 @@ pub struct SlotWriter {
     pub span: Option<SourceRange>,
     pub region: WriterRegion,
     pub phase: WriterPhase,
+    /// For a `WriterPhase::Unknown` write, who the value was handed to:
+    /// [`Handover::Package`] only where that is provably a package's code;
+    /// `Other` for every other phase.
+    pub handover: Handover,
     /// Whether the write is caller-authored or reached through inlined
     /// wrappers (ADR-027 §4).
     pub via: WriteProvenance,
@@ -1239,6 +1572,10 @@ pub struct SlotWriter {
     /// registered listener in a program that dispatches events itself
     /// (#219): an event handler in a program that does not.
     pub listener: bool,
+    /// The write runs in a listener a dispatching call of this region runs
+    /// (#407): that call. A rule reports the writes of one dispatch as one
+    /// row of its site, after judging each.
+    pub dispatch: Option<Rc<DispatchSite>>,
     /// The write sits in the body of an accessor of a literal (#321): its
     /// half and the member it defines (`None`: a computed name). It runs at
     /// a read (a getter) or a write (a setter) of that member, wherever one
@@ -1250,6 +1587,15 @@ pub struct SlotWriter {
 
 /// An accessor's half and the member it defines (`None`: a computed name).
 pub type AccessorOf = (crate::ir::expr::Accessor, Option<Var>);
+
+/// A call that fires events (#407), as a row it runs a listener's write for
+/// names it: where it is, and the call as the source spells it.
+#[derive(Debug, Clone)]
+pub struct DispatchSite {
+    pub span: Option<SourceRange>,
+    /// The callee (`inputRef.current.focus`).
+    pub callee: Expr,
+}
 
 impl SlotWriter {
     /// A write of the store (ADR-046), not of any component's slot.
@@ -1505,15 +1851,16 @@ fn callback_bound_vars(
         .collect()
 }
 
-/// Two source sites are the same write when they name the same span in the
-/// same region and class — which is what a local helper called twice produces,
+/// Two source sites are one row when they name the same span in the same
+/// region and class — which is what a local helper called twice produces,
 /// since the walk pulls its inner site in once per call. The duplicates carry
 /// a fact that must survive the collapse: being reached from two call sites is
-/// co-execution.
+/// co-execution. So does what they store: sites of two setter calls are two
+/// writes, and the row stores either ([`also_stores`], #421).
 fn dedup_source_sites(sites: &mut Vec<WriteSite>) {
     // A site the relation keys by its slot is that slot's, however spelled.
     type Key = (Slot, SourceRange, WalkClass);
-    let key = |site: &WriteSite, span: SourceRange| -> Key { (site.slot, span, site.class) };
+    let key = |site: &WriteSite, span: SourceRange| -> Key { (site.slot, span, site.class.kind()) };
     let mut seen: HashMap<Key, usize> = HashMap::new();
     let mut out: Vec<WriteSite> = Vec::with_capacity(sites.len());
     for site in std::mem::take(sites) {
@@ -1525,8 +1872,18 @@ fn dedup_source_sites(sites: &mut Vec<WriteSite>) {
         let k = key(&site, span);
         match seen.get(&k) {
             Some(&i) => {
-                out[i].repeats = true;
-                out[i].listener &= site.listener;
+                let kept = &mut out[i];
+                kept.repeats = true;
+                kept.listener &= site.listener;
+                kept.class = kept.class.join(site.class);
+                let other = Stored {
+                    call: site.call,
+                    updater: site.updater,
+                    arg: site.arg,
+                    foreign: site.foreign,
+                    applied: site.applied,
+                };
+                also_stores(kept.call, &mut kept.also, other, site.also);
             }
             None => {
                 seen.insert(k, out.len());
@@ -1588,7 +1945,7 @@ fn class_phase(class: WalkClass, region: WriterRegion) -> WriterPhase {
         WalkClass::Deferred => WriterPhase::Deferred,
         WalkClass::Handler => WriterPhase::Handler,
         WalkClass::Cleanup => WriterPhase::Cleanup,
-        WalkClass::Unknown => WriterPhase::Unknown,
+        WalkClass::Unknown(_) => WriterPhase::Unknown,
     }
 }
 
@@ -1651,7 +2008,9 @@ pub(crate) fn collect_slot_writers(
     envs: &SiteEnvs<'_>,
     reducers: &crate::engine::Reducers<'_>,
     dispatches: bool,
-) -> Vec<SlotWriter> {
+    listeners: &Listeners,
+    module_consts: &HashMap<Var, crate::ir::ModuleConstInit>,
+) -> (Vec<SlotWriter>, Heard) {
     // What every call writes and runs is the call relation's (ADR-047): a
     // site is keyed by the slot it writes, with its owner, whatever name it
     // is spelled with, and a call through a value two contexts bind to two
@@ -1684,8 +2043,16 @@ pub(crate) fn collect_slot_writers(
 
     // The syntax tables every walk of the component reads.
     let profile = crate::profile::phase("writers:tables");
-    let tables = WriterTables::of(render_cfg, hooks, hook_provenance, envs.component);
+    let tables = WriterTables::of(
+        render_cfg,
+        hooks,
+        hook_provenance,
+        envs.component,
+        listeners,
+        module_consts,
+    );
     drop(profile);
+    let heard = RefCell::new(Heard::default());
 
     // A write reached through a function name is authored where that function
     // is defined, and a name can carry a closure out of the region it was
@@ -1736,7 +2103,12 @@ pub(crate) fn collect_slot_writers(
             _ => None,
         };
         let profile = crate::profile::phase("writers:sites");
-        let (mut sites, store_sites) = tables.write_sites(cfg, calls, cleanup, dispatches);
+        let (mut sites, store_sites, seen) = tables.write_sites(cfg, calls, cleanup, dispatches);
+        {
+            let mut heard = heard.borrow_mut();
+            heard.positions.extend(seen.positions);
+            heard.dispatch |= seen.dispatch;
+        }
         drop(profile);
         let _rows = crate::profile::phase("writers:rows");
         // One source site is one row. A local helper called twice pulls its
@@ -1828,21 +2200,6 @@ pub(crate) fn collect_slot_writers(
                     }
                     _ => false,
                 };
-            // A name the argument reads from another body holds nothing this
-            // region knows (#310): ⊤ in the value, no binding certificate, no
-            // updater body resolved by that name, and no spelling a proof may
-            // read in this region's scope.
-            let hides =
-                |v: &str| site.foreign.hides(v, &bound_elsewhere) || params.iter().any(|p| p == v);
-            let reads_hidden = |e: &Expr| {
-                let mut read = HashSet::new();
-                crate::ir::free_vars::collect_used_vars(e, &mut read);
-                read.iter().any(|v| hides(v))
-            };
-            let updater = match (&site.updater, site.arg.as_ref().map(Expr::peel_ts)) {
-                (Updater::Functional(_), Some(Expr::Var(v))) if hides(v) => Updater::Unknown,
-                (u, _) => u.clone(),
-            };
             // A position only a write that runs synchronously in this region,
             // once per pass, can claim: a repeating site runs 0..N times and
             // every other class runs on another turn or in another CFG.
@@ -1854,22 +2211,59 @@ pub(crate) fn collect_slot_writers(
             // placed a site only where the relation is sure of its one slot.
             let block = at.map(|(b, _)| b);
             let classify = crate::profile::phase("writers:classify");
-            let mut written = match reducers.get(target_owner, slot) {
-                Some(reducer) => written::dispatched(&reducer),
-                None if site.applied => written::carried(),
-                None => written::classify(
-                    site.arg.as_ref(),
-                    &updater,
-                    owner.is_none().then_some(slot),
-                    class_phase(site.class, region),
-                    |e| (!reads_hidden(e)).then(|| must_read(e)).flatten(),
-                    |e| envs.eval(region, cfg, at, e, &hides),
-                    |e| (!reads_hidden(e)).then(|| bound(e, at)).flatten(),
-                ),
+            // What one write of the row stores, read with its own names.
+            let stores = |updater: &Updater, arg: Option<&Expr>, foreign: &Foreign, applied| {
+                // A name the argument reads from another body holds nothing
+                // this region knows (#310): ⊤ in the value, no binding
+                // certificate, no updater body resolved by that name, and no
+                // spelling a proof may read in this region's scope.
+                let hides =
+                    |v: &str| foreign.hides(v, &bound_elsewhere) || params.iter().any(|p| p == v);
+                let reads_hidden = |e: &Expr| {
+                    let mut read = HashSet::new();
+                    crate::ir::free_vars::collect_used_vars(e, &mut read);
+                    read.iter().any(|v| hides(v))
+                };
+                let updater = match (updater, arg.map(Expr::peel_ts)) {
+                    (Updater::Functional(_), Some(Expr::Var(v))) if hides(v) => Updater::Unknown,
+                    (u, _) => u.clone(),
+                };
+                let mut written = match reducers.get(target_owner, slot) {
+                    Some(reducer) => written::dispatched(&reducer),
+                    None if applied => written::carried(),
+                    None => written::classify(
+                        arg,
+                        &updater,
+                        owner.is_none().then_some(slot),
+                        class_phase(site.class, region),
+                        |e| (!reads_hidden(e)).then(|| must_read(e)).flatten(),
+                        |e| envs.eval(region, cfg, at, e, &hides),
+                        |e| (!reads_hidden(e)).then(|| bound(e, at)).flatten(),
+                    ),
+                };
+                if written.expr.as_ref().is_some_and(reads_hidden) {
+                    written.expr = None;
+                }
+                (updater, written)
             };
-            if written.expr.as_ref().is_some_and(reads_hidden) {
-                written.expr = None;
+            // A row standing for several writes stores what any of them
+            // stores (#421), and its updater is none of theirs alone.
+            let (updater, mut written) = stores(
+                &site.updater,
+                site.arg.as_ref(),
+                &site.foreign,
+                site.applied,
+            );
+            for w in &site.also {
+                if written.is_top() {
+                    break;
+                }
+                written = written.join(stores(&w.updater, w.arg.as_ref(), &w.foreign, w.applied).1);
             }
+            let updater = match site.also.is_empty() {
+                true => updater,
+                false => Updater::Unknown,
+            };
             drop(classify);
             let setter = row_name(calls, site.slot, site.var);
             out.push(SlotWriter {
@@ -1880,6 +2274,10 @@ pub(crate) fn collect_slot_writers(
                 span: site.span,
                 region,
                 phase: class_phase(site.class, region),
+                handover: match site.class {
+                    WalkClass::Unknown(h) => h,
+                    _ => Handover::Other,
+                },
                 updater,
                 same_tick,
                 owner,
@@ -1891,6 +2289,7 @@ pub(crate) fn collect_slot_writers(
                     .map(|(b, _)| b),
                 own: site.own,
                 listener: site.listener,
+                dispatch: site.dispatch,
                 accessor: site.accessor,
                 written,
             });
@@ -1909,6 +2308,7 @@ pub(crate) fn collect_slot_writers(
                 span: site.span,
                 region,
                 phase: class_phase(site.class, region),
+                handover: Handover::Other,
                 updater: Updater::Unknown,
                 same_tick: false,
                 owner: Some(ComponentId::STORE),
@@ -1917,6 +2317,7 @@ pub(crate) fn collect_slot_writers(
                 placed: None,
                 own: None,
                 listener: false,
+                dispatch: None,
                 accessor: None,
                 written: written::carried(),
             });
@@ -1945,7 +2346,7 @@ pub(crate) fn collect_slot_writers(
     stores.sort_by_key(key);
     stores.dedup_by(|a, b| key(a) == key(b) && a.via == b.via && a.block == b.block);
     out.extend(stores);
-    out
+    (out, heard.into_inner())
 }
 
 /// Threads the walk's fixed context (`setter_vars`, `fn_bindings`) and its
@@ -2048,7 +2449,36 @@ struct SetterWalk<'a> {
     accessor: Option<AccessorOf>,
     /// The component's [`BodyFacts`], shared by its walks.
     facts: &'a BodyFacts,
+    /// The program's listener positions: what a dispatching call runs
+    /// (#407).
+    listeners: &'a Listeners,
+    /// The listener positions this walk read, and whether it reached a
+    /// dispatching call.
+    heard: Heard,
+    /// The walk runs a listener for a dispatch ([`ListenerRun`]): the
+    /// events a dispatch below fires, and its class, which the dispatch
+    /// that reached the listener runs too.
+    nested: Option<Vec<(Events, WalkClass)>>,
+    /// The dispatches whose rows this walk holds ([`DispatchAt`]).
+    absorbed: HashSet<DispatchAt>,
+    /// [`WriterTables::module_consts`].
+    module_consts: &'a HashMap<Var, crate::ir::ModuleConstInit>,
+    /// [`WriterTables::host_refs`].
+    host_refs: &'a HashMap<Var, Vec<crate::ir::types::ExprId>>,
 }
+
+/// A dispatch's events and class, the block of the region it runs from,
+/// and the walk's context there (repeating, listening, in an accessor, the
+/// names gone through): what the rows it adds depend on.
+type DispatchAt = (
+    Fired,
+    WalkClass,
+    Option<BlockId>,
+    bool,
+    bool,
+    bool,
+    Vec<Var>,
+);
 
 /// A body on the walk's stack.
 struct Scope<'a> {
@@ -2199,8 +2629,99 @@ pub(crate) enum WalkClass {
     Handler,
     /// An effect's returned cleanup function.
     Cleanup,
-    /// Nested under an unknown callee — may run in any phase (⊤).
-    Unknown,
+    /// Nested under an unknown callee — may run in any phase (⊤), with who
+    /// that callee is.
+    Unknown(Handover),
+}
+
+impl WalkClass {
+    /// ⊤ handed to code that is not provably a package's.
+    pub(crate) const UNKNOWN: WalkClass = WalkClass::Unknown(Handover::Other);
+
+    /// What a site of this class found in a body run in `mode` takes: a
+    /// synchronous site takes the body's class; ⊤ under ⊤ stays a package's
+    /// only when both are.
+    fn under(self, mode: WalkClass) -> WalkClass {
+        match (self, mode) {
+            (WalkClass::Sync, m) => m,
+            (WalkClass::Unknown(a), WalkClass::Unknown(b)) => WalkClass::Unknown(a.and(b)),
+            (c, _) => c,
+        }
+    }
+
+    /// The class without its provenance: two sites that differ only in it
+    /// are one site, whose provenance is their join.
+    fn kind(self) -> WalkClass {
+        match self {
+            WalkClass::Unknown(_) => WalkClass::UNKNOWN,
+            c => c,
+        }
+    }
+
+    /// The join of two sites of one kind.
+    fn join(self, other: WalkClass) -> WalkClass {
+        match (self, other) {
+            (WalkClass::Unknown(a), WalkClass::Unknown(b)) => WalkClass::Unknown(a.and(b)),
+            (c, _) => c,
+        }
+    }
+}
+
+/// Who a value of unknown timing (`WalkClass::Unknown`, `WriterPhase::Unknown`)
+/// was handed to. `Package` only where the walk proves the receiving code is a
+/// package's, outside the program: it is reached through an import from a
+/// specifier the resolver maps to no file — a JSX element whose name, or whose
+/// member name's root (`<Primitive.Root/>`), is one (#389), a call or `new`
+/// whose callee is one or a chain of static members rooted at one and nothing
+/// else ([`crate::engine::calls::Targets::package`]), the arguments of a hook
+/// the expansion left that is one (#254). That stands on the premise every
+/// registry summary stands on, that a name imported from a package denotes
+/// that package's export, and fails closed on the one violation the program
+/// shows in plain sight: when some write anywhere has a receiver rooted at a
+/// package import and may install code there — a primitive literal does not
+/// (#403) — ([`crate::engine::ModuleScope::packages_intact`]), no callee is a
+/// package's. That holds for a bare name and a namespace member too,
+/// though ES makes both read-only: module interop (CommonJS output, the
+/// oracle's esbuild) reads every import as a member of the package's mutable
+/// exports object. A module `const` aliasing a member of a package import is
+/// that import, as a callee, an element and a write's root (#404). What the
+/// fact does not see — a write through any other alias of the import,
+/// through an object package code hands the program, or by another package —
+/// is the standing premise (`docs/limitations.md`).
+/// Every other ⊤ — a builtin the analysis does not model, a receiver handed at
+/// a member read, write or conversion, an unplaced heap object, a past-budget
+/// body, a generator, a child it does not resolve, a callee that is a
+/// parameter, a value or a computed member — is `Other`, and so is every
+/// producer that does not say: program code the analysis did not follow, a
+/// possible defect (Warning), where package code is a limit of the analysis
+/// (Info). Joined as "a package's only if every way there is"
+/// ([`Handover::and`]): the default fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum Handover {
+    /// Code of a package, which the analysis does not see.
+    Package,
+    /// Anything else.
+    #[default]
+    Other,
+}
+
+impl Handover {
+    /// A package's only when both are.
+    pub fn and(self, other: Handover) -> Handover {
+        match (self, other) {
+            (Handover::Package, Handover::Package) => Handover::Package,
+            _ => Handover::Other,
+        }
+    }
+
+    /// `Package` when `package` holds.
+    pub fn package_if(package: bool) -> Handover {
+        if package {
+            Handover::Package
+        } else {
+            Handover::Other
+        }
+    }
 }
 
 /// One row per *call site*, in walk order.
@@ -2264,23 +2785,21 @@ impl Found {
             let sync = site.class == WalkClass::Sync;
             let every_call = site.at.is_some_and(|(b, _)| facts.on_all(body, b));
             self.setters.push(FoundSite {
-                class: if sync { mode } else { site.class },
+                class: site.class.under(mode),
                 at: if sync && every_call { at } else { None },
                 prov_block: prov,
                 ..site
             });
         }
         for call in inner.calls {
-            let sync = call.class == WalkClass::Sync;
             self.calls.push(FoundCall {
-                class: if sync { mode } else { call.class },
+                class: call.class.under(mode),
                 ..call
             });
         }
         for read in inner.reads {
-            let sync = read.class == WalkClass::Sync;
             self.reads.push(FoundRead {
-                class: if sync { mode } else { read.class },
+                class: read.class.under(mode),
                 ..read
             });
         }
@@ -2288,7 +2807,7 @@ impl Found {
             let sync = store.class == WalkClass::Sync;
             let every_call = store.at.is_some_and(|(b, _)| facts.on_all(body, b));
             self.stores.push(StoreSite {
-                class: if sync { mode } else { store.class },
+                class: store.class.under(mode),
                 at: if sync && every_call { at } else { None },
                 prov_block: prov,
                 ..store
@@ -2315,6 +2834,7 @@ pub(crate) struct StoreSite {
 }
 
 /// One raw read site of a tracked binding the walk saw (#127).
+#[derive(Clone)]
 struct FoundRead {
     var: Var,
     class: WalkClass,
@@ -2322,6 +2842,7 @@ struct FoundRead {
 }
 
 /// One raw non-setter call site the walk saw (#126).
+#[derive(Clone)]
 struct FoundCall {
     name: String,
     receiver: Option<String>,
@@ -2330,6 +2851,7 @@ struct FoundCall {
 }
 
 /// One raw call site the walk saw.
+#[derive(Clone)]
 struct FoundSite {
     var: Var,
     /// `var` spells a value that reaches the setter — an object holding
@@ -2344,6 +2866,8 @@ struct FoundSite {
     /// Found below a JSX prop read as ⊤ only because the program dispatches
     /// events ([`SetterWalk::listening`]).
     listener: bool,
+    /// [`SlotWriter::dispatch`].
+    dispatch: Option<Rc<DispatchSite>>,
     class: WalkClass,
     span: Option<SourceRange>,
     /// The statement the site runs in — block and statement index — `Some`
@@ -2379,6 +2903,10 @@ struct FoundSite {
     through: Vec<Var>,
     /// Found in an accessor's body ([`SetterWalk::accessor`]).
     accessor: Option<AccessorOf>,
+    /// [`WriteSite::call`].
+    call: Option<crate::ir::types::ExprId>,
+    /// [`WriteSite::also`].
+    also: Vec<Stored>,
 }
 
 /// `Array.prototype` HOFs that call their function argument synchronously —
@@ -2587,7 +3115,7 @@ impl<'a> SetterWalk<'a> {
     ///
     /// A bare-global registrar is fail-closed: any local binding of the name
     /// anywhere disables its summary (`shadowed`).
-    fn arg_class(&self, fn_: &Expr, mode: WalkClass) -> WalkClass {
+    fn arg_class(&self, id: crate::ir::types::ExprId, fn_: &Expr, mode: WalkClass) -> WalkClass {
         use crate::engine::registrations::Timing;
         if let Some((reg, _)) = crate::engine::registrations::match_registrar(fn_) {
             let shadowed = !reg.method_only
@@ -2596,7 +3124,7 @@ impl<'a> SetterWalk<'a> {
                 return match reg.timing.in_program(self.dispatches) {
                     Timing::Deferred => WalkClass::Deferred,
                     Timing::Handler => WalkClass::Handler,
-                    Timing::Unknown => WalkClass::Unknown,
+                    Timing::Unknown => WalkClass::UNKNOWN,
                 };
             }
         }
@@ -2610,8 +3138,21 @@ impl<'a> SetterWalk<'a> {
         }
         match fn_ {
             Expr::FieldAccess { field, .. } if SYNC_HOF_METHODS.contains(&field.as_str()) => mode,
-            _ => WalkClass::Unknown,
+            _ => WalkClass::Unknown(self.callee(id)),
         }
+    }
+
+    /// Who call `id` hands its arguments to: a package's code only when its
+    /// callee is nothing but a package import read free, or a member chain
+    /// rooted at one, at every evaluation
+    /// ([`crate::engine::calls::Targets::package`]); a callee that may also
+    /// be a program body or a setter, or module code, is the program's.
+    fn callee(&self, id: crate::ir::types::ExprId) -> Handover {
+        self.calls.targets(id).map_or(Handover::Other, |row| {
+            Handover::package_if(
+                row.package() && row.bodies.is_empty() && row.setters.is_empty() && !row.module,
+            )
+        })
     }
 
     /// `mode == Sync` → block IDs recorded are from the caller's CFG,
@@ -2955,7 +3496,7 @@ impl<'a> SetterWalk<'a> {
                 self.relation_handed(
                     Some((*id, 0)),
                     expr,
-                    WalkClass::Unknown,
+                    WalkClass::UNKNOWN,
                     None,
                     depth,
                     found,
@@ -2970,7 +3511,7 @@ impl<'a> SetterWalk<'a> {
             self.relation_handed(
                 Some((*id, 0)),
                 expr,
-                WalkClass::Unknown,
+                WalkClass::UNKNOWN,
                 None,
                 depth,
                 found,
@@ -3048,7 +3589,7 @@ impl<'a> SetterWalk<'a> {
                 self.relation_handed(
                     Some((*id, crate::engine::calls::CALLEE)),
                     expr,
-                    WalkClass::Unknown,
+                    WalkClass::Unknown(self.callee(*id)),
                     None,
                     depth,
                     found,
@@ -3080,18 +3621,34 @@ impl<'a> SetterWalk<'a> {
             // A member of a package hook's result the timing table knows
             // (`register(name, { onChange })`) runs that argument at its time.
             let member = self.tables.result_member_timing(fn_);
+            let registers = listener || self.registers_listener(fn_);
             for (i, arg) in args.iter().enumerate() {
+                // What an event registrar is handed is a listener a dispatch
+                // runs (#407), reified or not.
+                if registers {
+                    let hears = Events::named(args.first(), &|v| self.const_string(v));
+                    self.hear((*id, i), arg, None, hears);
+                }
                 if reified && i == 1 {
                     continue;
                 }
                 if let Some((_, timing)) = member.filter(|(at, _)| *at == i) {
-                    self.relation_timed((*id, i), arg, Some(timing), depth, found, prov, stmt_span);
+                    self.relation_timed(
+                        (*id, i),
+                        arg,
+                        Some(timing),
+                        Handover::Other,
+                        depth,
+                        found,
+                        prov,
+                        stmt_span,
+                    );
                     continue;
                 }
                 let class = if listener && i == 1 {
                     self.listener_class()
                 } else {
-                    self.arg_class(fn_, mode)
+                    self.arg_class(*id, fn_, mode)
                 };
                 // A callback a sync HOF runs executes once per element: its
                 // writes co-execute with themselves in a single tick, with no
@@ -3105,8 +3662,7 @@ impl<'a> SetterWalk<'a> {
                 // A listener is ⊤ only because the program dispatches
                 // events (#219): its rows say so.
                 let outer_listening = self.listening;
-                self.listening |=
-                    self.dispatches && (listener && i == 1 || self.registers_listener(fn_));
+                self.listening |= self.dispatches && registers;
                 self.relation_handed(
                     Some((*id, i)),
                     arg,
@@ -3122,33 +3678,57 @@ impl<'a> SetterWalk<'a> {
             }
         }
         // A call that fires events (`ref.current.click()`, `dispatchEvent`)
-        // runs the component's JSX handlers of that event before it returns,
-        // or all of them when the name is not known: their writes are
-        // possible writes of this call, in its class (#277), as a registered
+        // runs, before it returns, every listener of the program its events
+        // may reach, in any component (#277, #407): their writes are
+        // possible writes of this call, in its class, as a registered
         // listener's are in a dispatching program (#250). Never placed: the
-        // dispatch may reach none of them.
-        if let Expr::Call { fn_, args, .. } | Expr::New { fn_, args, .. } = expr
-            && let Some(event) = crate::engine::registrations::dispatched_event(fn_, args)
+        // dispatch may reach none of them. This is what makes a listener's
+        // ⊤ readable as an event's ([`dispatch_claims`]). A dispatch at
+        // event time runs them at event time, which is what each listener's
+        // own row says: it adds nothing of another time. Nor does one in a
+        // listener read as ⊤ only because the program dispatches: its rows
+        // would be that listener's, which the rules read as an event's, and
+        // every dispatch that reaches the listener runs this one too
+        // ([`ListenerRun`]).
+        //
+        // A call the relation resolves to program bodies (or setters) alone
+        // is no dispatch, whatever its name (a program object's `emit`): it
+        // runs those bodies, which the walk follows, and fires an event only
+        // through a dispatch in them, which it sees there (#407).
+        if let Expr::Call { id, fn_, args } | Expr::New { id, fn_, args, .. } = expr
+            && let Some(fired) =
+                crate::engine::listeners::fired_events(fn_, args, &|v| self.const_string(v))
             && depth > 0
+            && mode != WalkClass::Handler
+            && !self.calls.targets(*id).is_some_and(|t| {
+                !t.open && !t.module && !(t.bodies.is_empty() && t.setters.is_empty())
+            })
         {
-            for hook in self.tables.hooks {
-                if let HookEntry::Handler {
-                    event: e, body_cfg, ..
-                } = hook
-                    && event.as_deref().is_none_or(|n| n == e)
-                {
-                    let mut inner = Found::default();
-                    self.enter(
-                        body_cfg,
-                        None,
-                        Reached::Named,
-                        depth - 1,
-                        &mut inner,
+            match &mut self.nested {
+                Some(nested) => nested.push((fired, mode)),
+                None if self.listening && matches!(mode, WalkClass::Unknown(_)) => {}
+                None => {
+                    self.heard.dispatch = true;
+                    let fired = self.fired_on(fn_, fired);
+                    // The same dispatch from the same block of the region,
+                    // in the same context, holds the same rows.
+                    let at: DispatchAt = (
+                        fired.clone(),
                         mode,
                         prov,
-                        stmt_span,
+                        self.repeating,
+                        self.listening,
+                        self.accessor.is_some(),
+                        self.path.clone(),
                     );
-                    found.absorb(inner, body_cfg, mode, None, prov, self.facts);
+                    if self.absorbed.insert(at) {
+                        let ran = self.dispatched(fired, mode);
+                        let site = Rc::new(DispatchSite {
+                            span: stmt_span,
+                            callee: (**fn_).clone(),
+                        });
+                        self.absorb_dispatched(&ran, found, prov, site);
+                    }
                 }
             }
         }
@@ -3159,10 +3739,14 @@ impl<'a> SetterWalk<'a> {
         // A package hook the timing table knows runs it at that time instead.
         if let Expr::HookMarker(label, _) = expr {
             let tables = self.tables;
+            let site = tables.component.hook_site(*label);
+            let handover = Handover::package_if(
+                tables.package_hook(*label) && self.calls.left_hook_intact(site),
+            );
             for (i, arg) in tables.left_args(*label).iter().enumerate() {
                 let timing = tables.arg_timing(*label, i);
                 let anchor = (tables.component.hook_site(*label), i);
-                self.relation_timed(anchor, arg, timing, depth, found, prov, stmt_span);
+                self.relation_timed(anchor, arg, timing, handover, depth, found, prov, stmt_span);
             }
         }
         // A JSX prop React or the child may invoke runs as a listener, the
@@ -3176,13 +3760,46 @@ impl<'a> SetterWalk<'a> {
             && let Expr::ObjectLit { id, fields, .. } = props.peel_ts()
         {
             let native = matches!(expr, Expr::NativeElem { .. });
+            // A leaf contains no other node: no child but literal text, no
+            // spread and no `children` prop (#407, `Fired::narrowed`).
+            let leaf = match expr {
+                Expr::NativeElem { children, .. } => {
+                    children.iter().all(|c| matches!(c.peel_ts(), Expr::Lit(_)))
+                        && !fields.iter().any(|(k, _)| {
+                            k == "children" || k.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX)
+                        })
+                }
+                _ => false,
+            };
             let unseen = !native && self.calls.unseen_element(*id);
+            // The run assumes the package's child calls what a named prop
+            // is only from an event handler (ADR-048).
+            let on_events = unseen && self.calls.package_props_on_events(*id);
             let class = match unseen {
-                true => WalkClass::Unknown,
+                true => {
+                    WalkClass::Unknown(Handover::package_if(self.calls.unseen_package_element(*id)))
+                }
                 false => self.listener_class(),
             };
             for (i, (name, val)) in fields.iter().enumerate() {
-                if !crate::lowering::hook_extractor::invoked_prop(native, name) {
+                // A host element's `ref` runs at commit: its element's commit
+                // effect calls it (`extract_ref_commits`, #412).
+                if !crate::lowering::hook_extractor::invoked_prop(native, name)
+                    || (native && name == "ref")
+                {
+                    continue;
+                }
+                // A host element's `on*` prop is a listener a dispatch runs
+                // (#407), whatever it holds: a literal reified as a handler
+                // region, a setter, a prop.
+                if native && crate::lowering::hook_extractor::is_event_prop(name) {
+                    self.hear((*id, i), val, None, Events::of_prop(name));
+                    if let Some(l) = self.heard.positions.last_mut() {
+                        l.element = Some((*id, leaf));
+                    }
+                }
+                if on_events && crate::ir::expr::package_event_prop(name) {
+                    self.package_prop((*id, i), val, class, depth, found, prov, stmt_span);
                     continue;
                 }
                 // A literal there, or a name the render binds to one or to a
@@ -3213,6 +3830,28 @@ impl<'a> SetterWalk<'a> {
                 }
             }
         }
+        // The type of an element whose name a scope binds to a value the
+        // analysis does not resolve is handed to React, which calls it to
+        // render the element: what it holds runs where the element is, at a
+        // time the walk does not place, a render included (#392).
+        if let Expr::CompApp {
+            props,
+            value: Some(value),
+            ..
+        } = expr
+            && let Expr::ObjectLit { id, .. } = props.peel_ts()
+        {
+            self.relation_handed(
+                Some((*id, crate::engine::calls::CALLEE)),
+                value,
+                WalkClass::UNKNOWN,
+                None,
+                depth,
+                found,
+                prov,
+                stmt_span,
+            );
+        }
         // An accessor of a literal runs at any read or write of its member,
         // which the walk does not place: what it reaches runs where the
         // literal is written, at an unknown time (#321).
@@ -3223,7 +3862,7 @@ impl<'a> SetterWalk<'a> {
                     self.relation_handed(
                         Some((*id, i)),
                         val,
-                        WalkClass::Unknown,
+                        WalkClass::UNKNOWN,
                         None,
                         depth,
                         found,
@@ -3248,6 +3887,12 @@ impl<'a> SetterWalk<'a> {
         prov: Option<BlockId>,
         stmt_span: Option<SourceRange>,
     ) {
+        // A body past the budget is program code the walk did not follow,
+        // whoever runs it: never a package's.
+        let class = match class {
+            WalkClass::Unknown(_) => WalkClass::UNKNOWN,
+            c => c,
+        };
         let slots = self.calls.writes_of(site, &mut self.summaries.borrow_mut());
         for slot in slots {
             found.setters.push(FoundSite {
@@ -3256,6 +3901,7 @@ impl<'a> SetterWalk<'a> {
                 slot,
                 sure: false,
                 listener: self.listening,
+                dispatch: None,
                 accessor: self.accessor.clone(),
                 class,
                 span: stmt_span,
@@ -3268,6 +3914,8 @@ impl<'a> SetterWalk<'a> {
                 foreign: Foreign::All,
                 applied: true,
                 through: self.path.clone(),
+                call: None,
+                also: Vec::new(),
             });
         }
     }
@@ -3311,6 +3959,7 @@ impl<'a> SetterWalk<'a> {
                 slot,
                 sure,
                 listener: self.listening,
+                dispatch: None,
                 accessor: self.accessor.clone(),
                 class: mode,
                 span: stmt_span,
@@ -3323,6 +3972,8 @@ impl<'a> SetterWalk<'a> {
                 foreign: self.foreign(),
                 applied: false,
                 through: self.path.clone(),
+                call: Some(id),
+                also: Vec::new(),
             });
         }
         for &site in &row.bodies {
@@ -3404,8 +4055,9 @@ impl<'a> SetterWalk<'a> {
             self.handed_row(
                 handed,
                 false,
+                true,
                 via,
-                WalkClass::Unknown,
+                WalkClass::UNKNOWN,
                 None,
                 0,
                 found,
@@ -3476,6 +4128,11 @@ impl<'a> SetterWalk<'a> {
         prov: Option<BlockId>,
         stmt_span: Option<SourceRange>,
     ) {
+        // Module code calls what the module scope holds: the program's.
+        let class = match class {
+            WalkClass::Unknown(_) => WalkClass::UNKNOWN,
+            c => c,
+        };
         let anchors: Vec<crate::ir::types::ExprId> = self.calls.module_anchors().collect();
         for anchor in anchors {
             self.relation_handed(
@@ -3520,17 +4177,342 @@ impl<'a> SetterWalk<'a> {
         // what `arg` spells reaches, never is.
         let module = anchor.is_some_and(|(a, _)| crate::engine::ModuleScope::is_anchor(a));
         self.handed_row(
-            row, module, arg, class, placed, depth, found, prov, stmt_span,
+            row, module, true, arg, class, placed, depth, found, prov, stmt_span,
         );
     }
 
+    /// What the dispatching call `fn_` fires (`fired`) and where (#407): on
+    /// `r.current`, `r` a ref this component binds only to its own host
+    /// elements ([`WriterTables::host_refs`]), the call's node is one of
+    /// them ([`crate::engine::listeners::on_node`]); anywhere otherwise.
+    fn fired_on(&self, fn_: &Expr, fired: Events) -> Fired {
+        if let Expr::FieldAccess { obj, field } = fn_.peel_ts()
+            && let Expr::FieldAccess {
+                obj: r,
+                field: current,
+            } = obj.peel_ts()
+            && current == "current"
+            && let Expr::Var(r) = r.peel_ts()
+            && self.scopes.iter().all(|s| {
+                !s.other_component
+                    && (std::ptr::eq(s.body, self.tables.render)
+                        || !crate::ir::bindings::binds(r, s.body))
+            })
+            && let Some(targets) = self.host_refs.get(r)
+        {
+            return crate::engine::listeners::on_node(field, fired, targets.clone());
+        }
+        Fired::anywhere(fired)
+    }
+
+    /// The string `name` holds here when it is a module-level `const` of a
+    /// string literal (#407): only where no body of the component, nor any
+    /// body on the walk's stack, binds the name, and every body on the stack
+    /// says which names it binds.
+    fn const_string(&self, name: &str) -> Option<String> {
+        if self.shadowed.contains(name)
+            || self
+                .scopes
+                .iter()
+                .any(|s| s.other_component || s.names.as_ref().is_none_or(|n| n.contains(name)))
+            || self
+                .scopes
+                .iter()
+                .any(|s| crate::ir::bindings::binds(name, s.body))
+        {
+            return None;
+        }
+        match self.module_consts.get(name) {
+            Some(crate::ir::ModuleConstInit::Prim(crate::ir::expr::Prim::String(s))) => {
+                Some(s.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Record the listener position `anchor` holding `value` (`member`: the
+    /// one literal of an options object there that is the listener), which
+    /// hears `hears` (#407).
+    fn hear(
+        &mut self,
+        anchor: (crate::ir::types::ExprId, usize),
+        value: &Expr,
+        member: Option<crate::ir::types::ExprId>,
+        hears: Events,
+    ) {
+        self.heard.positions.push(Listener {
+            owner: self.tables.component,
+            anchor,
+            value: value.clone(),
+            member,
+            hears,
+            element: None,
+        });
+    }
+
+    /// What a dispatch firing `fired` in class `mode` runs (#407): every
+    /// listener its events may reach, and every listener the events a
+    /// dispatch in one of those fires may reach, in the class of that
+    /// dispatch, until no dispatch adds one — each listener once per class.
+    /// A dispatch at event time adds nothing (the dispatch block). The
+    /// program's listeners were each walked once ([`ListenerRun`]); this
+    /// combines them, once per events and class for the program.
+    fn dispatched(&self, fired: Fired, mode: WalkClass) -> Rc<Dispatched> {
+        let listeners: &'a Listeners = self.listeners;
+        let key = (fired, mode);
+        if let Some(ran) = listeners.dispatched.borrow().get(&key) {
+            return Rc::clone(ran);
+        }
+        let _profile = crate::profile::phase("writers:dispatch");
+        crate::profile::count("dispatch:closures", 1);
+        let mut found = Found::default();
+        let mut owners: Vec<Option<ComponentId>> = Vec::new();
+        // One source site is one row, as `dedup_source_sites` makes it: a
+        // write two listeners reach is reached twice, co-execution.
+        let mut sites: HashMap<(Slot, SourceRange, WalkClass), usize> = HashMap::new();
+        let mut ran: HashSet<(usize, WalkClass)> = HashSet::new();
+        let mut queue = vec![key.clone()];
+        while let Some((fired, class)) = queue.pop() {
+            for (i, l) in listeners.reached_by(&fired) {
+                let Some(run) = listeners.runs.get(i) else {
+                    continue;
+                };
+                if !ran.insert((i, class)) {
+                    continue;
+                }
+                crate::profile::count("dispatch:listeners-run", 1);
+                for site in &run.found.setters {
+                    let class = site.class.under(class);
+                    if let Some(span) = site.span {
+                        let key = (site.slot, span, class.kind());
+                        if let Some(&i) = sites.get(&key) {
+                            let kept: &mut FoundSite = &mut found.setters[i];
+                            kept.repeats = true;
+                            kept.listener &= site.listener;
+                            kept.class = kept.class.join(class);
+                            let other = Stored {
+                                call: site.call,
+                                updater: site.updater.clone(),
+                                arg: site.arg.clone(),
+                                foreign: site.foreign.clone(),
+                                applied: site.applied,
+                            };
+                            also_stores(kept.call, &mut kept.also, other, site.also.clone());
+                            if owners[i] != Some(l.owner) {
+                                owners[i] = None;
+                            }
+                            continue;
+                        }
+                        sites.insert(key, found.setters.len());
+                    }
+                    found.setters.push(FoundSite {
+                        class,
+                        ..site.clone()
+                    });
+                    owners.push(Some(l.owner));
+                }
+                for store in &run.found.stores {
+                    found.stores.push(StoreSite {
+                        class: store.class.under(class),
+                        ..store.clone()
+                    });
+                }
+                for (events, at) in &run.nested {
+                    let at = at.under(class);
+                    if at != WalkClass::Handler {
+                        queue.push((Fired::anywhere(events.clone()), at));
+                    }
+                }
+            }
+        }
+        let ran = Rc::new(Dispatched { found, owners });
+        listeners
+            .dispatched
+            .borrow_mut()
+            .insert(key, Rc::clone(&ran));
+        ran
+    }
+
+    /// Splice in, at a dispatching call, what [`Self::dispatched`] ran:
+    /// never placed, at the call's position where a site has none of its
+    /// own, below the names the walk went through, and reading no name of
+    /// the region — the listener a dispatch runs is the one of the last
+    /// commit, whose captures may be another render's ([`Foreign::All`]).
+    fn absorb_dispatched(
+        &self,
+        ran: &Dispatched,
+        found: &mut Found,
+        prov: Option<BlockId>,
+        at: Rc<DispatchSite>,
+    ) {
+        let stmt_span = at.span;
+        let owners = &ran.owners;
+        let ran = &ran.found;
+        crate::profile::count("dispatch:sites", 1);
+        crate::profile::count("dispatch:rows", ran.setters.len() as u64);
+        let through = |own: &[Var]| -> Vec<Var> { self.path.iter().chain(own).cloned().collect() };
+        for (site, owner) in ran.setters.iter().zip(owners) {
+            // A name of another component's listener is no name here: the
+            // row is named by its slot (#310).
+            let (var, carried) = match *owner == Some(self.tables.component) {
+                true => (site.var.clone(), site.carried),
+                false => (Var::new(), false),
+            };
+            found.setters.push(FoundSite {
+                var,
+                carried,
+                span: site.span.or(stmt_span),
+                prov_block: prov,
+                at: None,
+                own: None,
+                foreign: Foreign::All,
+                through: through(&site.through),
+                repeats: site.repeats || self.repeating,
+                listener: site.listener || self.listening,
+                dispatch: Some(Rc::clone(&at)),
+                accessor: site.accessor.clone().or_else(|| self.accessor.clone()),
+                ..site.clone()
+            });
+        }
+        for call in &ran.calls {
+            found.calls.push(FoundCall {
+                span: call.span.or(stmt_span),
+                ..call.clone()
+            });
+        }
+        for read in &ran.reads {
+            found.reads.push(FoundRead {
+                span: read.span.or(stmt_span),
+                ..read.clone()
+            });
+        }
+        for store in &ran.stores {
+            found.stores.push(StoreSite {
+                span: store.span.or(stmt_span),
+                prov_block: prov,
+                at: None,
+                through: through(&store.through),
+                repeats: store.repeats || self.repeating,
+                ..store.clone()
+            });
+        }
+    }
+
+    /// Run the listener `l` at a dispatching call, in its `mode` (#407):
+    /// what the relation says its position holds is handed to the call, as
+    /// a value is to a callee that calls it, and a body there runs there.
+    /// The value is written elsewhere — in another body of this component
+    /// or in another component — so a literal there is reached as a body of
+    /// its own.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_to(
+        &mut self,
+        l: &'a Listener,
+        depth: usize,
+        found: &mut Found,
+        mode: WalkClass,
+        prov: Option<BlockId>,
+        stmt_span: Option<SourceRange>,
+    ) {
+        let calls = self.calls;
+        let (anchor, pos) = l.anchor;
+        let Some(site) = l.member else {
+            let Some(row) = calls.escapes(anchor, pos) else {
+                return;
+            };
+            let module = crate::engine::ModuleScope::is_anchor(anchor);
+            self.handed_row(
+                row, module, false, &l.value, mode, None, depth, found, prov, stmt_span,
+            );
+            return;
+        };
+        let Some(body) = calls.body(site) else {
+            return;
+        };
+        let reached = match self.of_other_component(site) {
+            true => Reached::Other,
+            false => Reached::Named,
+        };
+        let mut inner = Found::default();
+        self.enter(
+            body,
+            Some(site),
+            reached,
+            depth - 1,
+            &mut inner,
+            mode,
+            prov,
+            stmt_span,
+        );
+        found.absorb(inner, body, mode, None, prov, self.facts);
+    }
+
+    /// The named prop at `anchor` of a package's element, holding `val`,
+    /// under [`crate::assumptions::Assumption::PackagePropsRunOnEvents`]
+    /// (ADR-048): what runs only when the value is called — the setter or
+    /// the closure it is, and what that closure's captures reach — runs as a
+    /// host element's `on*` prop does, at an event's time, and is a listener
+    /// a dispatch of any event may reach (#407); what it holds through a
+    /// member of an object is handed to the package at any time, in `class`,
+    /// as without the assumption ([`crate::engine::Escapes::split_called`]).
+    /// In a program that dispatches, the first part is ⊤ only because of
+    /// that, and still handed to the package: a site found both ways joins
+    /// to the package's ⊤, never to other code's.
+    ///
+    /// Under [`crate::assumptions::Assumption::ProgramEventsMissPackageHandlers`]
+    /// too, no event the program fires runs the first part: it is not put in
+    /// the program's dispatch table, so no dispatch runs it, and it runs in
+    /// the class a user's event gives, `Handler`, in every program.
+    #[allow(clippy::too_many_arguments)]
+    fn package_prop(
+        &mut self,
+        anchor: (crate::ir::types::ExprId, usize),
+        val: &'a Expr,
+        class: WalkClass,
+        depth: usize,
+        found: &mut Found,
+        prov: Option<BlockId>,
+        stmt_span: Option<SourceRange>,
+    ) {
+        let calls = self.calls;
+        let Some(row) = calls.escapes(anchor.0, anchor.1) else {
+            return;
+        };
+        let (own, rest) = row.split_called();
+        // A listener of the program's dispatches unless the run assumes none
+        // reaches it.
+        let user_only = calls.package_props_on_user_events(anchor.0);
+        if !user_only {
+            self.hear(anchor, val, None, Events::Any);
+        }
+        let reached = self.dispatches && !user_only;
+        // ⊤ only because the program dispatches events (#219), as a host
+        // element's listener: the rows say so.
+        let outer = std::mem::replace(&mut self.listening, reached);
+        let listener = match reached {
+            true => WalkClass::Unknown(Handover::Package),
+            false => WalkClass::Handler,
+        };
+        self.handed_row(
+            &own, false, true, val, listener, None, depth, found, prov, stmt_span,
+        );
+        self.listening = false;
+        self.handed_row(
+            &rest, false, true, val, class, None, depth, found, prov, stmt_span,
+        );
+        self.listening = outer;
+    }
+
     /// [`Self::relation_handed`] for the row `row` of what `arg` handed;
-    /// `module`: the row is a module binding's own.
+    /// `module`: the row is a module binding's own; `inline`: `arg` is
+    /// written in the body the walk is in, so a literal there is that body's
+    /// (not so for a listener a dispatch runs, #407).
     #[allow(clippy::too_many_arguments)]
     fn handed_row(
         &mut self,
-        row: &'a crate::engine::calls::Escapes,
+        row: &crate::engine::calls::Escapes,
         module: bool,
+        inline: bool,
         arg: &'a Expr,
         class: WalkClass,
         placed: Option<(BlockId, usize)>,
@@ -3541,7 +4523,12 @@ impl<'a> SetterWalk<'a> {
     ) {
         let calls = self.calls;
         let held_class = match arg.peel_ts() {
-            Expr::ObjectLit { .. } | Expr::ArrayLit { .. } | Expr::Spread(_) => WalkClass::Unknown,
+            // What a literal holds is the code's to call: a package's only
+            // when the literal is handed to one.
+            Expr::ObjectLit { .. } | Expr::ArrayLit { .. } | Expr::Spread(_) => match class {
+                WalkClass::Unknown(h) => WalkClass::Unknown(h),
+                _ => WalkClass::UNKNOWN,
+            },
             _ => class,
         };
         if row.module && !module {
@@ -3558,6 +4545,7 @@ impl<'a> SetterWalk<'a> {
                 slot,
                 sure: row.sure(),
                 listener: self.listening,
+                dispatch: None,
                 accessor: self.accessor.clone(),
                 class: held_class,
                 span: stmt_span,
@@ -3572,6 +4560,8 @@ impl<'a> SetterWalk<'a> {
                 foreign: self.foreign(),
                 applied: true,
                 through: self.path.clone(),
+                call: None,
+                also: Vec::new(),
             });
         }
         for &site in &row.bodies {
@@ -3583,7 +4573,9 @@ impl<'a> SetterWalk<'a> {
             // off the relation ([`Self::past_budget`]).
             let cost = 1;
             let (reached, here) = match arg.peel_ts() {
-                Expr::FnLit { id, params, .. } if *id == site => (Reached::Inline(params), true),
+                Expr::FnLit { id, params, .. } if *id == site && inline => {
+                    (Reached::Inline(params), true)
+                }
                 _ if self.of_other_component(site) => (Reached::Other, false),
                 _ => (Reached::Named, false),
             };
@@ -3629,22 +4621,33 @@ impl<'a> SetterWalk<'a> {
 
     /// [`Self::relation_handed`] for an argument the timing table times
     /// `timing` (⊤ when `None`): an options literal's own function members
-    /// each at the time the table gives it, everything else it reaches ⊤.
+    /// each at the time the table gives it, everything else it reaches ⊤,
+    /// handed to `handover`.
     #[allow(clippy::too_many_arguments)]
     fn relation_timed(
         &mut self,
         anchor: (crate::ir::types::ExprId, usize),
         arg: &'a Expr,
         timing: Option<ArgTiming>,
+        handover: Handover,
         depth: usize,
         found: &mut Found,
         prov: Option<BlockId>,
         stmt_span: Option<SourceRange>,
     ) {
+        let unknown = WalkClass::Unknown(handover);
         let (Some(t @ ArgTiming::Members(_)), Expr::ObjectLit { fields, .. }) =
             (timing, arg.peel_ts())
         else {
-            let class = self.timing_class(timing);
+            let class = self.timing_class(timing, handover);
+            // What a package's DOM listener runs, a dispatch runs (#407): ⊤
+            // only because the program dispatches, its rows say so (#402).
+            let listener = timing == Some(ArgTiming::Listener);
+            if listener {
+                self.hear(anchor, arg, None, Events::Any);
+            }
+            let outer = self.listening;
+            self.listening |= self.dispatches && listener;
             self.relation_handed(
                 Some(anchor),
                 arg,
@@ -3655,6 +4658,7 @@ impl<'a> SetterWalk<'a> {
                 prov,
                 stmt_span,
             );
+            self.listening = outer;
             return;
         };
         let calls = self.calls;
@@ -3672,7 +4676,14 @@ impl<'a> SetterWalk<'a> {
                 && depth > 0
             {
                 timed.insert(*id);
-                let class = self.timing_class(t.member(name));
+                let timing = t.member(name);
+                let class = self.timing_class(timing, handover);
+                let listener = timing == Some(ArgTiming::Listener);
+                if listener {
+                    self.hear(anchor, arg, Some(*id), Events::Any);
+                }
+                let outer = self.listening;
+                self.listening |= self.dispatches && listener;
                 let mut inner = Found::default();
                 self.enter(
                     body_cfg,
@@ -3684,6 +4695,7 @@ impl<'a> SetterWalk<'a> {
                     prov,
                     stmt_span,
                 );
+                self.listening = outer;
                 found.absorb(inner, body_cfg, class, None, prov, self.facts);
             }
         }
@@ -3695,8 +4707,9 @@ impl<'a> SetterWalk<'a> {
                 slot,
                 sure: false,
                 listener: self.listening,
+                dispatch: None,
                 accessor: self.accessor.clone(),
-                class: WalkClass::Unknown,
+                class: unknown,
                 span: stmt_span,
                 at: None,
                 own: None,
@@ -3707,6 +4720,8 @@ impl<'a> SetterWalk<'a> {
                 foreign: self.foreign(),
                 applied: true,
                 through: self.path.clone(),
+                call: None,
+                also: Vec::new(),
             });
         }
         for &site in row.bodies.iter().filter(|s| !timed.contains(s)) {
@@ -3714,7 +4729,7 @@ impl<'a> SetterWalk<'a> {
                 continue;
             };
             if depth == 0 {
-                self.past_budget(site, WalkClass::Unknown, found, prov, stmt_span);
+                self.past_budget(site, unknown, found, prov, stmt_span);
                 continue;
             }
             let reached = match self.of_other_component(site) {
@@ -3728,22 +4743,22 @@ impl<'a> SetterWalk<'a> {
                 reached,
                 depth - 1,
                 &mut inner,
-                WalkClass::Unknown,
+                unknown,
                 prov,
                 stmt_span,
             );
-            found.absorb(inner, body, WalkClass::Unknown, None, prov, self.facts);
+            found.absorb(inner, body, unknown, None, prov, self.facts);
         }
     }
 
     /// The class a package hook's argument timed `timing` runs in
     /// ([`crate::engine::timing`]); ⊤ for an untimed one, and for an options
-    /// object handed whole.
-    fn timing_class(&self, timing: Option<ArgTiming>) -> WalkClass {
+    /// object handed whole, handed to `handover`.
+    fn timing_class(&self, timing: Option<ArgTiming>, handover: Handover) -> WalkClass {
         match timing {
             Some(ArgTiming::Deferred) => WalkClass::Deferred,
             Some(ArgTiming::Listener) => self.listener_class(),
-            Some(ArgTiming::Members(_)) | None => WalkClass::Unknown,
+            Some(ArgTiming::Members(_)) | None => WalkClass::Unknown(handover),
         }
     }
 
@@ -3764,7 +4779,7 @@ impl<'a> SetterWalk<'a> {
     /// ([`Timing::in_program`](crate::engine::registrations::Timing::in_program), #219).
     fn listener_class(&self) -> WalkClass {
         if self.dispatches {
-            WalkClass::Unknown
+            WalkClass::UNKNOWN
         } else {
             WalkClass::Handler
         }
@@ -3860,7 +4875,7 @@ pub fn collect_slot_reads(comp: &AnalysisResult<StateValue>) -> Vec<SlotRead> {
             WriterRegion::Effect(l) => Some(comp.component.hook_site(l)),
             _ => None,
         };
-        let found = tables.walk(cfg, &comp.calls, cleanup, false, channels, 2);
+        let (found, ..) = tables.walk(cfg, &comp.calls, cleanup, false, channels, 2, None);
         for r in found.reads {
             let Some(&slot) = labels.get(&r.var) else {
                 continue;
@@ -3921,8 +4936,15 @@ pub fn collect_body_calls(
         WriterRegion::Effect(l) => Some(comp.component.hook_site(l)),
         _ => None,
     };
-    let found =
-        WriterTables::of_result(comp).walk(cfg, &comp.calls, cleanup, false, channels, WALK_DEPTH);
+    let (found, ..) = WriterTables::of_result(comp).walk(
+        cfg,
+        &comp.calls,
+        cleanup,
+        false,
+        channels,
+        WALK_DEPTH,
+        None,
+    );
     let mut rows: Vec<BodyCall> = found
         .calls
         .into_iter()

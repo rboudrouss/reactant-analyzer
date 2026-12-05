@@ -21,7 +21,7 @@ use crate::{
         ComponentId,
         bindings::binding_of,
         cfg::CFG,
-        expr::{BinOp, ElementOrigin, Expr, MarkerVal, Prim, SummaryValue, UnaryOp},
+        expr::{BinOp, ElementLeaf, ElementOrigin, Expr, MarkerVal, Prim, SummaryValue, UnaryOp},
         hooks::{Arity, DepsArg, HookEntry},
         stmt::Stmt,
         types::{ExprId, Symbol},
@@ -280,8 +280,17 @@ fn eval_state_value(
             props,
             origin,
             span,
+            value,
         } => {
-            eval_comp_app(name, props, origin.as_deref(), *span, env, ctx);
+            eval_element(
+                name,
+                props,
+                origin.as_deref(),
+                value.as_deref(),
+                *span,
+                env,
+                ctx,
+            );
             StateValue::reference(Stability::PerRender)
         }
 
@@ -509,10 +518,18 @@ pub(crate) fn returns_no_input(
 /// analyse it, rather than this pass alone — marks the element so: that code
 /// may call what a prop reaches at any time, a render included, so the writer
 /// walk reads the position as an unseen callee's argument, never as an event
-/// handler (#325).
+/// handler (#325). `package`: the element's name is imported from a
+/// specifier the resolver maps to no file (#389), so the child is a
+/// package's code, not the program's ([`crate::engine::Handover`]). That is
+/// where the run's assumption that a package component calls its function
+/// props only from an event handler is read, once
+/// ([`crate::assumptions::Assumption::PackagePropsRunOnEvents`]): the state
+/// still takes every write such a prop may make, and the writer walk times
+/// it as an event's.
 fn havoc_setter_props(
     props_expr: &Expr,
     unseen: bool,
+    package: bool,
     env: &AbstractEnv<StateValue>,
     ctx: &mut AnalysisCtx<StateValue>,
 ) {
@@ -520,7 +537,12 @@ fn havoc_setter_props(
         return;
     };
     if unseen {
-        ctx.record(|r| r.mark_unseen_element(*id));
+        let child = crate::engine::calls::UnseenChild::of(
+            package,
+            ctx.query.package_props_run_on_events(),
+            ctx.query.package_props_run_on_user_events(),
+        );
+        ctx.record(|r| r.mark_unseen_element(*id, child));
     }
     let mut setters: Vec<(ComponentId, crate::ir::types::HookLabel)> = Vec::new();
     for (i, (_, v)) in fields.iter().enumerate() {
@@ -653,6 +675,64 @@ fn setter_calls_in_expr(
     }
 }
 
+/// Evaluate an element for its effects. One whose name a scope binds is
+/// every type its binding may hold, joined (#392): a name it aliases is the
+/// element written in place ([`eval_comp_app`]); a string is a host element,
+/// whose props React DOM holds as listeners; the value the binding holds
+/// anywhere else is evaluated where the element is — a string there is a
+/// host element too, anything else a child the analysis does not see, handed
+/// the props as any unseen child is (#325), never a component by the name.
+fn eval_element(
+    name: &Symbol,
+    props_expr: &Expr,
+    origin: Option<&ElementOrigin>,
+    value: Option<&Expr>,
+    span: Option<crate::ir::SourceRange>,
+    env: &AbstractEnv<StateValue>,
+    ctx: &mut AnalysisCtx<StateValue>,
+) {
+    let Some(ElementOrigin::Local(leaves)) = origin else {
+        return eval_comp_app(name, props_expr, origin, span, env, ctx);
+    };
+    for leaf in leaves.iter() {
+        match leaf {
+            ElementLeaf::Host(_) => {}
+            ElementLeaf::Named { name, origin } => {
+                eval_comp_app(name, props_expr, origin.as_deref(), span, env, ctx)
+            }
+            ElementLeaf::Value => {
+                let host =
+                    value.is_some_and(|v| as_str_only(&eval_state_value(v, env, ctx)).is_some());
+                if host {
+                    continue;
+                }
+                if let Some(inter) = ctx.inter {
+                    if inter.probe {
+                        continue;
+                    }
+                    inter
+                        .stats
+                        .borrow_mut()
+                        .value_component_refs
+                        .insert((inter.component, name.clone()));
+                }
+                havoc_setter_props(props_expr, true, false, env, ctx);
+                // The type itself is handed to React, which calls it with the
+                // props: a closure it holds (one a hook returns, capturing a
+                // setter) runs there, a render included, as an unseen
+                // callee's argument does.
+                let anchor = match props_expr {
+                    Expr::ObjectLit { id, .. } => Some((*id, crate::engine::calls::CALLEE)),
+                    _ => None,
+                };
+                if let Some(v) = value {
+                    escape_at(&StateValueTransfer, v, env, ctx, anchor);
+                }
+            }
+        }
+    }
+}
+
 /// Evaluate a component application for its effects: inline child analysis
 /// if inter-component context present.
 fn eval_comp_app(
@@ -663,6 +743,16 @@ fn eval_comp_app(
     env: &AbstractEnv<StateValue>,
     ctx: &mut AnalysisCtx<StateValue>,
 ) {
+    // The child is a package's by its import (#389): a name the file imports
+    // from no file, whatever the rest of the run resolves, or a program
+    // `const` aliasing a member of one, imported through any barrel (#404) —
+    // unless a write of the program has a receiver rooted at a package
+    // import ([`crate::engine::Handover`]).
+    let unseen = match ctx.inter {
+        Some(inter) => inter.registry.package_element(name, origin),
+        None => matches!(origin, Some(ElementOrigin::Unseen)),
+    };
+    let package = unseen && ctx.query.packages_intact();
     let Some(inter) = ctx.inter else {
         // Intra-component analysis: every child is unanalyzable, so any
         // setter escaping into props may be invoked with any argument —
@@ -670,7 +760,7 @@ fn eval_comp_app(
         // pass that only skips the children the program analyses (the
         // post-render pass) leaves them seen.
         let unseen = !ctx.query.resolves_children();
-        havoc_setter_props(props_expr, unseen, env, ctx);
+        havoc_setter_props(props_expr, unseen, package, env, ctx);
         return;
     };
     // What this element hands its child, and what the child writes back
@@ -709,7 +799,7 @@ fn eval_comp_app(
                 };
                 refs.insert((inter.component, name.clone()));
             }
-            havoc_setter_props(props_expr, true, env, ctx);
+            havoc_setter_props(props_expr, true, package, env, ctx);
             return;
         }
     };
@@ -726,14 +816,14 @@ fn eval_comp_app(
                 .recursive_component_refs
                 .insert((inter.component, child));
         }
-        havoc_setter_props(props_expr, true, env, ctx);
+        havoc_setter_props(props_expr, true, false, env, ctx);
         return;
     }
     // Unreachable — `resolve_child` just resolved it — but an unknown child may
     // invoke any setter it received, so the fallback is the unknown-child one,
     // never a silent skip.
     let Some(child_ir) = inter.registry.ir_of(child).cloned() else {
-        havoc_setter_props(props_expr, true, env, ctx);
+        havoc_setter_props(props_expr, true, false, env, ctx);
         return;
     };
 

@@ -842,11 +842,13 @@ fn rename_vars_expr(expr: Expr, ren: &HashMap<Var, Var>) -> Expr {
             props,
             span,
             origin,
+            value,
         } => Expr::CompApp {
             name,
             props: Box::new(rename_vars_expr(*props, ren)),
             span,
             origin,
+            value: value.map(|v| Box::new(rename_vars_expr(*v, ren))),
         },
         Expr::NativeElem {
             tag,
@@ -916,11 +918,13 @@ pub fn rename_hook_entry(entry: HookEntry, ren: &HashMap<Var, Var>) -> HookEntry
             body_cfg,
             deps,
             span,
+            host_ref,
         } => HookEntry::Effect {
             label,
             body_cfg: rename_vars_cfg(body_cfg, ren),
             deps: deps.map_exprs(|e| rename_vars_expr(e, ren)),
             span,
+            host_ref,
         },
         HookEntry::Memo {
             label,
@@ -1093,11 +1097,13 @@ pub fn subst_vars_expr(expr: Expr, subst: &HashMap<Var, Expr>) -> Expr {
             props,
             span,
             origin,
+            value,
         } => Expr::CompApp {
             name,
             props: Box::new(subst_vars_expr(*props, subst)),
             span,
             origin,
+            value: value.map(|v| Box::new(subst_vars_expr(*v, subst))),
         },
         Expr::NativeElem {
             tag,

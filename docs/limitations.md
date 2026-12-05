@@ -28,7 +28,9 @@ page is the second.
 `setter-in-render` and their cross-component forms) are tested against real
 React by the oracle under `oracle/` ([semantics.md](semantics.md),
 [ADR-043](adr/ADR-043-react-is-the-concrete-oracle.md)): a program that loops in
-React must get a finding on a component the loop re-renders, and an Error must
+React must get a finding on a component the loop re-renders — or, where the
+setter was handed to a package's code, the Info row that says so (the oracle's
+`disclosed`, see `setter-in-render` below) — and an Error must
 come with a program that does not settle. The programs the
 analyzer gets wrong today are listed, one per file, in `oracle/cases/` with
 their issue.
@@ -39,8 +41,10 @@ These drop or falsify information the analysis then relies on.
 
 None known.
 
-**How to tell in general.** A run that read everything it was pointed at ends
-with `✓ … no issues found.`. A run that did not never prints that line, and lists
+**How to tell in general.** A run that read everything it was pointed at, and
+met no limit (no Info row, shown or hidden), ends with `✓ … no issues found.`;
+one that met a limit says it was not exhaustive instead. A run that did not
+read everything never prints that line, and lists
 what it skipped under `not analyzed:` (`blind_spots` in the JSON schema). That
 covers the whole cross-file family: unloadable aliases, dropped files, and
 imports resolving outside the analysed set. A reference the analyzer could not
@@ -51,7 +55,8 @@ that writes it (see *Cross-file limits*).
 
 - Hooks and callees it cannot reach. A function handed to code the analysis does not see — an
   npm-package callee (`pkgFn(() => setN(1))`, `new IntersectionObserver(cb)`), a hook it does not
-  inline (`useTable({ onClick })`), React through an element's `on*` or `ref`, an object the heap
+  inline (`useTable({ onClick })`), React through an element's `on*` or `ref` (whose writes are
+  also read at commit, below), an object the heap
   does not place (`props.box.current = cb`), what such a function returns, a callback past the inlining
   depth, and every `useCallback` body — runs with the
   handlers, at an unknown time [#254](https://github.com/rboudrouss/reactant-analyzer/issues/254):
@@ -138,7 +143,10 @@ that writes it (see *Cross-file limits*).
   analysis does not run writes, at that point, every setter it reaches and runs every closure it
   reaches, of unknown timing. A row is keyed by (call site, slot, region): one slot spelled two
   ways at one site is one row, printed with what the source wrote there, else the slot's own
-  setter. **A helper called with one setter in one place and another elsewhere writes either at
+  setter. A call through a value that may be several closures or setters (a prop two elements
+  fill differently) is one row too, which stores what any of them may store: a single value
+  known in advance only when each stores that same one
+  ([#421](https://github.com/rboudrouss/reactant-analyzer/issues/421)). **A helper called with one setter in one place and another elsewhere writes either at
   every call of it**, so a write through it is a Warning, never an Error; an Error through a
   helper's parameter needs every call of the helper to pass the one setter. Past the walk's depth
   the writes of a body still count, unplaced. `setter-in-render`, the cross-component arm of
@@ -147,15 +155,18 @@ that writes it (see *Cross-file limits*).
   name. `setter-in-render` and the cross-component arm read a JSX prop's or a registered
   listener's write as the event handler it is even in a program that dispatches events itself,
   where the loop rules read it as ⊤ ([#219](https://github.com/rboudrouss/reactant-analyzer/issues/219)):
-  a render that dispatches an event to such a listener is not their finding. Only React DOM's
+  a render or an effect that dispatches an event to such a listener holds the listener's writes
+  as its own, at the dispatching call, which is where they report it
+  ([#407](https://github.com/rboudrouss/reactant-analyzer/issues/407)). Only React DOM's
   handlers are listeners by default: a host element's `on*` prop, and a component's prop where
   the analysis runs the component, whose own bodies say when it calls it. A child component the
   analysis does not see — a package's, an element value it does not resolve, a name several files
   define, a component rendering itself — may call what it is handed at any time, a render
   included: each prop is handed to unseen code, as an unknown callee's argument is, so a setter
-  it holds or a closure writing one is a Warning (`setter-in-render`), and a loop through it is
-  claimed [#325](https://github.com/rboudrouss/reactant-analyzer/issues/325). The cost is a
-  Warning on every closure handed to a package's component that calls it on events only (a
+  it holds or a closure writing one is reported (`setter-in-render`'s hand-over row: an Info for
+  a package's component, a Warning for any other child, see below)
+  [#325](https://github.com/rboudrouss/reactant-analyzer/issues/325). The cost is an
+  Info row on every closure handed to a package's component that calls it on events only (a
   library `<Button onClick>`); no package component carries a timing summary yet, and a
   per-prop declaration of the ones that run their props from listeners is the route to remove
   them ([#394](https://github.com/rboudrouss/reactant-analyzer/issues/394), through
@@ -253,13 +264,32 @@ that writes it (see *Cross-file limits*).
   outside closures, on every path or behind guards that hold still, without a `key` that moves,
   and its parent stays mounted in turn ([#213](https://github.com/rboudrouss/reactant-analyzer/issues/213)).
   A child rendered from a `.map` callback (any closure) is read as remounting, the fail-closed
-  side [#162](https://github.com/rboudrouss/reactant-analyzer/issues/162). So is one an element
+  side [#162](https://github.com/rboudrouss/reactant-analyzer/issues/162), and so is one a hook's
+  body builds — a `useCallback`, a `useMemo`, a custom hook's own, which an element may take as
+  its type (`const { XModal } = useXModal(); <XModal />`): a remount loop through a hook-returned
+  component is claimed, and so is one whose type holds still (a false positive)
+  [#411](https://github.com/rboudrouss/reactant-analyzer/issues/411). So is one an element
   the tree cannot place may mount: a component some module reads as a value (`c ? A : B`,
   `{ A }`, `[A]`, a lazy `import()`), one whose name several components share, every component
   of a file an element names under a definition the table does not resolve, one that renders
   itself [#313](https://github.com/rboudrouss/reactant-analyzer/issues/313). A component
   referenced only by code the analysis does not read (a file it skipped, a `require`) is still
   read as a root.
+- A host element's `ref` is a layout effect of the component that builds the element
+  [#412](https://github.com/rboudrouss/reactant-analyzer/issues/412): React DOM calls it with the
+  node after a commit that mounts the element or hands it a `ref` that is not the last commit's
+  (and the previous one with `null`, or its returned cleanup), so its deps are the `ref` — a
+  literal or a closure the render builds is new at every render, a setter or a `useCallback` with
+  held deps is not — and what holds the element mounted: the conditions above its block and the
+  `key`s of the element and of the host elements around it. An element built in a closure, a
+  hook's body or a component element's props (its children), or under a condition that reads more
+  than names, has no deps (it may mount at any render). A `ref` a spread brings (`<input {...props}/>`,
+  React 19's `ref` prop) is called too. Two limits, which a component element's mount shares
+  above: an element built where it is unconditional but placed under a condition later
+  (`const d = <div ref={setEl}/>; return c ? d : null`) or moved among siblings by an array
+  built in steps is read as staying mounted; and a `ref` that is a name local to a closure (a
+  `.map` callback's own binding) is not seen by the effect, which runs from the render's
+  bindings — a literal there is read in place, as a handler's body is.
 - `x.slice()` and `x.concat()` are proven fresh only when `x` can only be an object: on a string they
   return a primitive, so a receiver of unknown kind (a prop, a nullable value) leaves the result
   unknown [#22](https://github.com/rboudrouss/reactant-analyzer/issues/22).
@@ -596,6 +626,12 @@ carries an Error.
   [#209](https://github.com/rboudrouss/reactant-analyzer/issues/209); and a write that reads a slot
   its effect does not depend on keeps an edge from that slot, even when the read sits on an arm
   that never runs (`false ? s1 : 2`) [#204](https://github.com/rboudrouss/reactant-analyzer/issues/204).
+- **A host `ref` is called with an unknown value** [#412](https://github.com/rboudrouss/reactant-analyzer/issues/412),
+  the node React attaches or the `null` of a detach: one run per commit stands for both calls. So
+  a fresh `ref={(node) => setEl(node)}` is a possible loop although React settles (the batch
+  stores `null`, then the same node, and bails out), and so is a setter `ref` on an element a
+  closure, a hook's body or a component element's children builds, which reads as remounting at
+  every render (`items.map((i) => <li ref={setActive}/>)`).
 - **A write in a closure reads what the closure binds as unknown.** In an IIFE, a helper, a
   callback, a timer or a cleanup, the closure's own locals and parameters, and the temps a `?:`,
   `??` or `&&` there lowers to, are ⊤ in the value the write stores; through a helper called by
@@ -655,13 +691,49 @@ carries an Error.
   program the fixpoint runs every listener where it is registered, as it runs a timer callback, so
   the slot a listener writes moves with its writes, a listener passed by name included
   [#250](https://github.com/rboudrouss/reactant-analyzer/issues/250). A dispatch
-  hidden in an opaque callee is not seen. A dispatching call runs the component's own JSX
-  handlers of the event it fires (`click()` its `onClick`s, a `dispatchEvent` of an event whose
-  name is not a literal all of them) where it is made, as possible writes of that body [#277](https://github.com/rboudrouss/reactant-analyzer/issues/277);
-  another component's handlers, reached by bubbling or through a ref handed down, stay
-  event-only. The program's test
+  hidden in an opaque callee is not seen. A dispatching call runs, where it is made and as
+  possible writes of that body, every listener of the program its event may reach
+  [#277](https://github.com/rboudrouss/reactant-analyzer/issues/277),
+  [#407](https://github.com/rboudrouss/reactant-analyzer/issues/407): every host element's `on*`
+  prop whatever it holds, in any component (bubbling and capture reach ancestors, a ref handed
+  down reaches a child's element), every `addEventListener` argument and every package hook
+  argument timed as a listener. The target is resolved in one case: a `focus()` or `blur()` on
+  `r.current`, where `r` is a `useRef` the component binds only to its own host elements
+  (`ref={r}`, and otherwise only `r.current` reads). Its focus-side events then reach no leaf
+  element (no child but text, no spread, no `children`) that is not one of those elements, as
+  an event reaches only its target's propagation path; the blur side of a `focus()` still
+  reaches every listener, since the element that held the focus may be any. Every other
+  dispatch reaches the listeners of its event on every element: a component's ancestors are
+  not computed, since code the analysis does not see (a package rendering `children`, a route
+  table, MDX) may place any component above another. The event is: a listener hears what it is registered for (an
+  `on*` prop the native events React DOM 19.3.1 runs it for — `onChange` hears `change`, `input`
+  and a checkbox's `click` —, an `addEventListener` the literal it names or the string of a
+  module-level `const` of the same file no local binding shadows, any event for any other name:
+  an imported constant, a member of a constant object or `enum` — a package hook's listener any
+  event), and a dispatch fires the focus
+  events and the blurred control's `change` for `focus()` and `blur()`, the one event a
+  `dispatchEvent(new XEvent("x"))` names other than `click`, and any event otherwise (a click's
+  activation behaviour submits, toggles and opens, firing events of its own). React DOM's
+  `onChange` table rests on one premise: the engine has the `input` event, which every engine
+  React 19 supports has (React DOM takes a polyfill path that runs `onChange` on focus moves and
+  keys only where it lacks it). A blurred control's `change` never runs `onChange`: React DOM
+  takes a `change` only when the value differs from the one the edit's `input` events already
+  recorded. A call the analysis resolves to program bodies alone (a method of an object the
+  program builds, named `emit` or `focus`) is no dispatch: it fires events only through a
+  dispatch in those bodies, which the walk follows; a method of a module object, which the
+  analysis does not run, stays one. The writes one dispatching call's listeners make are judged
+  one by one and reported as one row of that call, at the call, listing the setters (`dispatch`
+  and `setters` in the JSON); an effect's call is one `cross-component-infinite-loop` row. The
+  program's test
   files are not read (`*.test.*`, `*.spec.*` are no source files to the walk), so a dispatch there
   makes nothing ⊤.
+- **`cross-component-infinite-loop`'s arm over a parent's state** claims when an effect calls a
+  setter of a parent whose state the analysis bounds no value of, and the effect's deps are not
+  proven stable. It does not prove that a re-render of the parent re-runs the effect: its row
+  names the deps not proven stable and why, and says that a loop needs that re-render to change
+  one of them. A dep that changes only with the child's own state (dub's `Combobox`,
+  `useEffect(() => onSearchChange?.(search), [search])`) does not, and such a row is a false
+  positive [#421](https://github.com/rboudrouss/reactant-analyzer/issues/421).
 - **`frozen-initial-state`** still fires on a child remounted by machinery it cannot see: a dialog
   body unmounted by its library wrapper, a route that swaps the subtree [#136](https://github.com/rboudrouss/reactant-analyzer/issues/136).
 - **`missing-deps`** asks whether a capture can go *stale*, so a read through a handle that never
@@ -700,7 +772,7 @@ carries an Error.
   revive each other's guard — and reads a guard inside a callback the render runs synchronously
   (`[1].forEach(() => { if (n !== 1) setN(1); })`) in the env of the callback's run
   [#269](https://github.com/rboudrouss/reactant-analyzer/issues/269); a callback handed to a
-  callee with no timing summary keeps its Warning. The compared expression must hold across the
+  callee with no timing summary keeps its hand-over row. The compared expression must hold across the
   passes: a literal, a prop, a slot no render write moves, or a builtin the purity table knows
   over those; a call of a function the analysis does not see (an import, a `RegExp`'s `exec`, a
   prop's method) keeps the Warning, and so does a name of a callback's own scope
@@ -710,15 +782,144 @@ carries an Error.
   a library that adds one, or a library with no entry at all, keeps firing. `formState`, `data` and
   `error` are excluded on purpose, being what those hooks exist to change
   [precision-log](precision-log.md#2026-09-03-a-library-contract-is-about-members).
-- **`setter-in-render`** warns when a setter reaches a callee with no timing summary
-  (`composeEventHandlers(a, cb)`, `@mantine/form`'s `form.watch(path, cb)`). ⊤ includes the render
+- **A name imported from a package denotes that package's export.** That is the premise every
+  registry summary stands on — React's hooks, the callback timing table, the store and router
+  tables — and the hand-over level below too. A program that replaces an export breaks it: after
+  `(React as any).useCallback = (f) => { f(); return f; }`, `React.useCallback(() => setS(s + 1), [])`
+  loops in React and the analyzer still reads React's `useCallback`, reporting only `missing-deps`
+  [#400](https://github.com/rboudrouss/reactant-analyzer/issues/400). The hand-over level fails
+  closed on the one violation the program shows in plain sight, a write whose receiver is rooted at
+  a package import, or at a module `const` aliasing a member of one (#404), that may install code
+  there (below); the registry does not yet (#400). Neither sees an export replaced through any
+  other alias of the import (`let e = ext; e.hook = f`, a parameter, an object's member, then
+  `ext.hook(cb)`: React loops and the hand-over is an Info), through an object package code hands
+  the program (a callback's parameter, a call's result), by another package, or by a reflective
+  writer called under a name the program gave it (`const a = Object.assign; a(ext, src)`,
+  `Object.assign.call(…)`, `Reflect.apply(Object.assign, …)`), or through a computed member
+  whose first argument is a spread (`a[e](...t)`, which names no target)
+  [#403](https://github.com/rboudrouss/reactant-analyzer/issues/403).
+- **A global the builtin tables name is the language's builtin.** The timers, `addEventListener`,
+  the in-cycle array methods, `Array.from`, the purity table and `Array.isArray`, which calls no
+  code and keeps nothing of its argument (ECMA-262 §7.2.2: an argument it is handed is handed to
+  no one, [#391](https://github.com/rboudrouss/reactant-analyzer/issues/391)), are recognised by
+  name. A program that replaces one breaks that: after `window.setTimeout = (f) => f()`,
+  `setTimeout(() => setS(s + 1))` loops in React and the analyzer reads the timer
+  ([#408](https://github.com/rboudrouss/reactant-analyzer/issues/408)). `Array.isArray`'s model
+  fails closed on what the program shows of `Array`: a binding of the name in any file and any
+  scope, a write into it as a write into a package import counts (below), an assignment
+  `Array = …`. A replacement through the global object (`globalThis.Array = …`) is not seen.
+- **`setter-in-render`** reports a setter that reaches a callee with no timing summary
+  (`composeEventHandlers(a, cb)`, `@mantine/form`'s `form.watch(path, cb)`, a package's component,
+  a builtin the analysis does not model, a getter it cannot place, and what a generator yields to
+  the `for…of` that drives it, #317). ⊤ includes the render
   pass, so the row is sound and the wording says so: it never claims the setter was called in the
-  render body, and it never reaches Error. react-hook-form's `handleSubmit` and `@mantine/form`'s
+  render body, and it never reaches Error. **Its level depends on whose code the setter goes to**
+  (#394, the user's decision of 2026-11-24, fail closed):
+  - **Info**, behind `--info` (or `"info": true` in the config), only where every callee that
+    receives the value at that site is provably a package's: a JSX element whose name the file
+    imports from a specifier the resolver maps to no file (#389), or a member element of an import
+    so (`<AlertDialogPrimitive.Root>`); a call or a `new` whose callee is a name imported so, or a
+    chain of static members rooted at one (`runNow(cb)`, `kit.run(cb)`; a computed member such as
+    `kit.list[0]` is not), read free and resolving to no program body; either through a module
+    `const` whose initializer is nothing but such a chain (`const Dialog = DialogPrimitive.Root`,
+    `const run = kit.run`), in its own file or imported from it directly or through barrels
+    ([#404](https://github.com/rboudrouss/reactant-analyzer/issues/404); a `let` or `var`, a
+    destructuring, a call such as `styled(X)` or `forwardRef(…)`, a conditional, a computed or
+    optional member stay the program's, and a write into such an alias counts as a write into the
+    package import); a JSX element whose name a scope binds to a `const` that chooses only among
+    such names and strings (`const Comp = asChild ? Slot : "button"`, `const D = Pkg.Root` in a
+    component, [#392](https://github.com/rboudrouss/reactant-analyzer/issues/392)), a write through
+    such a `const` counting as one into the package import as well; the arguments of a hook the
+    expansion left that is imported so (#254) — **unless the program writes into a package
+    import.** That reading stands on the premise the registry stands on (the bullet above: a name
+    imported from a package denotes that package's export), and fails closed on the one
+    violation the program shows in plain sight: when some write anywhere in the program has a
+    receiver rooted at a name its file imports from a package, and may install code there —
+    `ext.hook = f`, `(Ns as any).Comp = Local`, `React.flag = c ? 1 : 2`, at any depth of member
+    chain, through parentheses, TS assertions and `!`, as a member write of any operator but a
+    plain `=` of a primitive literal under any key (a number, a string, a boolean, `null`,
+    `undefined`, a template without substitutions, a negated number:
+    `MotionGlobalConfig.skipAnimations = true`, `Client[FLAG] = true` install nothing), an update,
+    a destructuring or `for … of` target — no callee is a package's and every
+    hand-over is a Warning. So is a call of a reflective writer, known by the callee's last name on
+    any receiver or as a bare name — `assign`, `defineProperty`, `defineProperties`,
+    `setPrototypeOf`, `set`, a receiver's `__defineGetter__` / `__defineSetter__` (`Object.assign`,
+    `O.assign` on an alias of `Object`, `assign` destructured off it) — whose target (the first
+    argument, the receiver of the last two) is rooted at a package import and which is passed what
+    it writes (without its source, value, descriptor, prototype or accessor it writes `undefined` or
+    throws: `location.assign(Pkg.url)`, `map.set(Pkg.key, v)` install nothing), a call through a
+    computed member whose key is no literal, which may name any writer, whose first argument is an
+    expression rooted at a package import and which has a second (`O[k](ext, src)`), and a destructuring of
+    `Object` or `Reflect` that binds a writer under another name (`const { assign: merge } =
+    Object`). A name a parameter or a local binding of an enclosing function, block, `catch` or loop
+    head shadows is not the import (`.forEach((path) => { path.node.x = y })` next to `import path
+    from "path"`) [#403](https://github.com/rboudrouss/reactant-analyzer/issues/403). Module interop (CommonJS output, the oracle's
+    esbuild) reads every import, a bare name and a namespace member included, as a member of the
+    package's mutable exports object, which is why a bare name is no exception. The fact is
+    program-wide and syntactic, over every file and its module scope; `--verbose` names the first
+    such write. The message says "handed to package code the analysis does not see". That is a
+    limit of the analysis, not a defect it found.
+  - **Warning**, as before, for every other hand-over: a builtin the analysis does not model (`bind`,
+    `call`, `reduce`, `valueOf`, a conversion), a receiver handed at a member read or write, an
+    accessor or an unplaced heap object (`Object.prototype`, `globalThis`), a module function or a
+    package's function called as a literal's method, a body past the inlining budget, a generator's
+    `yield`, a child the analysis does not resolve (an element value, an ambiguous name, a recursion
+    cutoff, a program import that leads to no component), a callee that is a parameter, a prop, a
+    member of a hook's result or any other value, a name a body rebinds, a function the program
+    declares. Those are program code the analysis did not follow, a possible defect of the program.
+    A site that hands one setter each way is two rows, one per level, and a slot reached both ways
+    keeps its Warning. A tsconfig alias the run could not load also maps to no file, so its imports
+    read as a package's; the run then reports the alias as a blind spot.
+
+  Without `--info` the human summary ends with "N setter(s) handed to package code the analysis
+  does not see (M site(s)) … are not shown", and a run that shows nothing but hid Info rows does not
+  print "no issues found": it says the analysis is not exhaustive and names what it met. The JSON's
+  `summary.hidden_infos`, `hidden_hand_overs` and `hidden_hand_over_setters` count what was left
+  out; `--fail-on warning` does not count Info rows (no Info sets the exit code), and a per-rule
+  level cannot raise them. A loop proven through any such callee stays a Warning — an effect that
+  hands its own dep's setter to one (`useEffect(() => runNow(() => setN(n + 1)), [n])`) is
+  `infinite-loop`'s Warning. A program React loops on whose only row is an Info hand-over (a
+  package child that calls the prop from an effect) is not a silent miss: the oracle counts it
+  `disclosed`, apart from `tp` and `fn` ([semantics.md](semantics.md) §5). One statement of a component that hands setters over is
+  one row (`cross-setter-in-render` for a parent's), whatever the number of setters and parents it
+  reaches: the message counts them and names the first three, the JSON's `setters` lists them all
+  [#377](https://github.com/rboudrouss/reactant-analyzer/issues/377). react-hook-form's `handleSubmit` and `@mantine/form`'s
   `onSubmit` are narrowed because a member of a `useForm()` return is a *contract*, where a bare name
   would be a guess, and ADR-034 §2 allows narrowing off ⊤ only on the first. Three things keep it ⊤
   deliberately: a library with no table, a handler this body invokes itself, and a name bound more
   than once, since two forms inlined into one render body leave no way to say whose `handleSubmit` a
   call means [precision-log](precision-log.md#2026-09-03-a-wrapper-does-not-run-its-argument).
+- **Declaring [`packagePropsRunOnEvents`](usage.md#packagepropsrunonevents)** (an assumption, off
+  by default and stated in the output, [ADR-048](adr/ADR-048-assumptions-are-configuration.md))
+  takes the hand-over to a package's *component* off where the value handed is a named prop's own
+  function (a setter, a closure): it runs at an event's time, as a host `on*` prop does, and is a
+  listener a dispatch of any event the program fires may reach. Its price is every loop through a
+  package that calls such a prop from an effect or while it renders: vaul 1.1.2's uncontrolled
+  `Drawer.Root` calls `onOpenChange` from an effect (`dist/index.mjs:463-506`), and so does any
+  `useEffect(() => props.onChange(v))` and React's own `<Profiler onRender>` (after every commit); the oracle cases stating
+  `assume=packagePropsRunOnEvents fn` are those loops, missed under the declaration. Not covered,
+  whatever is declared: a `ref` (commit time, #412), `key`, `children` (a render prop is called
+  while the package renders; a render prop under another name is the declaring user's to vouch
+  for), a spread, a function held by a member of an object prop or an entry of an array prop, a
+  package function's or a package hook's argument, any element of a program that may write code into
+  a package import (#401's voiding fact), and program code the analysis does not resolve. What the
+  covered closure's captures reach is covered with it (only a call of the closure runs it), so a
+  function the package obtains by calling the prop — a render prop's result — is read as an
+  event's too. A closure *returned* by a closure handed to package code, and allocated by that
+  call, is not followed by the writer walk in either reading
+  [#425](https://github.com/rboudrouss/reactant-analyzer/issues/425).
+- **Declaring [`programEventsMissPackageHandlers`](usage.md#programeventsmisspackagehandlers)
+  with it** (a second assumption, off by default; alone it changes nothing) takes such a prop out of
+  the program's dispatch table: no event the program fires (`click()`, `focus()`,
+  `requestSubmit()`, `dispatchEvent`, #407) runs it, so it is a handler of user events only. Its
+  price is every loop through a package that the program's own events reach: a layer that closes on
+  a focus outside it or an outside pointer event (radix's `DismissableLayer`, which listens for
+  `focusin` and `pointerdown` on `document`, `@radix-ui/react-dismissable-layer` 1.1.11
+  `dist/index.mjs:135-192`) while the program moves the focus or clicks, and a package that listens
+  on an ancestor of a program element the program clicks (the oracle cases stating
+  `assume=packagePropsRunOnEvents,programEventsMissPackageHandlers fn`). A write such a prop's
+  closure hands to code the analysis does not follow is then claimed by no dispatch and is shown on
+  its own, as a Warning.
 - **A write in a `useMemo` body is a render write** [#249](https://github.com/rboudrouss/reactant-analyzer/issues/249),
   with the memo's re-run class. It is an Error only when the memo is called on every render, its
   body writes on every path, and it recomputes at every render: no deps array, or the written slot
@@ -787,7 +988,8 @@ finding 87 times. Across the corpus, 6,322 produced findings resolve to 1,170
 distinct source locations, and the effect is worst on the codebases that factor
 their hooks best.
 
-Both reports group by `(rule, file, line, col, message)`. Each location is one
+Both reports group by `(rule, file, line, col, message)`, a loop row by its family in place of
+its message (below). Each location is one
 row naming the components it is reported through (`` [reported through `<A>`
 and `<B>`] ``, `[reported through 87 components]` past three, listed under
 `--trace`), at the strongest level any of them reports it. The human report
@@ -797,6 +999,18 @@ them in `components` (schema v3). `--per-component` restores one row per
 component, and `--fail-on` reads the per-component findings, so nothing about
 which findings exist is affected [#129](https://github.com/rboudrouss/reactant-analyzer/issues/129),
 [#271](https://github.com/rboudrouss/reactant-analyzer/issues/271).
+
+**A loop row stands for every cycle through its effect.** The churn graph's Warning rows of one
+rule and message family at one effect are one row: several cycles through an effect a hook
+places in many components (dub's `use-media-query.ts:28`, one cycle through each of 34
+callers), several states one effect writes. The message words the first cycle as a row of it
+alone would, says the step of it the analysis could not prove ("Not proven: the write of `x`
+at `f.tsx:12` is handed to package code the analysis does not see, …"), and names the next two
+and counts the rest; the JSON's `cycles` lists every one with its steps, each with its own
+unproven step and why, read off the engine's reason for the edge, and `--trace` prints them.
+An Error keeps one row per proof; `--per-component` shows each component's own cycles; an
+effect calling several parents' setters is one `cross-component-infinite-loop` row listing
+them in `setters` [#421](https://github.com/rboudrouss/reactant-analyzer/issues/421).
 
 **Every finding carries a position.** Lowering and the CFG splice mint statements
 the source did not write: an `await` hoist, a ternary arm's temp, a spliced
@@ -876,19 +1090,57 @@ share a name changes how a component is *shown* (`Name@file` tells the two
 apart) but never which findings it has
 ([ADR-040](adr/ADR-040-component-identity-is-an-interned-id.md)).
 
-A JSX callee is resolved through the file that writes it, and only there: the
-file's own top-level declarations, then its imports, alias included, followed
-through a barrel's re-exports to the definition. A name imported from a
-specifier the resolver cannot map (a package, an unknown alias, a missing file)
-is that package's component, which the analysis does not see — never a
-same-named component of the analysed tree, whose body would run in its place
+A JSX callee is resolved through the scope at the element first, then through
+the file that writes it, and only there. A name a scope binds — a parameter, a
+destructured prop, a `const`, `let` or `var` (a `var` of a nested block
+included), a function or class the body declares (before or after the element:
+hoisting), a `catch` or loop binding, a module destructuring
+(`const { Button } = ui`) — is that binding's value, never the file's import
+or declaration of the same name, nor a same-named component of the program
+[#392](https://github.com/rboudrouss/reactant-analyzer/issues/392); a member
+name (`<ns.Item>`) follows its root. The element is every type the binding may
+hold, joined. When the binding is a `const` whose initializer chooses (`?:`,
+`||`, `??`, `&&`, through parentheses and TS assertions) among strings, names
+and static member chains, those are the types, each name resolved where the
+`const` is, in turn: a string is a host element (`asChild ? Slot : "button"`:
+the package's `Slot` or a host button); a name is the element written in place
+(`const Q = Quiet` renders `Quiet`; `const D = Pkg.Root` is the package's).
+Anything else the binding holds — a parameter or a prop (`{ as: Comp }`), a
+`let`, a call's result, a computed member (`item.icon`, `modals[k]`), a
+function declared in the body — is evaluated where the element is: a value
+that is only a string (a parent passing `as="button"`) is a host element, and
+every other value, a closure the heap places included, is a child the analysis
+does not see (below), never rendered as a component, and said so as an
+`analysis-limit` on the component ("takes its type from a value"): its props
+and the value itself are handed to code the analysis does not see, since React
+calls the type in the render — a closure it holds (a component a custom hook
+returns, capturing the hook's setter) runs at an unknown time, a render
+included, as an unknown callee's argument does; the elements it builds are
+the children of the component that renders it, with the props written there
+(dub's `const { XModal } = useXModal(); <XModal />`). An element a custom
+hook's body builds is the body of every component that calls the hook, so
+the component it names is not also analysed as an entry point, whose pass
+with unknown props would replace that result. What such a closure builds is
+read as remounting at any of its runs, as a closure's elements are (below):
+a type that is a new function at a render remounts its subtree, which the
+analysis does not tell apart from one that holds still
+[#411](https://github.com/rboudrouss/reactant-analyzer/issues/411). Not bound by any scope, a
+name keeps the file's stamp: the file's own top-level declarations, then its
+imports, alias included, followed through a barrel's re-exports to the
+definition. A name imported from a specifier the resolver cannot map (a
+package, an unknown alias, a missing file) is that package's component, which
+the analysis does not see — never a same-named component of the analysed
+tree, whose body would run in its place
 [#389](https://github.com/rboudrouss/reactant-analyzer/issues/389). Only a name
-the file neither declares nor imports falls back to the name, and only when
-exactly one analysed file defines it. A member name (`<UI.Button>`, a namespace
-import) is never resolved. A name bound inside a body (`const Icon = item.icon;
-<Icon />`) is not a declaration of the file and still takes the name fallback,
-which may run a same-named component in place of the value
-[#392](https://github.com/rboudrouss/reactant-analyzer/issues/392).
+bound nowhere in the file, a global, falls back to the name, and only when
+exactly one analysed file defines it. A member name of a program import
+(`<UI.Button>`, a namespace import) is never resolved. The scopes are read off
+the source as the language defines them; a JSX name is a host tag whatever
+binds it exactly when the JSX transform reads it as a string: a plain name
+whose first character is a lowercase ASCII letter, a name with a `-`, a
+namespaced name `a:b`. Every other name — `<_Item/>`, `<$item/>`, a non-ASCII
+first letter, any member name `<ns.item/>` — is a reference to its binding
+[#410](https://github.com/rboudrouss/reactant-analyzer/issues/410).
 
 Every other child is unanalysable, like any callee outside the run: a package's
 component, an import that leads to no component the analysis holds (a value it
@@ -992,8 +1244,10 @@ top-level functions only, and a class is never a candidate, so it is not
 analysed and the `✓` line says nothing about it. The engine models hooks, which
 a class cannot call; `this.setState` and the lifecycle methods would be a second
 model, which is not planned (#178, same footing as #63 and #65). A function is a
-component when its name is capitalised and its body creates JSX anywhere,
-calls a hook outside a nested function, or carries a component return type.
+component when its name is one a JSX element may render by name (not a
+lowercase ASCII first letter: `Item`, `_Item`, `$item`, #410) and its body
+creates JSX anywhere, calls a hook outside a nested function, or carries a
+component return type.
 
 React's wrappers are followed [#64](https://github.com/rboudrouss/reactant-analyzer/issues/64):
 a function written inside `memo(…)` or `forwardRef(…)` (nested ones too, `memo(forwardRef(…))`,

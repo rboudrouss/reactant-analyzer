@@ -15,20 +15,60 @@
 //! again. `--fail-on` reads the unfiltered counts, so nothing about which
 //! findings exist changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::FileId;
 use crate::rules::{Diagnostic, Severity};
 
-use super::report::ComponentReport;
+use super::report::{ComponentReport, Hidden};
 
 /// The key a finding is grouped by — exactly the key the corpus measurement
 /// uses, plus the rule. The message is part of it, so two findings that say
-/// different things on one line stay two rows. The level is not: the group
-/// is shown at its strongest row. `None` for the position when the diagnostic
-/// carries no range: a row whose location is unknown is never claimed to be
-/// the same as another's.
-type Key<'a> = (&'a str, Option<(FileId, u32, u32)>, &'a str);
+/// different things on one line stay two rows, and so are the setters a
+/// hand-over row stands for (#377), which its message counts past the first
+/// few; a loop row's family stands in for its message ([`key`]). The level
+/// is not: the group is shown at its strongest row. `None`
+/// for the position when the diagnostic carries no range: a row whose
+/// location is unknown is never claimed to be the same as another's.
+type Key<'a> = (
+    &'a str,
+    Option<(FileId, u32, u32)>,
+    Result<&'static str, &'a str>,
+    &'a [crate::rules::SetterRef],
+);
+
+/// A loop row of a family is keyed by it instead of its message: the rows of
+/// one family at one site are the cycles through one effect, whichever
+/// component closes each, and their group is printed as one row listing them
+/// all ([`crate::rules::merge_cycles`]); each cycle names its component.
+fn key(d: &Diagnostic) -> Key<'_> {
+    (
+        d.rule.as_ref(),
+        d.range.map(|r| (r.file, r.line, r.col)),
+        d.family.ok_or(d.message.as_str()),
+        &d.setters,
+    )
+}
+
+/// Count the Info rows a run without `--info` leaves out (`rows`, of every
+/// component the report covers) the way [`LocationIndex::build`] groups the
+/// rows it shows.
+pub fn hidden<'a>(rows: impl IntoIterator<Item = &'a Diagnostic>, per_component: bool) -> Hidden {
+    let mut seen: HashSet<Key> = HashSet::new();
+    let mut out = Hidden::default();
+    for d in rows {
+        let key = key(d);
+        if key.1.is_some() && !per_component && !seen.insert(key) {
+            continue;
+        }
+        out.infos += 1;
+        if !d.setters.is_empty() {
+            out.hand_overs += 1;
+            out.setters += d.setters.len();
+        }
+    }
+    out
+}
 
 /// One printed row: the components reporting the same finding.
 struct Group {
@@ -38,6 +78,9 @@ struct Group {
     /// so a group never shows a weaker level than one of its rows — an Error
     /// keeps its own proof and witness, it is not a Warning promoted.
     rep: (usize, usize),
+    /// A family's group of several rows, printed as one standing for every
+    /// cycle of them ([`crate::rules::merge_cycles`]).
+    merged: Option<Diagnostic>,
 }
 
 /// Which components share each finding, and where each row should render.
@@ -66,11 +109,7 @@ impl LocationIndex {
 
         for (ci, comp) in components.iter().enumerate() {
             for (di, d) in comp.diagnostics.iter().enumerate() {
-                let key: Key = (
-                    d.rule.as_ref(),
-                    d.range.map(|r| (r.file, r.line, r.col)),
-                    d.message.as_str(),
-                );
+                let key = key(d);
                 // A row with no range is its own group: two positions we
                 // cannot name are not evidence of one location.
                 let groupable = key.1.is_some() && !per_component;
@@ -90,9 +129,21 @@ impl LocationIndex {
                         groups.push(Group {
                             rows: vec![(ci, di)],
                             rep: (ci, di),
+                            merged: None,
                         });
                     }
                 }
+            }
+        }
+        for group in &mut groups {
+            let (rc, rd) = group.rep;
+            if group.rows.len() > 1 && components[rc].diagnostics[rd].family.is_some() {
+                // The printed member first: the merge keeps the first of the
+                // strongest level, which the representative is.
+                let rows = std::iter::once(group.rep)
+                    .chain(group.rows.iter().copied().filter(|r| *r != group.rep))
+                    .map(|(c, d)| &components[c].diagnostics[d]);
+                group.merged = crate::rules::merge_cycles(rows);
             }
         }
 
@@ -126,6 +177,12 @@ impl LocationIndex {
         })
     }
 
+    /// What the row at `(component, diagnostic)` prints, when it is not its
+    /// own diagnostic: the merge of a family's group it is printed as.
+    pub fn merged(&self, component: usize, diagnostic: usize) -> Option<&Diagnostic> {
+        self.roles[component][diagnostic].and_then(|g| self.groups[g].merged.as_ref())
+    }
+
     /// True when every visible diagnostic of this component is printed as
     /// another component's row.
     pub fn all_repeats(&self, component: usize) -> bool {
@@ -143,7 +200,10 @@ impl LocationIndex {
             comp.diagnostics
                 .iter()
                 .enumerate()
-                .filter_map(move |(di, d)| Some((d, ci, self.consumers(ci, di)?)))
+                .filter_map(move |(di, d)| {
+                    let d = self.merged(ci, di).unwrap_or(d);
+                    Some((d, ci, self.consumers(ci, di)?))
+                })
         })
     }
 }
@@ -183,6 +243,7 @@ mod tests {
             diagnostics,
             safe_checks: vec![],
             suspended_safe_checks: 0,
+            hidden_infos: 0,
         }
     }
 

@@ -114,11 +114,13 @@ pub const RULE_DOCS: &[RuleDoc] = &[
     doc(
         "cross-component-infinite-loop",
         "child effect sets parent state, parent re-renders child, effect refires",
-        "An effect in a child component calls a setter received as a prop, and \
-                      the abstract value of the parent's state slot keeps growing across \
-                      fixpoint iterations. Parent re-renders → child re-renders → effect \
-                      fires again: an infinite render loop spanning two components, invisible \
-                      to any single-file linter.",
+        "An effect in a child component calls a setter received as a prop, the \
+                      analysis bounds no value the parent's state takes, and the effect's deps \
+                      are not proven stable. If a re-render of the parent changes one of those \
+                      deps, the effect runs and writes again: an infinite render loop spanning \
+                      two components, invisible to any single-file linter. The row names the \
+                      deps not proven stable and why; a dep that is the child's own state does \
+                      not move when the parent re-renders.",
         "function Child({ onCount }) {\n  useEffect(() => onCount(c => c + 1));\n}",
         "Gate the effect with a deps array that converges, or lift the update to an \
               event handler instead of an effect.",
@@ -131,7 +133,9 @@ pub const RULE_DOCS: &[RuleDoc] = &[
                       \"Cannot update a component while rendering a different component\", or \
                       loops. Error needs two proofs: the call dominates every exit, and \
                       calling the prop provably writes. A prop that only *carries* a \
-                      captured setter into a handler warns instead.",
+                      captured setter into a handler warns instead. A parent's setter handed \
+                      to a package's code is a limit of the analysis, an Info shown with \
+                      `--info`, as for `setter-in-render`.",
         "function Child({ setTotal }) { setTotal(42); return <div/>; }",
         "Move the call into a `useEffect` or an event handler.",
     ),
@@ -263,11 +267,16 @@ pub const RULE_DOCS: &[RuleDoc] = &[
         "Calling a setter while rendering schedules another render before this \
                       one commits. Unconditional call → guaranteed infinite loop (Error); \
                       conditional call → loops whenever the condition holds (Warning). \
-                      A third shape warns without claiming a call at all: the setter is \
-                      handed to a callee with no timing summary (`handleSubmit(onSubmit)`), \
-                      so the analyzer cannot rule out that it runs during render; or it is \
+                      A third shape claims no call at all. The setter is handed to a \
+                      callee with no timing summary (`handleSubmit(onSubmit)`, a builtin \
+                      the analysis does not model, a package's component), so the analyzer \
+                      cannot rule out that it runs during render (one row per hand-over, \
+                      listing every setter it hands): a Warning, or an Info shown with \
+                      `--info` when the callee is provably a package's code, a limit of \
+                      the analysis that the default summary counts; an effect that loops \
+                      through any such callee is still `infinite-loop`'s Warning. Or it is \
                       called in a getter or setter, which runs wherever its member is read \
-                      or written, the render included. A write a \
+                      or written, the render included (Warning). A write a \
                       known registrar defers (`setTimeout(() => setN(1))`) is proven not to \
                       be a render write and is not reported here.",
         "function C() { const [n, setN] = useState(0); setN(1); return <div/>; }",

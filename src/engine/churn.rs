@@ -91,6 +91,7 @@
 //! Every other edge is the graph arm's.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::{
     domains::{
@@ -153,6 +154,71 @@ pub struct ChurnEdge {
     /// start, not by a new reference (`stepping_slots`, #144): what its
     /// message says the loop rests on.
     pub stepping: bool,
+    /// What the edge rests on, as the build met it: a loop row's account of
+    /// each step. No decision reads it.
+    pub why: EdgeWhy,
+}
+
+/// How a change of an edge's `from` re-runs its carrier, and what stopped
+/// the proof that its write settles: the facts the build decided the edge
+/// on, kept for the row that reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeWhy {
+    pub reruns: Trigger,
+    /// `None` when the write changes its slot at every run of it (a must
+    /// write, `EdgeStrength::Must`'s write leg), or for a remount, whose
+    /// fresh instance no certificate of the old one bounds.
+    pub write: Option<Obstacle>,
+}
+
+/// How a change of an edge's `from` re-runs its carrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// A dep of the effect is the slot itself.
+    Dep,
+    /// A dep is versioned by the slot: an alias, a member, a value computed
+    /// from it.
+    Versioned,
+    /// A dep moves with the component's props, which a change of the slot,
+    /// an ancestor's, may move (#207).
+    Props,
+    /// The effect re-runs after every render (`ChurnEdge::always` says why).
+    EveryRender,
+    /// The write reads the slot, which is no trigger: the next run a trigger
+    /// causes stores what the read then holds (#204).
+    Read,
+    /// The component may remount when the slot moves, which runs its effects
+    /// again (#207, #213).
+    Mount,
+    /// A render that writes the store runs again at each re-render (ADR-046).
+    Render,
+}
+
+/// Why an edge's write is not proven to settle: the first of these that
+/// holds of the writer row, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    /// It writes a library store: a may-write, never killed (ADR-046).
+    Store,
+    /// It sits in a listener, read as running wherever the program fires
+    /// events (#219).
+    Listener,
+    /// It runs in code with no timing summary, at any time, a render
+    /// included: a package's (`Handover::Package`) or other code's.
+    Handed(crate::engine::Handover),
+    /// It runs on a later turn: a timer, a continuation, a cleanup.
+    Later,
+    /// It changes its slot at every run, but an ancestor's guard or key may
+    /// unmount the component in the batch that would re-run it (#213).
+    Unmounted,
+    /// Another write the loop runs may move the slot away from what it
+    /// leaves there, so no guard of it is proven to stop it.
+    Moved,
+    /// It stores a new reference, but not on every path, or the slot has a
+    /// write that may restore it (#188).
+    Fresh,
+    /// It may store a new value, and no guard of it is proven to stop it.
+    Value,
 }
 
 /// What re-runs to carry an edge: an effect, or the render of the edge's
@@ -409,7 +475,9 @@ fn mounted_unplaced(result: &ProgramAnalysisResult) -> HashSet<ComponentId> {
                 // An element of unseen code mounts none of the program's
                 // components (#389).
                 let origin = match origin {
-                    Some(ElementOrigin::Unseen) => return,
+                    // `walk_elements` hands no scope's binding, only the
+                    // names it aliases.
+                    Some(ElementOrigin::Unseen | ElementOrigin::Local(_)) => return,
                     Some(ElementOrigin::Program(o)) => Some(o),
                     None => None,
                 };
@@ -458,10 +526,14 @@ fn mounted_unplaced(result: &ProgramAnalysisResult) -> HashSet<ComponentId> {
 }
 
 /// Every element under `e`, closures included: its tag as written and the
-/// component the lowering proved it names.
+/// component the lowering proved it names — for one whose name a scope
+/// binds, each name its binding aliases (#392); what else it may mount, a
+/// value, is read as one ([`ValueRef`]).
 fn walk_elements<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a str, Option<&'a ElementOrigin>)) {
     if let Expr::CompApp { name, origin, .. } = e {
-        f(name, origin.as_deref());
+        for (name, origin) in ElementOrigin::named(name, origin.as_ref()) {
+            f(name, origin.map(Arc::as_ref));
+        }
     }
     if let Expr::FnLit { body_cfg, .. } = e {
         body_cfg.for_each_expr(&mut |x| walk_elements(x, f));
@@ -478,6 +550,56 @@ fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
         }
         e.for_each_child(&mut |c| walk(c, closure, f));
     }
+    /// The element `e` of `parent` mounts its child under `guards`, when `e`
+    /// is a component element.
+    fn place<'a>(
+        tree: &mut ComponentTree<'a>,
+        table: &crate::ir::ComponentTable,
+        parent: ComponentId,
+        e: &'a Expr,
+        closure: bool,
+        guards: &[&'a Expr],
+    ) {
+        let Expr::CompApp {
+            name,
+            origin,
+            props,
+            ..
+        } = e
+        else {
+            return;
+        };
+        // As the engine resolves the child it analyses — none for an element
+        // of unseen code (#389), each name the binding of a name a scope
+        // binds aliases (#392) — and, for one whose import leads to no
+        // component, the one component of that name.
+        for (name, origin) in ElementOrigin::named(name, origin.as_ref()) {
+            let child = match table.element(name, origin.map(Arc::as_ref)) {
+                ElementTarget::Component(child) => child,
+                ElementTarget::Unseen | ElementTarget::Ambiguous | ElementTarget::Value => {
+                    continue;
+                }
+                ElementTarget::Unresolved => match table.ids_named(name).collect::<Vec<_>>()[..] {
+                    [child] => child,
+                    _ => continue,
+                },
+            };
+            if child == parent {
+                continue;
+            }
+            let mut held = guards.to_vec();
+            if let Expr::ObjectLit { fields, .. } = props.peel_ts()
+                && let Some(key) = object_member(fields, "key")
+            {
+                held.push(key);
+            }
+            tree.entry(child).or_default().push(Element {
+                parent,
+                closure,
+                held,
+            });
+        }
+    }
     let table = &result.component_table;
     let mut tree: ComponentTree = HashMap::new();
     for (&parent, r) in &result.components {
@@ -489,45 +611,25 @@ fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
                 .collect();
             block.for_each_expr(&mut |e| {
                 walk(e, false, &mut |e, closure| {
-                    let Expr::CompApp {
-                        name,
-                        origin,
-                        props,
-                        ..
-                    } = e
-                    else {
-                        return;
-                    };
-                    // As the engine resolves the child it analyses — none for
-                    // an element of unseen code (#389) — and, for one whose
-                    // import leads to no component, the one component of
-                    // that name.
-                    let child = match table.element(name, origin.as_deref()) {
-                        ElementTarget::Component(child) => child,
-                        ElementTarget::Unseen | ElementTarget::Ambiguous => return,
-                        ElementTarget::Unresolved => {
-                            match table.ids_named(name).collect::<Vec<_>>()[..] {
-                                [child] => child,
-                                _ => return,
-                            }
-                        }
-                    };
-                    if child == parent {
-                        return;
-                    }
-                    let mut held = guards.clone();
-                    if let Expr::ObjectLit { fields, .. } = props.peel_ts()
-                        && let Some(key) = object_member(fields, "key")
-                    {
-                        held.push(key);
-                    }
-                    tree.entry(child).or_default().push(Element {
-                        parent,
-                        closure,
-                        held,
-                    });
+                    place(&mut tree, table, parent, e, closure, &guards)
                 });
             });
+        }
+        // A hook's body — a `useCallback`'s or a `useMemo`'s, which the
+        // render reads only as the hook's value, an effect's, a handler's —
+        // is a closure the render does not place: what it builds mounts at
+        // any of its runs, as a `.map` callback's does. A component a custom
+        // hook's `useCallback` renders, which an element takes as its type
+        // (`const { XModal } = useXModal(); <XModal />`), is mounted there
+        // (#392).
+        for hook in &r.hooks {
+            if let Some(body) = hook.body_cfg() {
+                body.for_each_expr(&mut |e| {
+                    walk(e, true, &mut |e, closure| {
+                        place(&mut tree, table, parent, e, closure, &[])
+                    });
+                });
+            }
         }
     }
     tree
@@ -1344,11 +1446,32 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 EdgeStrength::May
             };
             let steps = must_write && stepping.contains(&node);
+            // What stopped the proof that the write settles, for the row.
+            let write = (!must_write).then(|| {
+                if w.writes_store() {
+                    Obstacle::Store
+                } else if w.listener {
+                    Obstacle::Listener
+                } else if w.phase == WriterPhase::Unknown {
+                    Obstacle::Handed(w.handover)
+                } else if matches!(w.phase, WriterPhase::Deferred | WriterPhase::Cleanup) {
+                    Obstacle::Later
+                } else if changes {
+                    Obstacle::Unmounted
+                } else if moved {
+                    Obstacle::Moved
+                } else if w.written.change == Change::Must {
+                    Obstacle::Fresh
+                } else {
+                    Obstacle::Value
+                }
+            });
 
             let mut push = |from: QualifiedSlot,
                             strength: EdgeStrength,
                             self_slot: bool,
-                            always: Option<&EveryRender>| {
+                            always: Option<&EveryRender>,
+                            reruns: Trigger| {
                 insert_edge(
                     &mut best,
                     ChurnEdge {
@@ -1361,6 +1484,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                         always: always.cloned(),
                         self_slot,
                         stepping: steps && strength == EdgeStrength::Must,
+                        why: EdgeWhy { reruns, write },
                     },
                 );
             };
@@ -1393,10 +1517,10 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
             let always = f.always.as_ref();
             if always.is_some_and(|a| a.surely) {
                 for &x in &every_render {
-                    push(x, strength, false, always);
+                    push(x, strength, false, always, Trigger::EveryRender);
                 }
                 for &x in from_props {
-                    push(x, EdgeStrength::May, false, always);
+                    push(x, EdgeStrength::May, false, always, Trigger::EveryRender);
                 }
                 continue;
             }
@@ -1406,7 +1530,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 let self_slot = x == node;
                 let dropped = !reads_slot(x) || (self_slot && !retrigger());
                 if !dropped {
-                    push(x, strength, self_slot, None);
+                    push(x, strength, self_slot, None, Trigger::Dep);
                 }
             }
             for &x in &f.versioned {
@@ -1416,20 +1540,20 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 let self_slot = x == node && x.0 == f.comp;
                 let dropped = !reads_slot(x) || (self_slot && !retrigger());
                 if !dropped {
-                    push(x, EdgeStrength::May, self_slot, None);
+                    push(x, EdgeStrength::May, self_slot, None, Trigger::Versioned);
                 }
             }
             // A dep the props move: `P_c` is a trigger.
             if f.props {
                 for &x in from_props {
-                    push(x, EdgeStrength::May, false, None);
+                    push(x, EdgeStrength::May, false, None, Trigger::Props);
                 }
             }
             // A re-run that is only possible adds May edges beside the rows'
             // own, which keep their partition on a tie (pushed first).
             if always.is_some_and(|a| !a.surely) {
                 for &x in every_render.iter().chain(from_props) {
-                    push(x, EdgeStrength::May, false, always);
+                    push(x, EdgeStrength::May, false, always, Trigger::EveryRender);
                 }
             }
             // The reads-kill says a re-run stores what the last run stored,
@@ -1442,10 +1566,10 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 && (!f.triggers.is_empty() || f.props)
             {
                 for &l in &r.slots {
-                    push((f.comp, l), EdgeStrength::May, false, None);
+                    push((f.comp, l), EdgeStrength::May, false, None, Trigger::Read);
                 }
                 for &x in from_props {
-                    push(x, EdgeStrength::May, false, None);
+                    push(x, EdgeStrength::May, false, None, Trigger::Read);
                 }
             }
         }
@@ -1480,6 +1604,10 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                         always: None,
                         self_slot: false,
                         stepping: false,
+                        why: EdgeWhy {
+                            reruns: Trigger::Mount,
+                            write: None,
+                        },
                     },
                 );
             }
@@ -1521,6 +1649,10 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                     always: None,
                     self_slot: false,
                     stepping: false,
+                    why: EdgeWhy {
+                        reruns: Trigger::Render,
+                        write: Some(Obstacle::Store),
+                    },
                 },
             );
         }

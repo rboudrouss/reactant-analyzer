@@ -75,6 +75,37 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   files a possible call; the declared files are still analysed and reported, and their own reads still
   see every accessor of the program. The output states the globs (`N assumptions in force: …`, and
   `assumption_values` in the JSON, present only when a valued assumption is).
+- Third assumption, `packagePropsRunOnEvents`
+  ([#394](https://github.com/rboudrouss/reactant-analyzer/issues/394), ADR-048), off by default:
+  `"assumptions": { "packagePropsRunOnEvents": true }` (`false` turns it off) or
+  `--assume packagePropsRunOnEvents`. A package's component calls a function it receives as a named
+  prop only from an event handler: such a prop's setter or closure is read as a host `onClick`'s
+  (no hand-over row, no loop step through it; a dispatch the program fires still runs it). `ref`,
+  `key`, `children`, a spread, a function held in an object or array prop, package functions' and
+  hooks' arguments are not covered. Its price is every loop through a package that calls such a
+  prop from an effect or while it renders (vaul's uncontrolled `Drawer.Root`, React's `Profiler`);
+  the oracle cases that state `assume=packagePropsRunOnEvents fn` are those (6 of 886). Measured on:
+  rows shown dub 1,307 → 1,305, twenty 2,092 → 2,047, the 11 small repos and mantine 2,755 → 2,744;
+  hidden hand-over rows dub 337 → 115, twenty 87 → 41, small repos 230 → 160. In a program that
+  fires events itself, such a prop stays a listener its dispatches may reach.
+- Fourth assumption, `programEventsMissPackageHandlers`
+  ([#394](https://github.com/rboudrouss/reactant-analyzer/issues/394), ADR-048), off by default,
+  switchable on its own (`"programEventsMissPackageHandlers": true` / `false`, or `--assume`): an
+  event the program fires itself (`click()`, `focus()`, `requestSubmit()`, `dispatchEvent`) never
+  runs a package component's function prop. With `packagePropsRunOnEvents`, such a prop is a handler
+  of user events only and no dispatch of the program reaches it; alone it changes nothing, and the
+  output says so. Its price: a layer that closes on a focus outside or an outside pointer event
+  (radix's `DismissableLayer`) while the program moves the focus or clicks, and a package listening
+  on an ancestor of an element the program clicks (2 of 888 oracle cases `tp` → `fn`). Measured with
+  both declared: rows shown dub 1,307 → 1,288 (loop rows 244 → 228), twenty 2,092 → 2,092, the 11
+  small repos and mantine 2,755 → 2,754. A write a covered closure hands to code the analysis does
+  not follow is no longer claimed by a dispatch row and is shown on its own, so a program can show
+  more rows with both than with the first alone (twenty 2,047 → 2,092).
+- The default output says what `--info` would add: the human summary ends with "N setter(s) handed
+  to package code the analysis does not see (M site(s)) and K other info finding(s) are not shown,
+  rerun with --info to list them", and the JSON `summary` gains `hidden_infos`, the number of Info
+  rows left out (0 under `--info`), and `hidden_hand_overs` / `hidden_hand_over_setters`, the
+  hand-over rows among them and their setters (#394).
 
 ### Changed
 
@@ -186,6 +217,117 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   with `cb` absent) throws: it runs no body, hands nothing to code the
   analysis does not see and writes nothing, where it read as a call of such
   code; its arguments still run (#340).
+- A statement that hands setters to a callee with no timing summary is one
+  `setter-in-render` / `cross-setter-in-render` row per component, not one
+  per setter and per parent (**breaking** for a consumer that reads one
+  setter per row: such a row's `var` and `hook_label` are its first setter's,
+  the others are in `setters`): the message counts them and names the first
+  three ("61 state setters of parent components are handed to a callee with
+  no timing summary (`setOpened` of `StoryBase`, … and 58 more)"), the JSON's
+  new `setters` field lists every one (`name`, `parent`, `through`, `var`), and
+  every hand-over message now ends with "if it runs it only from event
+  handlers, there is nothing to fix". Same findings, same sites: 11 small
+  repos and mantine 3,177 → 2,792 rows (mantine 2,002 → 1,712); on the whole
+  corpus, measured on CI, 9,446 → 6,832 (twenty 3,826 → 2,290,
+  dub 2,443 → 1,750) (#377).
+- A setter (or a closure that reaches one) handed to a package's code — a
+  component whose name the file imports from a specifier the resolver maps to
+  no file, or a member element of an import so (`<AlertDialogPrimitive.Root>`),
+  a call of such an import or of a chain of static members rooted at one
+  (`runNow(cb)`, `kit.run(cb)`), the arguments of a hook imported so the
+  expansion left, in a program none of whose writes has a receiver rooted at a
+  package import (`ext.hook = f` replaces what an import reads; `--verbose`
+  names the first such write; a write through an alias of the import is not
+  seen, the premise the registry stands on too, #400) — is an **Info** of
+  `setter-in-render` /
+  `cross-setter-in-render`, "handed to package code the analysis does not see",
+  shown with `--info` or `"info": true`, where it was a Warning (**breaking**:
+  these rows no longer appear by default, and `--fail-on warning` no longer
+  fails on them, since no Info sets the exit code). Every other hand-over — a
+  builtin the analysis does not model, a receiver handed at a member access,
+  an unplaced heap object, a cutoff, a generator, a child it does not resolve,
+  a callee that is a parameter, a prop or any other value — stays a Warning:
+  that is program code the analysis did not follow. A loop proven through any
+  such callee stays `infinite-loop`'s Warning. 11 small repos and mantine:
+  rows shown by default 2,792 → 2,615: 177 of the 1,808 hand-over rows become
+  Info (memos 105, next-shadcn 18, ai-chatbot 17, shadcn-admin 16, …); in
+  chakra-ui a codemod script writes into an import of Node's `events`
+  (`EventEmitter.defaultMaxListeners = 0`), so none does there; every other
+  row is unchanged. Oracle: 21 cases and 28 of 14,000 fuzz programs React
+  loops on are now reported only by this Info (`disclosed`), all through a
+  package's callee but one, `handover-alias-member-replaced-loops`, the
+  documented alias shape; 4 cases and 12 fuzz programs that settle lose a
+  false positive (#394).
+- A run that shows no Error nor Warning but met a limit of the analysis — an
+  Info row, hidden without `--info` or listed with it — no longer ends with
+  "✓ no issues found": it says "no errors or warnings, but the analysis is not
+  exhaustive: it met N limit(s), …" and how to list them; a component shown
+  by `--show-clean` with hidden Info rows says so instead of its tick, and so
+  does the GitHub action's job summary (#394).
+- The count of components hidden for showing nothing no longer calls clean a
+  component whose only rows are hidden Infos: "N component(s) with no error or
+  warning hidden, M of which met a limit of the analysis; rerun with
+  --show-clean" (#394).
+- The write into a package import that makes every hand-over a Warning (#394)
+  now counts only a write that may install code there. A primitive literal
+  written with `=`, under any key, does not count
+  (`MotionGlobalConfig.skipAnimations = true`,
+  `EventEmitter.defaultMaxListeners = 0`), nor does a write through a name a
+  parameter or a local binding shadows, nor a reflective writer called without
+  what it writes (`location.assign(Pkg.url)`, `map.set(Pkg.key, v)`).
+  `Object.assign` and its kin are known by their name on any receiver or
+  destructured (`const { assign } = Object`), and a renamed destructuring of
+  `Object` / `Reflect` counts, so does a call through a computed member whose
+  first argument is rooted at a package import and which has a second
+  (`O[k](ext, src)`); `Object` read as a value no longer does. Not seen: a
+  writer called under another name (`const a = Object.assign`, `.call`,
+  `Reflect.apply`), a computed member call whose first argument is a spread,
+  a write through an alias of the import other than a module `const`.
+  chakra-ui: 6 hand-over Warnings become Info (379 → 373 shown); the other 10
+  small repos and mantine do not move (#403).
+- `Array.isArray(x)` is modelled as the builtin it is (ECMA-262 §7.2.2: it
+  reads no property and calls no code): a closure or a setter it is handed is
+  handed to no code, so it is no longer a hand-over Warning of
+  `setter-in-render`. Only the language's global counts: a file that binds
+  the name `Array` anywhere, writes into it or assigns it keeps the hand-over.
+  The 11 small repos and mantine do not move (#391).
+- A module `const` whose initializer is nothing but a static member chain
+  rooted at a package import (`export const Dialog = DialogPrimitive.Root`,
+  `const run = kit.run`) is that package's element or callee, in its file and
+  wherever it is imported, through barrels too: a setter handed to it is an
+  Info, as with the chain written in place. A `let` or `var`, a destructuring,
+  a call (`styled(X)`, `forwardRef(…)`) or a conditional stays the program's.
+  A write through such an alias now counts as a write into the package import,
+  in any file (`const e = ext; e.hook = f` was an Info, it is a Warning); the
+  premise covers only the other aliases (a `let`, a parameter). memos 214 →
+  185 shown (29 hand-overs Info), bulletproof-react 46 → 31 (15), novel 14 →
+  13 (1); the other 8 small repos and mantine do not move (#404).
+- `cross-component-infinite-loop`'s row of an effect that calls a parent's
+  setter, and of an effect whose dispatch's listeners do, says what the
+  analysis established: the parent's state is not bounded, the deps not
+  proven stable and why each is not (`search` changes with state `search`),
+  and that a loop needs a re-render of the parent to change one of them. It
+  said "Parent re-renders → child re-renders → effect fires again: infinite
+  loop", a re-fire it did not prove and that is false where the deps are the
+  child's own state (dub's `Combobox`). Same rows, same level (#421).
+- **Breaking** for a reader that took one cycle per row: the churn graph's
+  Warning rows of `infinite-loop` and `cross-component-infinite-loop` are one
+  row per rule, message family and effect site, within a component and across
+  the components it is reported through, standing for every cycle in a new
+  JSON `cycles` field: each cycle's component, path and steps (who writes
+  which state where, how a change re-runs it, and the step the analysis could
+  not prove and why, read off the engine's own reason for the edge). The
+  message words the first cycle, says its unproven step ("Not proven: the
+  write of `x` at `f.tsx:12` is handed to package code …"), names the next two
+  and counts the rest; `--trace` and the GitHub action list them all. An
+  effect that calls several parents' setters is one row listing them in
+  `setters`. An Error keeps one row per proof, and `--per-component` each
+  component's own cycles. The same claims (the set of rule, level, site,
+  component and cycle is equal before and after on the 11 small repos and
+  mantine, dub and twenty): shown rows 2,779 → 2,755 on the small repos and
+  mantine (mantine 1,897 → 1,881, excalidraw 145 → 141, memos 183 → 179),
+  dub 1,482 → 1,307 (loop rows 419 → 244), twenty 2,150 → 2,092 (loop rows
+  298 → 240), one run each against the base's CI artifact (#421).
 
 ### Removed
 
@@ -650,6 +792,105 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   none when several files define it. A child imported through a barrel is
   no longer analysed a second time as a root, which overwrote its parent's
   result and silenced its loop (#389).
+- A JSX element whose name a scope binds — a parameter, a destructured prop,
+  a local, a function declared in the body (hoisted), a `catch` or loop
+  binding, a module destructuring — is that binding's value, never the file's
+  import of the same name nor a same-named component of the program:
+  `const Quiet = Loud; <Quiet/>` ran the imported `./Quiet` and was silent
+  where React loops, and a parameter shadowing a package import was an Info
+  "handed to package code". A `const` that chooses among names and strings is
+  each of them (`asChild ? Slot : "button"`: the package's `Slot` or a host
+  button, an Info; `const Q = Quiet` renders `Quiet`), and a write through
+  such a `const` counts as one into the package import. Any other value is
+  evaluated at the element: a string is a host element; anything else is a
+  child the analysis does not see, handed the props and its own type, which
+  React calls in the render (a component a hook returns, capturing a setter),
+  with an `analysis-limit` Info saying so. An element a custom hook builds is
+  a child of every component that calls the hook, never also an entry point
+  analysed with unknown props, whose pass replaced its parent's result: the
+  loops through dub's `const { XModal } = useXModal(); <XModal />` are kept,
+  and what a hook's body builds (a `useCallback`, a `useMemo`) is read as
+  remounting at any of its runs, as a closure's elements are: a remount loop
+  through a hook-returned component is claimed (#411).
+  Oracle: 20 new cases, 7 `fn` of the base now `tp`, 4 `fp` now `tn`. Shown rows: ai-chatbot 54 → 50,
+  bulletproof-react 31 → 28, novel 13 → 9, shadcn-admin 35 → 34 (hand-overs
+  to radix's `Slot` now Info), mantine 1,712 → 1,711 (a story's `ContextModal`
+  no longer runs for `modals[ctx]`), the other 7 small repos unchanged;
+  on CI dub 1,437 → 1,461 (no loop finding lost, 30 gained) and twenty
+  2,171 → 2,095 (#392).
+- A call that dispatches events (`ref.current.click()`, `focus()`,
+  `dispatchEvent`) runs, where it is made and in that body's phase, every
+  listener of the program its event may reach: a host element's `on*` prop
+  whatever it holds (a setter, a prop, a call result), in any component (an
+  ancestor's the event bubbles to), an `addEventListener` argument, a package
+  hook's argument timed as a listener (`useOnClickOutside`). Before, it ran
+  only the dispatching component's own handler literals, so a render or an
+  effect that clicked a button whose `onClick` is a setter, a parent's
+  setter handed down or a parent's handler was silent although React loops.
+  A listener hears what React DOM registers its prop for (`onChange` hears
+  `click`); a `click()` or `requestSubmit()` fires any event, `focus()` and
+  `blur()` the focus events and `change`. Oracle: 9 new cases, 4 `fn` of the
+  base now `tp`, 1 `tn` now a tolerated `fp`. Shown rows, with the
+  narrowings below: twenty 2,094 → 2,146, dub 1,394 → 1,406, mantine 1,711 →
+  1,845, excalidraw 111 → 135, ai-chatbot 50 → 54, chakra-ui 373 → 379, memos
+  185 → 183, the other 6 small repos unchanged; mantine's run takes 312 s
+  instead of 175 s (#407).
+- The writes a dispatching call's listeners make are one row of that call, at
+  the call: "this `ref.current.click()` fires events during render, and the
+  listeners they may reach call …", with the call in the JSON's `dispatch`
+  and every setter in `setters`; an effect's call is one
+  `cross-component-infinite-loop` row. Each write is still judged on its own
+  first (#407).
+- A call the analysis resolves to program bodies alone is no dispatch,
+  whatever its name: a program object's `emit` or `focus` runs those bodies,
+  and fires events only through a dispatch in them (#407).
+- `onChange` hears what React DOM 19.3.1 runs it for, `change`, `input` and a
+  checkbox's `click`, not the `focusin` / `focusout` / key events of its
+  polyfill path, which no engine React 19 supports takes; nor does it hear the
+  `change` a control fires on losing the focus, which React DOM filters out by
+  its value tracker. So a `focus()` no longer reaches every `onChange` of the
+  program (#407).
+- In a program that dispatches events, a JSX prop of an element a `useMemo`
+  builds, and a package hook's argument its DOM listener runs
+  (`useOnClickOutside`), are read as the event handlers they are, as the
+  render's own props are, since every dispatch claims what they write: no
+  hand-over Warning says they go to a callee with no timing summary (#402).
+- An event name written through a module-level `const` string of the same
+  file (`addEventListener(PING, h)`, `dispatchEvent(new Event(PONG))`) is
+  that string, so the listener hears that event only (#407).
+- A `focus()` or `blur()` on a ref the component binds only to its own host
+  elements fires its focus events at that element: an `onFocus` on a leaf
+  element elsewhere (an input of another component) is no longer reached; the
+  blur of a `focus()` still reaches every `onBlur` (#407).
+- A JSX name is a host tag only when the JSX transform reads it as one: a
+  lowercase ASCII first letter, a `-` or a namespace. `<_Loud/>` and
+  `<$Quiet/>` render their binding, and a function so named is a component
+  when its body is one's; they were host elements, whose props were DOM data
+  and listeners, and the component never ran. Oracle: 4 new cases, 2 `fn` of
+  the base now `tp`. Shown rows: mantine 1,845 → 1,846 (`_Box` is analysed:
+  its `useSxTransform?.()` is a conditional hook call), the 11 other small
+  repos unchanged (#410).
+- A host element's `ref` runs at commit, as React DOM calls it, not on an
+  event: it is a layout effect of the component, with the `ref` and what holds
+  the element mounted (the conditions above it, its `key`s) as deps, so a
+  `ref` that is a new function at every render, or a setter on an element its
+  own write unmounts, is a loop claim where it was an event handler's write
+  and silent. A `ref` a spread brings (React 19's `ref` prop) is called too,
+  and a `focus()` in a `ref` fires its events at commit. Oracle: 15 new cases,
+  8 `fn` of the base now `tp`, 2 `tn` now tolerated `fp` (a fresh
+  `(node) => setEl(node)`, a parent's setter forwarded as a child's `ref`).
+  Shown rows: excalidraw 135 → 145, mantine 1,846 → 1,897 (most a `ref` on
+  an element a component element receives, read as mounting at any render),
+  the 10 other small repos unchanged (#412).
+- A call through a value that may be several closures or setters (a prop two
+  elements fill with two closures) stores what any of them stores: its writer
+  row kept the first closure's value alone, a single `0` where the other
+  closure steps the parent's state, so the churn graph had no edge and only
+  the cross-component arm claimed the loop React runs. With that arm switched
+  off, 3 fuzz seeds ×300 go from 1 `fn` to 0, and 14 seeds ×1000 have none.
+  Oracle: 3 new cases (two loops the graph now claims alone, their settling
+  neighbour `tn`); the 11 small repos and mantine unchanged, and no new claim
+  on dub or twenty (#421).
 - A function handed as a prop to a child component the analysis does not see
   (a package's component, an element value it does not resolve, a name several
   files define, a component rendering itself, a context provider's `value`)

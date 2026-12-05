@@ -221,13 +221,25 @@ pub fn build_resolved_import_map(
 ///
 /// [`Expr::CompApp::origin`]: crate::ir::expr::Expr::CompApp
 #[derive(Debug, Clone, Default)]
-pub struct JsxOrigins(Arc<HashMap<Symbol, Arc<ElementOrigin>>>);
+pub struct JsxOrigins {
+    names: Arc<HashMap<Symbol, Arc<ElementOrigin>>>,
+    /// The elements whose name a scope of the file binds, by the start of
+    /// the opening tag ([`super::jsx_scope::scoped_elements`], #392).
+    scoped: Arc<HashMap<u32, Arc<ElementOrigin>>>,
+}
 
 impl JsxOrigins {
-    /// What `local` was proven to name here, or `None` when this file
-    /// neither declares nor imports it.
+    /// What `local` was proven to name where no scope binds it, or `None`
+    /// when this file neither declares nor imports it.
     pub fn get(&self, local: &str) -> Option<&Arc<ElementOrigin>> {
-        self.0.get(local)
+        self.names.get(local)
+    }
+
+    /// What the element whose opening tag starts at `start` names when a
+    /// scope binds its name ([`ElementOrigin::Local`]): the scope decides,
+    /// never [`Self::get`].
+    pub fn scoped(&self, start: u32) -> Option<&Arc<ElementOrigin>> {
+        self.scoped.get(&start)
     }
 }
 
@@ -235,15 +247,19 @@ impl JsxOrigins {
 /// its own top-level declarations and the imports the resolver maps to a
 /// real file are program definitions; an import the resolver maps to no file
 /// (a package, an unmapped alias, a missing file) is unseen code, which no
-/// same-named component of the program stands for (#389).
+/// same-named component of the program stands for (#389), and so is a
+/// module `const` aliasing a member of one
+/// ([`crate::ir::ModuleFacts::package_aliases`], #404).
 ///
 /// Imports are laid down last on purpose — not because a file can both declare
 /// and import one name (that is a redeclaration error), but so the rule is
 /// stated once rather than depending on which pass ran first.
 ///
-/// A name absent from the map is one the file neither declares nor imports
-/// (a namespace member, a global, a binding of a body): the engine falls back
-/// to resolution by name.
+/// An element whose name a scope binds (a parameter, a local, a module
+/// destructuring) is that binding's value, whatever the map says of the
+/// name ([`JsxOrigins::scoped`], #392). A name absent from both is bound
+/// nowhere in the file, a global: the engine falls back to resolution by
+/// name.
 pub fn build_jsx_origins(
     program: &Program,
     current_file: &Path,
@@ -269,5 +285,36 @@ pub fn build_jsx_origins(
         };
         map.insert(local, Arc::new(origin));
     }
-    JsxOrigins(Arc::new(map))
+    // A module `const` that aliases a package's member is that package's
+    // element, as the chain written in place is (#404).
+    let packages = super::module_facts::package_imports(program, current_file, resolver);
+    for alias in super::module_facts::package_aliases(program, &packages) {
+        map.insert(alias, Arc::new(ElementOrigin::Unseen));
+    }
+    // A namespace imported from unseen code names no component itself, but
+    // the root of member elements that are that code's (`<Primitive.Root/>`,
+    // #394). A namespace of the program's is left out: its members resolve
+    // by name, as before.
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(decl) = stmt else {
+            continue;
+        };
+        let Some(specifiers) = &decl.specifiers else {
+            continue;
+        };
+        for spec in specifiers {
+            if let ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) = spec
+                && resolver
+                    .resolve(current_file, decl.source.value.as_str())
+                    .is_none()
+            {
+                map.insert(s.local.name.to_string(), Arc::new(ElementOrigin::Unseen));
+            }
+        }
+    }
+    let scoped = super::jsx_scope::scoped_elements(program, &map);
+    JsxOrigins {
+        names: Arc::new(map),
+        scoped: Arc::new(scoped),
+    }
 }

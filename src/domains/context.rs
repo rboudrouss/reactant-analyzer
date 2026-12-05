@@ -88,6 +88,45 @@ pub trait QueryContext {
         &[]
     }
 
+    /// The name `name`, read free in this component's bodies, is a package
+    /// import ([`crate::engine::ModuleScope::packages`]). `false` unless the
+    /// context knows.
+    fn package_import(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// No write of the program has a receiver rooted at a package import
+    /// ([`crate::engine::ModuleScope::packages_intact`]): what a package
+    /// import reads is that package's code. `false` unless the context
+    /// knows.
+    fn packages_intact(&self) -> bool {
+        false
+    }
+
+    /// The run declares that a package component calls its function props
+    /// only from an event handler
+    /// ([`crate::assumptions::Assumption::PackagePropsRunOnEvents`],
+    /// ADR-048). `false` unless the context knows.
+    fn package_props_run_on_events(&self) -> bool {
+        false
+    }
+
+    /// The run declares both package assumptions: a package component calls
+    /// its function props only from a user's event, which no event the
+    /// program fires reaches
+    /// ([`crate::assumptions::Assumptions::package_props_run_on_user_events`]).
+    /// `false` unless the context knows.
+    fn package_props_run_on_user_events(&self) -> bool {
+        false
+    }
+
+    /// The global `name` of the builtin table, read free, is the language's
+    /// ([`crate::engine::ModuleScope::builtin_global`], #391). `false`
+    /// unless the context knows.
+    fn builtin_global(&self, _name: &str) -> bool {
+        false
+    }
+
     /// The function the value of the hook `label` the fixpoint did not
     /// inline calls, when it hands back one that runs its argument: React's
     /// `useEffectEvent` (#320). A call through the value runs that function.
@@ -560,6 +599,16 @@ pub struct FixpointCtx<'a> {
         &'a std::collections::HashMap<crate::ir::types::HookLabel, Vec<crate::ir::expr::Expr>>,
     /// See `QueryContext::module_binding`.
     pub module: &'a std::collections::HashMap<crate::ir::types::Var, Vec<crate::ir::types::ExprId>>,
+    /// See `QueryContext::package_import`.
+    pub packages: &'a std::collections::HashSet<crate::ir::types::Var>,
+    /// See `QueryContext::packages_intact`.
+    pub packages_intact: bool,
+    /// See `QueryContext::package_props_run_on_events`.
+    pub package_props_run_on_events: bool,
+    /// See `QueryContext::package_props_run_on_user_events`.
+    pub package_props_run_on_user_events: bool,
+    /// The program's module scope, for `QueryContext::builtin_global`.
+    pub modules: &'a crate::engine::ModuleScope,
     /// See `QueryContext::resolves_children`.
     pub resolves_children: bool,
 }
@@ -600,6 +649,26 @@ impl QueryContext for FixpointCtx<'_> {
 
     fn module_binding(&self, name: &str) -> &[crate::ir::types::ExprId] {
         self.module.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    fn package_import(&self, name: &str) -> bool {
+        self.packages.contains(name)
+    }
+
+    fn packages_intact(&self) -> bool {
+        self.packages_intact
+    }
+
+    fn package_props_run_on_events(&self) -> bool {
+        self.package_props_run_on_events
+    }
+
+    fn package_props_run_on_user_events(&self) -> bool {
+        self.package_props_run_on_user_events
+    }
+
+    fn builtin_global(&self, name: &str) -> bool {
+        self.modules.builtin_global(name)
     }
 
     fn resolves_children(&self) -> bool {

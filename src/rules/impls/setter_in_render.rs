@@ -12,12 +12,12 @@ use crate::ir::{
 
 use crate::engine::guards::{Invariance, LoopFacts, converges_once_written};
 use crate::engine::triggers::{Always, Rerun};
-use crate::engine::{Change, SlotWriter, WriterPhase, WriterRegion, triggers_of};
+use crate::engine::{Change, Handover, SlotWriter, WriterPhase, WriterRegion, triggers_of};
 use crate::ir::hooks::HookEntry;
 use crate::rules::api::query::must_render_write;
 use crate::rules::helpers::eval_in_exit_env;
 use crate::rules::{
-    Diagnostic, ExitDominance, MustResult, Rule, Severity, must_alias_scopes,
+    Diagnostic, ExitDominance, MustResult, Rule, SetterRef, must_alias_scopes,
     must_dominates_all_exits, must_state_vals,
 };
 
@@ -33,6 +33,9 @@ use crate::rules::{
 /// Severity:
 /// - `Error`   call block dominates all render exits (unconditional).
 /// - `Warning` conditional path or nested FnLit (dominance unknowable).
+/// - `Info`    a setter handed to a package's code (a hand-over the walk
+///   proves goes there, `row`): a limit of the analysis, behind `--info`.
+///   A hand-over to any other callee with no timing summary is a Warning.
 ///
 /// Silence: the sanctioned "adjust state during render" idiom — a
 /// **conditional local** call whose dominating guards read the slot it
@@ -72,7 +75,204 @@ impl Rule for SetterInRender {
         let exit_dom = ExitDominance::of(&comp_result.render_cfg);
         let mut out = self.render_writes(ctx, &exit_dom);
         out.extend(self.memo_writes(ctx, &exit_dom));
-        out
+        group_hand_overs(out, &ctx.program().display_name(ctx.component()))
+    }
+}
+
+/// One row per hand-over (#377): the rows of one rule that hand setters to
+/// code with no timing summary at one site of this component become one row
+/// listing them all. The key is (rule, site), within the component the rule
+/// runs on: the claim is about one statement of that component handing
+/// values to one unseen callee, and the setters those values carry are what
+/// it hands, not separate findings — every other row, a setter called
+/// during render included, keeps one row per setter. A row with no site is
+/// never grouped. The level is in the key too: a site that hands one setter
+/// to a package's code (Info) and another to code the walk cannot prove is
+/// one (Warning) is two rows, so a group never shows a Warning's setter at
+/// Info. The setters are listed in their sorted order, each once; `var`,
+/// `hook_label` and the witness are the first one's, its peers' distinct
+/// witness steps follow.
+///
+/// A dispatch row (#407) is grouped the same way, by its call too: the rows
+/// of one rule whose writes the listeners of one dispatching call make are
+/// one row of that call, listing the setters — after each write was judged
+/// on its own, so no value of one write stands for another's.
+fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
+    type Key = (
+        std::borrow::Cow<'static, str>,
+        crate::ir::SourceRange,
+        u8,
+        Option<crate::rules::DispatchRef>,
+    );
+    let mut out: Vec<Diagnostic> = Vec::with_capacity(rows.len());
+    let mut groups: Vec<Vec<Diagnostic>> = Vec::new();
+    let mut at: HashMap<Key, usize> = HashMap::new();
+    for d in rows {
+        let Some(range) = d.range.filter(|_| !d.setters.is_empty()) else {
+            out.push(d);
+            continue;
+        };
+        match at.entry((
+            d.rule.clone(),
+            range,
+            d.severity().rank(),
+            d.dispatch.clone(),
+        )) {
+            std::collections::hash_map::Entry::Occupied(g) => groups[*g.get()].push(d),
+            std::collections::hash_map::Entry::Vacant(g) => {
+                g.insert(groups.len());
+                groups.push(vec![d]);
+            }
+        }
+    }
+    for mut group in groups {
+        group.sort_by(|a, b| {
+            (&a.setters, a.hook_label, &a.var).cmp(&(&b.setters, b.hook_label, &b.var))
+        });
+        let mut rest = group.into_iter();
+        let Some(mut row) = rest.next() else { continue };
+        for d in rest {
+            for s in d.setters {
+                if !row.setters.contains(&s) {
+                    row.setters.push(s);
+                }
+            }
+            for n in d.notes {
+                if !row.notes.contains(&n) {
+                    row.notes.push(n);
+                }
+            }
+        }
+        // An Info hand-over is one to a package's code (`row`).
+        let package = row.severity() == crate::rules::Severity::Info;
+        row.message = match &row.dispatch {
+            Some(at) => dispatch_message(at, &row.setters, component, package),
+            None => hand_over_message(&row.setters, component, package),
+        };
+        out.push(row);
+    }
+    out
+}
+
+/// The row of a write a listener makes when a dispatching call of the
+/// render runs it (#407): the call's row, at the call, carrying the setter
+/// (`group_hand_overs` makes one row of a call's writes). Never an Error:
+/// the dispatch may reach none of the listeners. Info when the call sits in
+/// code handed to a package's code, which runs it at a time nothing knows
+/// (#401's rule for a hand-over to package code); a Warning otherwise.
+fn dispatch_row(
+    ctx: &RuleCtx,
+    w: &SlotWriter,
+    wording: &Wording,
+    at: &crate::engine::setters::DispatchSite,
+) -> Diagnostic {
+    let (result, component) = (ctx.program(), ctx.component());
+    let parent = w.owner.map(|p| result.display_name(p));
+    let setter = SetterRef {
+        name: wording.name.clone(),
+        var: parent.as_ref().map(|_| w.setter.clone()),
+        parent,
+        through: wording.through.clone(),
+    };
+    let unknown = w.phase == WriterPhase::Unknown;
+    let package = unknown && w.handover == Handover::Package;
+    let rule = hand_over_rule(&setter);
+    let dispatch = crate::rules::DispatchRef {
+        call: format!("{}()", ctx.source_names().describe(&at.callee)),
+        unknown,
+    };
+    let message = dispatch_message(
+        &dispatch,
+        std::slice::from_ref(&setter),
+        &result.display_name(component),
+        package,
+    );
+    let mut d = match package {
+        true => Diagnostic::info(rule, message),
+        false => Diagnostic::warn(rule, message),
+    }
+    .with_setter(setter);
+    d = match w.owner {
+        None => d.with_label(w.slot),
+        Some(_) => d.with_var(w.setter.clone()),
+    };
+    if let Some(r) = at.span.or(w.span) {
+        d = d.with_range(r);
+    }
+    // Witness: the listener's write, where it is.
+    d = d.with_step(
+        wording.step(w),
+        None,
+        w.span,
+        &ctx.names(&crate::rules::api::witness::fallback_name),
+    );
+    d.dispatch = Some(dispatch);
+    d
+}
+
+/// The wording of a dispatch row (#407): the call fires events, which run
+/// the listeners they may reach, whose writes these setters are — in the
+/// render, or, for a call in code handed to a callee with no timing
+/// summary, at whatever time that code runs it (`package`: package code).
+fn dispatch_message(
+    at: &crate::rules::DispatchRef,
+    setters: &[SetterRef],
+    component: &str,
+    package: bool,
+) -> String {
+    let parents = setters.first().is_some_and(|s| s.parent.is_some());
+    let shared = {
+        let through = setters.first().and_then(|s| s.through.as_ref());
+        setters.iter().all(|s| s.through.as_ref() == through)
+    };
+    let what = match setters {
+        [s] => match &s.parent {
+            None => setter_phrase(s.name.as_deref()),
+            Some(p) => format!("{} of `{p}`", setter_phrase(s.name.as_deref())),
+        },
+        _ => {
+            let named: Vec<String> = setters
+                .iter()
+                .take(SetterRef::NAMED)
+                .map(|s| s.entry(!shared))
+                .collect();
+            let list = match (setters.len() - named.len(), named.split_last()) {
+                (0, Some((last, init))) => format!("{} and {last}", init.join(", ")),
+                (more, _) => format!("{} and {more} more", named.join(", ")),
+            };
+            match parents {
+                false => format!("{} setters ({list})", setters.len()),
+                true => format!(
+                    "{} state setters of parent components ({list})",
+                    setters.len()
+                ),
+            }
+        }
+    };
+    let renders = match (parents, setters) {
+        (false, _) => "this re-renders on every render".to_string(),
+        (true, [s]) => format!(
+            "`{component}` re-renders `{}` on every render",
+            s.parent.as_deref().unwrap_or_default()
+        ),
+        (true, _) => format!("`{component}` re-renders their components on every render"),
+    };
+    match (at.unknown, package) {
+        (false, _) => format!(
+            "this `{}` fires events during render, and the listeners they may reach call \
+             {what}: {renders}",
+            at.call
+        ),
+        (true, pkg) => format!(
+            "this `{}` sits in code handed to {}, and the listeners its events may reach \
+             call {what}. If that code runs it during render, {renders}; if it runs it only \
+             from event handlers, there is nothing to fix",
+            at.call,
+            match pkg {
+                true => "package code the analysis does not see",
+                false => "a callee with no timing summary",
+            }
+        ),
     }
 }
 
@@ -201,29 +401,46 @@ impl SetterInRender {
             if let Some(name) = shared.then(slot_name).flatten() {
                 wording.name = Some(names.name(&name).into_owned());
             }
+            if let Some(at) = &w.dispatch {
+                return Some(dispatch_row(ctx, w, &wording, at));
+            }
             let setter = wording.setter();
-            let (rule_name, message) = match (w.owner, &wording.through) {
+            let handed = (!sync)
+                .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
+                .flatten();
+            let package = w.handover == Handover::Package;
+            let (rule_name, message) = match (w.owner, &wording.through, &handed) {
+                // Handed to code with no timing summary: the row of its site
+                // (`group_hand_overs`).
+                (_, _, Some(h)) => (
+                    hand_over_rule(h),
+                    hand_over_message(
+                        std::slice::from_ref(h),
+                        &result.display_name(component),
+                        package,
+                    ),
+                ),
                 // A write in an accessor's body the render's read or write
                 // runs (#337).
-                (None, _) if sync && wording.accessor().is_some() => {
+                (None, _, _) if sync && wording.accessor().is_some() => {
                     ("setter-in-render", sync_accessor_message(&wording))
                 }
-                (None, None) if sync => (
+                (None, None, _) if sync => (
                     "setter-in-render",
                     format!(
                         "{setter} called directly in the render body, \
                          move this call into a useEffect or an event handler"
                     ),
                 ),
-                (None, Some(through)) if sync => (
+                (None, Some(through), _) if sync => (
                     "setter-in-render",
                     format!(
                         "{setter} called in the render body through `{through}`, \
                          move this call into a useEffect or an event handler"
                     ),
                 ),
-                (None, _) => ("setter-in-render", unknown_phase_message(&wording)),
-                (Some(parent), through) if sync => (
+                (None, _, _) => ("setter-in-render", unknown_accessor_message(&wording)),
+                (Some(parent), through, _) if sync => (
                     "cross-setter-in-render",
                     format!(
                         "{} called during render of `{}`{}, which triggers a parent \
@@ -235,31 +452,21 @@ impl SetterInRender {
                             .map_or_else(String::new, |t| format!(" through `{t}`"))
                     ),
                 ),
-                (Some(parent), _) => (
-                    "cross-setter-in-render",
-                    match wording.accessor() {
-                        Some((accessor, verb)) => format!(
+                (Some(parent), _, _) => {
+                    let (accessor, verb) = wording.accessor().unwrap_or_default();
+                    (
+                        "cross-setter-in-render",
+                        format!(
                             "{} is called{} in {accessor}. If the render {verb} it, `{}` \
                              re-renders its parent on every render",
                             wording.of_parent(&result.display_name(parent)),
                             wording.through_link(),
                             result.display_name(component)
                         ),
-                        None => format!(
-                            "{} is handed to a callee{} with no timing summary. If that \
-                             callee runs it during render, `{}` re-renders its parent on \
-                             every render",
-                            wording.of_parent(&result.display_name(parent)),
-                            wording.through_clause(),
-                            result.display_name(component)
-                        ),
-                    },
-                ),
+                    )
+                }
             };
-            let mut d = match proof {
-                Some(proof) => Diagnostic::error(rule_name, proof, message),
-                None => Diagnostic::warn(rule_name, message),
-            };
+            let mut d = row(rule_name, proof, handed, package, message);
             d = match w.owner {
                 None => d.with_label(w.slot),
                 Some(_) => d.with_var(w.setter.clone()),
@@ -278,9 +485,10 @@ impl SetterInRender {
         };
         // Every site is judged: a setter whose render-pass site settles may
         // also be handed to a callee that runs it at any time. A slot is one
-        // finding, its strongest site nothing clears (#285): a certified one
-        // if any — `if (c) setN(1); setN(2)` loops on every render whatever
-        // `c` — else the first, the synchronous ones first. First in the
+        // finding, its strongest site nothing clears (#285): the first of the
+        // strongest level — a certified one if any (`if (c) setN(1);
+        // setN(2)` loops on every render whatever `c`), a Warning over a
+        // hand-over's Info — the synchronous ones first. First in the
         // source, not in the walk (#301).
         let mut rows = rows;
         rows.sort_by_key(|w| {
@@ -298,9 +506,7 @@ impl SetterInRender {
             };
             match out.iter_mut().find(|(k, _)| *k == key) {
                 None => out.push((key, d)),
-                Some((_, kept))
-                    if d.severity() == Severity::Error && kept.severity() != Severity::Error =>
-                {
+                Some((_, kept)) if d.severity().rank() > kept.severity().rank() => {
                     *kept = d;
                 }
                 Some(_) => {}
@@ -347,9 +553,13 @@ impl SetterInRender {
                     return None;
                 }
                 // A deferred or handler row runs on another turn; ⊤ may run
-                // in the memo's own run.
+                // in the memo's own run, but a listener's, which every
+                // dispatch claims where it is made (#402, #407).
                 let sync = match w.phase {
                     WriterPhase::Memo => true,
+                    WriterPhase::Unknown if crate::engine::setters::dispatch_claims(w) => {
+                        return None;
+                    }
                     WriterPhase::Unknown => false,
                     _ => return None,
                 };
@@ -386,8 +596,23 @@ impl SetterInRender {
                         _ => None,
                     });
                 let wording = Wording::of(w, comp_result, names);
-                let (rule_name, message) = match w.owner {
-                    None if sync => (
+                if let Some(at) = &w.dispatch {
+                    return Some(dispatch_row(ctx, w, &wording, at));
+                }
+                let handed = (!sync && w.owner.is_none())
+                    .then(|| wording.handed(w, None))
+                    .flatten();
+                let package = w.handover == Handover::Package;
+                let (rule_name, message) = match (w.owner, &handed) {
+                    (_, Some(h)) => (
+                        hand_over_rule(h),
+                        hand_over_message(
+                            std::slice::from_ref(h),
+                            &result.display_name(component),
+                            package,
+                        ),
+                    ),
+                    (None, _) if sync => (
                         "setter-in-render",
                         format!(
                             "{} called in a useMemo body{}, which runs during render: \
@@ -399,8 +624,8 @@ impl SetterInRender {
                                 .map_or_else(String::new, |t| format!(" through `{t}`"))
                         ),
                     ),
-                    None => ("setter-in-render", unknown_phase_message(&wording)),
-                    Some(parent) => (
+                    (None, _) => ("setter-in-render", unknown_accessor_message(&wording)),
+                    (Some(parent), _) => (
                         "cross-setter-in-render",
                         format!(
                             "{} called in a useMemo body{} during render of `{}`, which \
@@ -414,10 +639,7 @@ impl SetterInRender {
                         ),
                     ),
                 };
-                let mut d = match proof {
-                    Some(proof) => Diagnostic::error(rule_name, proof, message),
-                    None => Diagnostic::warn(rule_name, message),
-                };
+                let mut d = row(rule_name, proof, handed, package, message);
                 d = match w.owner {
                     None => d.with_label(w.slot),
                     Some(_) => d.with_var(w.setter.clone()),
@@ -437,26 +659,156 @@ impl SetterInRender {
     }
 }
 
-/// The `Unknown`-phase wording. A ⊤ row is not a call in the render body: the
-/// setter reached a callee the analyzer has no summary for (`handleSubmit(cb)`,
-/// `composeEventHandlers(a, cb)`), so every phase is possible and the render
-/// pass is one of them. Saying "called directly in the render body" of that row
-/// would state as fact the one thing the walk could not establish.
-fn unknown_phase_message(wording: &Wording) -> String {
-    if let Some((accessor, verb)) = wording.accessor() {
-        return format!(
-            "{} is called{} in {accessor}. If the render {verb} it, this re-renders on \
-             every render",
-            wording.setter(),
-            wording.through_link()
-        );
-    }
+/// The `Unknown`-phase wording of a write in an accessor's body (#321): it
+/// runs wherever its member is read or written, the render included.
+fn unknown_accessor_message(wording: &Wording) -> String {
+    let (accessor, verb) = wording.accessor().unwrap_or_default();
     format!(
-        "{} is handed to a callee{} with no timing summary. If that callee \
-         runs it during render, this re-renders on every render",
+        "{} is called{} in {accessor}. If the render {verb} it, this re-renders on \
+         every render",
         wording.setter(),
-        wording.through_clause()
+        wording.through_link()
     )
+}
+
+/// A row of these two rules at its level, decided here alone: an Error from
+/// a proof that the write runs on every render; an Info for a hand-over
+/// (`handed`, carried as the row's setter) to code the walk proves is a
+/// package's (`package`, [`Handover::Package`]); a Warning otherwise, a
+/// hand-over to anything else included. Package code is code the analysis
+/// does not see: a limit of the analysis, which is what Info means
+/// (CLAUDE.md), behind `--info` and counted by the default output — the
+/// user's decision of 2026-11-24 (#394). A hand-over to program code the
+/// analysis did not follow (a builtin it does not model, an unplaced heap
+/// object, a cutoff) is a possible defect of the program, so it keeps its
+/// Warning, as does a setter seen called during render; a cycle through any
+/// such callee is still `infinite-loop`'s Warning.
+fn row<E>(
+    rule: &'static str,
+    proof: Option<crate::rules::Certified<E>>,
+    handed: Option<SetterRef>,
+    package: bool,
+    message: String,
+) -> Diagnostic {
+    let d = match (proof, &handed) {
+        (Some(proof), _) => Diagnostic::error(rule, proof, message),
+        (None, Some(_)) if package => Diagnostic::info(rule, message),
+        (None, _) => Diagnostic::warn(rule, message),
+    };
+    match handed {
+        Some(setter) => d.with_setter(setter),
+        None => d,
+    }
+}
+
+/// The rule a hand-over row of `setter` belongs to: a parent's setter is
+/// `cross-setter-in-render`'s.
+fn hand_over_rule(setter: &SetterRef) -> &'static str {
+    match setter.parent {
+        None => "setter-in-render",
+        Some(_) => "cross-setter-in-render",
+    }
+}
+
+/// The wording of a hand-over row (#377). A ⊤ row is not a call in the
+/// render body: the setters reached a callee the analyzer has no summary for
+/// (`handleSubmit(cb)`, `composeEventHandlers(a, cb)`, a package's `<Button
+/// onClick>`), so every phase is possible and the render pass is one of them.
+/// Saying "called directly in the render body" of that row would state as
+/// fact the one thing the walk could not establish. One setter is named as
+/// a write's message names it; several are counted, and the first
+/// [`SetterRef::NAMED`] listed (the row's `setters` holds them all). What
+/// they went through is said once when they share it. `component` is the
+/// component the rule runs on, which a parent's setter re-renders the
+/// parent from. `package`: the callee is provably a package's code
+/// ([`Handover::Package`]), which the message then says it is.
+fn hand_over_message(setters: &[SetterRef], component: &str, package: bool) -> String {
+    let through = setters.first().and_then(|s| s.through.as_ref());
+    let shared = setters.iter().all(|s| s.through.as_ref() == through);
+    let through = through.filter(|_| shared);
+    let parents = setters.first().is_some_and(|s| s.parent.is_some());
+    let (head, it, them, renders) = match setters {
+        [s] => (
+            match &s.parent {
+                None => format!("{} is", setter_phrase(s.name.as_deref())),
+                Some(p) => format!(
+                    "{} is",
+                    parent_setter_phrase(s.name.as_deref(), s.through.is_some(), p)
+                ),
+            },
+            "it",
+            "it",
+            match parents {
+                false => "this re-renders on every render".to_string(),
+                true => format!("`{component}` re-renders its parent on every render"),
+            },
+        ),
+        _ => (
+            match parents {
+                false => format!("{} setters are", setters.len()),
+                true => format!("{} state setters of parent components are", setters.len()),
+            },
+            "one of them",
+            "them",
+            match parents {
+                false => "this re-renders on every render".to_string(),
+                true => format!("`{component}` re-renders that setter's parent on every render"),
+            },
+        ),
+    };
+    let list = match setters {
+        [_] => String::new(),
+        _ => {
+            let named: Vec<String> = setters
+                .iter()
+                .take(SetterRef::NAMED)
+                .map(|s| s.entry(!shared))
+                .collect();
+            let list = match (setters.len() - named.len(), named.split_last()) {
+                (0, Some((last, init))) => format!("{} and {last}", init.join(", ")),
+                (more, _) => format!("{} and {more} more", named.join(", ")),
+            };
+            format!(" ({list})")
+        }
+    };
+    let (to, callee) = match (package, through) {
+        (false, t) => (
+            format!(
+                "to a callee{} with no timing summary",
+                t.map_or_else(String::new, |t| format!(" through `{t}`,"))
+            ),
+            "callee",
+        ),
+        (true, t) => (
+            format!(
+                "{}to package code the analysis does not see",
+                t.map_or_else(String::new, |t| format!("through `{t}` "))
+            ),
+            "code",
+        ),
+    };
+    format!(
+        "{head} handed {to}{list}. If that {callee} runs {it} during render, {renders}; if it \
+         runs {them} only from event handlers, there is nothing to fix"
+    )
+}
+
+/// "setter `setN`", or "a state setter" for a slot the source binds to no
+/// name.
+fn setter_phrase(name: Option<&str>) -> String {
+    match name {
+        Some(n) => format!("setter `{n}`"),
+        None => "a state setter".to_string(),
+    }
+}
+
+/// A parent's setter: the prop the component holds it by when the prop is
+/// that setter (`through` is false), else the setter.
+fn parent_setter_phrase(name: Option<&str>, through: bool, parent: &str) -> String {
+    match (name, through) {
+        (Some(n), false) => format!("prop `{n}` (a state setter of parent `{parent}`)"),
+        _ => format!("{} of parent `{parent}`", setter_phrase(name)),
+    }
 }
 
 /// The wording of a write in an accessor's body that a member read or write
@@ -530,27 +882,26 @@ impl Wording {
 
     /// "setter `setN`", or "a state setter".
     fn setter(&self) -> String {
-        match &self.name {
-            Some(n) => format!("setter `{n}`"),
-            None => "a state setter".to_string(),
-        }
+        setter_phrase(self.name.as_deref())
     }
 
     /// A parent's setter: the prop this component calls when the prop is
     /// that setter, else the setter.
     fn of_parent(&self, parent: &str) -> String {
-        match (&self.name, &self.through) {
-            (Some(n), None) => format!("prop `{n}` (a state setter of parent `{parent}`)"),
-            _ => format!("{} of parent `{parent}`", self.setter()),
-        }
+        parent_setter_phrase(self.name.as_deref(), self.through.is_some(), parent)
     }
 
-    /// " through `payload`," when the write went through a value that is not
-    /// the setter.
-    fn through_clause(&self) -> String {
-        self.through
-            .as_ref()
-            .map_or_else(String::new, |t| format!(" through `{t}`,"))
+    /// The setter a hand-over row of `w` stands for (#377), `parent` the
+    /// display name of the component whose slot it writes when that is not
+    /// this one. `None` for a write in an accessor's body, which runs at a
+    /// member's read or write and is no hand-over.
+    fn handed(&self, w: &SlotWriter, parent: Option<String>) -> Option<SetterRef> {
+        self.accessor.is_none().then(|| SetterRef {
+            name: self.name.clone(),
+            var: parent.as_ref().map(|_| w.setter.clone()),
+            parent,
+            through: self.through.clone(),
+        })
     }
 
     /// The witness step of the row's call: a call of the setter, or, for a
@@ -574,20 +925,17 @@ impl Wording {
 /// `Handler`, `Deferred` or `Cleanup` row is a *proof* of no — a user event
 /// or a known deferring registrar stands between the render pass and the
 /// write. `Unknown` is ⊤ and stays: ⊤ includes the render pass (#130),
-/// except a JSX prop's, ⊤ only because the program dispatches events
-/// (#219): this rule reads it as the event handler it is, as it always did
-/// (`docs/limitations.md`).
+/// except a listener's, ⊤ only because the program dispatches events
+/// (#219), whose writes every dispatch claims where it is made
+/// ([`dispatch_claims`](crate::engine::setters::dispatch_claims), #407).
 pub(crate) fn render_rows(
     comp: &crate::engine::AnalysisResult<crate::domains::StateValue>,
 ) -> impl Iterator<Item = &SlotWriter> {
     comp.slot_writers.iter().filter(|w| {
         w.region == WriterRegion::Render
             && !w.writes_store()
-            && match w.phase {
-                WriterPhase::Render => true,
-                WriterPhase::Unknown => !w.listener,
-                _ => false,
-            }
+            && matches!(w.phase, WriterPhase::Render | WriterPhase::Unknown)
+            && !crate::engine::setters::dispatch_claims(w)
     })
 }
 
@@ -794,6 +1142,72 @@ mod tests {
                 render_stmts,
             ))
         }
+    }
+
+    fn handed(name: Option<&str>, parent: Option<&str>, through: Option<&str>) -> SetterRef {
+        SetterRef {
+            name: name.map(str::to_string),
+            parent: parent.map(str::to_string),
+            through: through.map(str::to_string),
+            var: parent.map(|_| "onX".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_hand_over_names_one_setter_as_a_write_does_and_counts_several() {
+        // #377: one setter reads as the row of its write.
+        assert_eq!(
+            hand_over_message(&[handed(Some("setN"), Some("P"), None)], "C", false),
+            "prop `setN` (a state setter of parent `P`) is handed to a callee with no timing \
+             summary. If that callee runs it during render, `C` re-renders its parent on every \
+             render; if it runs it only from event handlers, there is nothing to fix"
+        );
+        // To a package's code, the message says so.
+        assert_eq!(
+            hand_over_message(&[handed(Some("setN"), None, None)], "C", true),
+            "setter `setN` is handed to package code the analysis does not see. If that code \
+             runs it during render, this re-renders on every render; if it runs it only from \
+             event handlers, there is nothing to fix"
+        );
+        // What they went through, said once when they share it.
+        let shared = [
+            handed(Some("setA"), None, Some("payload")),
+            handed(None, None, Some("payload")),
+        ];
+        assert!(
+            hand_over_message(&shared, "C", false).starts_with(
+                "2 setters are handed to a callee through `payload`, with no timing summary \
+                 (`setA` and a state setter). If that callee runs one of them"
+            ),
+            "{}",
+            hand_over_message(&shared, "C", false)
+        );
+        assert!(
+            hand_over_message(&shared, "C", true).starts_with(
+                "2 setters are handed through `payload` to package code the analysis does not \
+                 see (`setA` and a state setter). If that code runs one of them"
+            ),
+            "{}",
+            hand_over_message(&shared, "C", true)
+        );
+        // Else on each, and past three, counted.
+        let mixed = [
+            handed(Some("setA"), Some("P"), Some("o")),
+            handed(Some("setB"), Some("P"), None),
+            handed(Some("setC"), Some("Q"), None),
+            handed(Some("setD"), Some("Q"), None),
+            handed(Some("setE"), Some("Q"), None),
+        ];
+        assert!(
+            hand_over_message(&mixed, "C", false).starts_with(
+                "5 state setters of parent components are handed to a callee with no timing \
+                 summary (`setA` of `P` through `o`, `setB` of `P`, `setC` of `Q` and 2 more). \
+                 If that callee runs one of them during render, `C` re-renders that setter's \
+                 parent on every render"
+            ),
+            "{}",
+            hand_over_message(&mixed, "C", false)
+        );
     }
 
     #[test]

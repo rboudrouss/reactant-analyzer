@@ -1740,6 +1740,7 @@ fn call_evaluation<T: Transfer>(
             .map(|(slot, v)| (slot, v.as_state_value().unwrap_or_else(StateValue::top)))
             .collect(),
         module: false,
+        package: false,
     }
 }
 
@@ -1883,6 +1884,7 @@ fn exec_callbacks_depth<T: Transfer>(
             }
             let runs_args = class == TriggerClass::InCycle && !capped;
             let binds_args = class == TriggerClass::Unknown && !capped;
+            let inert = class == TriggerClass::Unknown && inert_builtin(fn_, args, env, ctx);
             // What a local callee's parameters are bound to (#253): the
             // arguments up to the first spread, whose entries may take any
             // position from there on — ⊤ past it, as past the last argument.
@@ -1949,7 +1951,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     if ran.objects {
                         escape_at(transfer, arg, env, ctx, Some((*id, i)));
                     }
-                } else {
+                } else if !inert {
                     let sites = escape_at(transfer, arg, env, ctx, Some((*id, i)));
                     if binds_args && i < positional {
                         passed.push(EnvVal::located(sites, transfer.eval_expr(arg, env, ctx)));
@@ -2030,19 +2032,32 @@ fn exec_callbacks_depth<T: Transfer>(
             // Arguments first, then the call itself.
             let written = exec_slot_write(transfer, fn_, args, env, ctx, depth);
             if ctx.calls.is_some() {
-                // Module code the analysis does not run may call what the
-                // module scope holds (#335).
-                let module = (ran.bodies.is_empty() || ran.open) && reads_module(fn_, ctx);
+                // The callee is read off a package import, or a module
+                // `const` aliasing a package's member, which holds that
+                // member and nothing else (#404): a package's code
+                // ([`crate::engine::Handover`]), which the row joins over
+                // every evaluation. Any other module code the analysis does
+                // not run may call what the module scope holds (#335).
+                let package = package_callee(fn_, ctx);
+                let module =
+                    !package && (ran.bodies.is_empty() || ran.open) && reads_module(fn_, ctx);
                 let mut eval = call_evaluation(transfer, fn_, env, ctx, ran, written);
                 eval.module = module;
+                eval.package = package;
                 ctx.record(|r| r.record_call(*id, eval));
             }
             returned
         }
-        Expr::CompApp { props, .. } => {
+        Expr::CompApp { props, value, .. } => {
+            // The type a scope binds is read first, a getter of its member
+            // chain run there (#392).
+            if let Some(value) = value {
+                exec_callbacks_depth(transfer, value, env, ctx, depth);
+            }
             exec_callbacks_depth(transfer, props, env, ctx, depth);
             // The JSX runtime converts the element's key where it creates
-            // it, before the child renders (#371).
+            // it, before the child renders (#371); a host element's props
+            // too, which one whose type a scope binds may be.
             run_conversions(transfer, expr, env, ctx, depth);
             // Fire inter-component inlining for CompApp inside children/fields.
             if !capped {
@@ -2119,6 +2134,11 @@ fn exec_callbacks_depth<T: Transfer>(
             for (i, arg) in query.hook_args(*label).iter().enumerate() {
                 escape_at(transfer, arg, env, ctx, Some((site, i)));
             }
+            // Whether a package's hook is that package's code here: no write
+            // of the program is rooted at a package import
+            // ([`crate::engine::Handover`]).
+            let intact = query.packages_intact();
+            ctx.record(|r| r.mark_left_hook(site, intact));
             None
         }
         // A native element hands React the props it invokes (`on*`, `ref`).
@@ -2208,6 +2228,20 @@ fn exec_unseen_new<T: Transfer>(
     });
     for (i, arg) in args.iter().enumerate() {
         escape_at(transfer, arg, env, ctx, Some((id, i)));
+    }
+    // An open row, which runs nothing: it says whose code the arguments
+    // went to, a package's when the class is read off a package import
+    // ([`crate::engine::Handover`]).
+    if ctx.calls.is_some()
+        && let Expr::New { fn_, .. } = expr
+    {
+        let eval = crate::engine::calls::Evaluation {
+            open: true,
+            escaped: ctx.escaped,
+            package: package_callee(fn_, ctx),
+            ..Default::default()
+        };
+        ctx.record(|r| r.record_call(id, eval));
     }
     if !on_this {
         return None;
@@ -2326,6 +2360,49 @@ fn module_root(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// The callee `fn_` is a package's code ([`crate::engine::Handover`]): a
+/// name the component's bodies read free as a package import, or as a module
+/// `const` aliasing a package's member (#404), or a chain of static members
+/// rooted at one (`ext.run`, `P.a.b`). A computed member is
+/// not: an array builtin the program calls on the package's object may have
+/// put a program function at an index. The context's package imports are
+/// empty when a write of the program has a receiver rooted at a package
+/// import.
+fn package_callee<D: AbstractDomain>(fn_: &Expr, ctx: &AnalysisCtx<D>) -> bool {
+    fn root(e: &Expr) -> Option<&str> {
+        match e.peel_ts() {
+            Expr::Var(v) => Some(v),
+            Expr::FieldAccess { obj, .. } => root(obj),
+            _ => None,
+        }
+    }
+    root(fn_).is_some_and(|n| ctx.query.package_import(n))
+}
+
+/// A call through `fn_` with `args` hands its arguments to no code: its
+/// callee is an inert builtin of the table (`Array.isArray`,
+/// [`crate::engine::purity::hands_nothing`], #391), its global read free —
+/// no binding of the env, none the program makes of the name
+/// ([`crate::domains::QueryContext::builtin_global`]) — and no spread among
+/// the arguments, which would run its source's iterator.
+fn inert_builtin<D: AbstractDomain>(
+    fn_: &Expr,
+    args: &[Expr],
+    env: &AbstractEnv<D>,
+    ctx: &AnalysisCtx<D>,
+) -> bool {
+    if args.iter().any(|a| matches!(a, Expr::Spread(_))) {
+        return false;
+    }
+    let mut kind = |e: &Expr| match e.peel_ts() {
+        Expr::Var(v) if env.lookup_env_val(v).is_none() && ctx.query.builtin_global(v) => {
+            crate::engine::purity::global(v)
+        }
+        _ => Kind::Unknown,
+    };
+    crate::engine::purity::hands_nothing(crate::engine::purity::Callee::of(fn_, &mut kind))
+}
+
 /// `expr` is read off a module binding (#335): it may be anything the
 /// module scope holds.
 fn reads_module<D: AbstractDomain>(expr: &Expr, ctx: &AnalysisCtx<D>) -> bool {
@@ -2413,6 +2490,16 @@ fn record_reach<D: AbstractDomain>(
         return;
     }
     let (held, fns) = sites.map(|s| ctx.heap.reach_of(s)).unwrap_or_default();
+    // How the value reaches its row, which only the assumption that a
+    // package calls its function props on events reads (`Escapes::reached`).
+    let reached = ctx.query.package_props_run_on_events().then(|| {
+        let setters = setters.iter().chain(&held).copied().collect();
+        let members = sites.map(|s| ctx.heap.reach_members(s)).unwrap_or_default();
+        (
+            (setters, fns.iter().map(|(site, _)| *site).collect()),
+            members,
+        )
+    });
     ctx.record(|r| {
         for (site, body) in &fns {
             r.record_body(*site, body);
@@ -2426,6 +2513,9 @@ fn record_reach<D: AbstractDomain>(
             false,
             ctx.escaped,
         );
+        if let Some((reached, members)) = reached {
+            r.record_reached(at.0, at.1, reached, members);
+        }
     });
 }
 

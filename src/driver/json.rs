@@ -97,6 +97,77 @@ struct JsonDiagnostic<'a> {
     var: Option<&'a str>,
     message: &'a str,
     notes: Vec<JsonNote<'a>>,
+    /// The setters a hand-over row stands for (#377), every one, where the
+    /// message names the first few. Absent on every other row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    setters: Vec<JsonSetter<'a>>,
+    /// A dispatch row's call (#407), at `line`/`col`, whose listeners write
+    /// the `setters`. Absent on every other row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch: Option<&'a str>,
+    /// The cycles a loop row stands for, every one, where the message names
+    /// the first few. Absent on every other row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cycles: Vec<JsonCycle<'a>>,
+}
+
+/// One cycle of a loop row.
+#[derive(Serialize)]
+struct JsonCycle<'a> {
+    /// The component it is reported in.
+    component: &'a str,
+    /// The cycle as the message names it, from that component.
+    path: &'a str,
+    steps: Vec<JsonCycleStep<'a>>,
+}
+
+/// One step of a cycle: a write a component's effect (or render) makes,
+/// which a change of `from` re-runs.
+#[derive(Serialize)]
+struct JsonCycleStep<'a> {
+    /// The component whose effect or render makes the write.
+    component: &'a str,
+    from: JsonSlot<'a>,
+    /// The state it writes.
+    state: JsonSlot<'a>,
+    /// Where it writes it.
+    file: Option<String>,
+    line: Option<u32>,
+    col: Option<u32>,
+    /// dep | versioned | props | every-render | read | mount | render
+    reruns: &'static str,
+    /// Why the analysis could not prove the step; null for a proven one.
+    unproven: Option<JsonUnproven<'a>>,
+}
+
+#[derive(Serialize)]
+struct JsonSlot<'a> {
+    /// The component owning the state; null for a library store.
+    component: Option<&'a str>,
+    state: &'a str,
+}
+
+#[derive(Serialize)]
+struct JsonUnproven<'a> {
+    /// store | listener | handed-to-package | handed | later | unmounted |
+    /// moved | fresh | value | versioned | props | every-render | read | mount
+    kind: &'static str,
+    why: &'a str,
+}
+
+/// One setter of a hand-over row (#377).
+#[derive(Serialize)]
+struct JsonSetter<'a> {
+    /// The setter's name; null for a slot the source binds to no name.
+    name: Option<&'a str>,
+    /// The component whose state it sets, when not the row's component
+    /// (`cross-setter-in-render`); null otherwise.
+    parent: Option<&'a str>,
+    /// What it was handed through, when that is not the setter; else null.
+    through: Option<&'a str>,
+    /// The name the row's component holds a parent's setter by at the
+    /// hand-over (a one-setter row's `var`); null for its own setter.
+    var: Option<&'a str>,
 }
 
 /// One typed witness step (ADR-019). `message` is the rendered prose; `kind`
@@ -147,6 +218,15 @@ struct JsonSummary {
     errors: usize,
     warnings: usize,
     infos: usize,
+    /// The Info rows the run computed and `diagnostics` leaves out because
+    /// `--info` was not given, counted as `infos` would count them; 0 under
+    /// `--info`, where they are in `diagnostics`.
+    hidden_infos: usize,
+    /// Of `hidden_infos`, the hand-over rows of `setter-in-render` /
+    /// `cross-setter-in-render` (one per site that hands setters to package
+    /// code the analysis does not see), and the setters they list.
+    hidden_hand_overs: usize,
+    hidden_hand_over_setters: usize,
     components_analyzed: usize,
     exit_code: i32,
 }
@@ -262,6 +342,48 @@ fn to_json_diag<'a>(
             .iter()
             .map(|n| to_json_note(n, files, display))
             .collect(),
+        setters: d
+            .setters
+            .iter()
+            .map(|s| JsonSetter {
+                name: s.name.as_deref(),
+                parent: s.parent.as_deref(),
+                through: s.through.as_deref(),
+                var: s.var.as_deref(),
+            })
+            .collect(),
+        dispatch: d.dispatch.as_ref().map(|r| r.call.as_str()),
+        cycles: d
+            .cycles
+            .iter()
+            .map(|c| JsonCycle {
+                component: &c.component,
+                path: &c.path,
+                steps: c
+                    .steps
+                    .iter()
+                    .map(|s| JsonCycleStep {
+                        component: &s.carrier,
+                        from: JsonSlot {
+                            component: s.from.component.as_deref(),
+                            state: &s.from.state,
+                        },
+                        state: JsonSlot {
+                            component: s.to.component.as_deref(),
+                            state: &s.to.state,
+                        },
+                        file: s.site.and_then(|r| files.path(r.file)).map(display),
+                        line: s.site.map(|r| r.line),
+                        col: s.site.map(|r| r.col),
+                        reruns: s.reruns,
+                        unproven: s
+                            .unproven
+                            .as_ref()
+                            .map(|(kind, why)| JsonUnproven { kind, why }),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -338,6 +460,9 @@ pub fn render(
             errors: locations.errors,
             warnings: locations.warnings,
             infos: locations.infos,
+            hidden_infos: report.hidden.infos,
+            hidden_hand_overs: report.hidden.hand_overs,
+            hidden_hand_over_setters: report.hidden.setters,
             components_analyzed: report.components.len(),
             exit_code: report.exit_code,
         },

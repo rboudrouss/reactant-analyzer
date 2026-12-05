@@ -51,14 +51,14 @@ reactant check src/ --ignore-rule derived-state  # all but this one
 | `--rule <name>` | Only report this diagnostic (repeatable), an off-by-default one included. An unknown name exits with code 2. |
 | `--ignore-rule <name>` | Suppress this diagnostic (repeatable). |
 | `--rule-option <rule>:<key>=<value>` | Set an option of a rule (repeatable), e.g. `--rule-option state-lifted-too-high:minDepth=2`. Beats the config's value for the same key. `reactant explain <rule>` lists what a rule accepts; an unknown key or an out-of-range value exits with code 2. |
-| `--info` | Also display `Info` diagnostics (known analysis limits: widening, recursion cutoff, unknown hooks; and patterns that look intentional: a seed-once prop name, a cheap pure initializer), plus, per shown component, the applicable checks that ran and found nothing (`verified: …`) or, where the analysis was truncated, the count withheld (`suspended: …`). See [The assurance channel](#the-assurance-channel---info). |
+| `--info` | Also display `Info` diagnostics (known analysis limits: widening, recursion cutoff, unknown hooks, a setter handed to a package's code; and patterns that look intentional: a seed-once prop name, a cheap pure initializer), plus, per shown component, the applicable checks that ran and found nothing (`verified: …`) or, where the analysis was truncated, the count withheld (`suspended: …`). See [The assurance channel](#the-assurance-channel---info). |
 | `--show-clean` | Show components with no findings (hidden by default). Without it, a trailing note reports how many clean components were hidden. |
 | `--trace` | Show each finding's witness chain (ADR-019): typed `→` steps explaining why the rule fired (e.g. `` `loadPrefs` resolves to an import from ./prefs.ts `` → `` `fetch` has side effects ``). Steps pointing into another file (cross-file inlining) show `file:line:col`. Capped at 8 steps (`… n more step(s)`). Hidden by default; a finding with steps shows a `(N trace step(s), rerun with --trace)` hint instead. `json` output always includes the chain. |
 | `--entry <names>` | Explicit root components. Repeatable or comma-separated (`--entry Foo,Bar`). On a name collision across files, use the qualified `Foo@path` form the output prints. A name matching no component is a usage error (exit 2). |
 | `--all-roots` | Analyze every component as an entry point (`props = ⊤`). |
 | `--exclude-dir <names>` | Directory names never walked, matched at any depth. Repeatable or comma-separated. **Replaces** the default policy (see [Discovery](#plain-everything-else)) rather than adding to it; `node_modules/` and `.git/` are skipped regardless. |
 | `--follow-imports` | Also analyze the files the named paths import, transitively, so their hooks are read instead of treated as opaque. The report still covers only the paths you named. **Not a speed optimization**, see [Following imports](#following-imports---follow-imports). |
-| `--assume <name[=value]>` | Take a statement about your program as true (repeatable; adds to the config's `assumptions`). `foreignRealmFiles` takes a glob: `--assume foreignRealmFiles=packages/server/**`. Off by default, stated in the output; an unknown name, or a value that does not fit, exits with code 2. See [Assumptions](#assumptions). |
+| `--assume <name[=value]>` | Take a statement about your program as true (repeatable; adds to the config's `assumptions`): `plainObjectsRunNoAccessor`, `packagePropsRunOnEvents`, `programEventsMissPackageHandlers`, or `foreignRealmFiles`, which takes a glob: `--assume foreignRealmFiles=packages/server/**`. Off by default, stated in the output; an unknown name, or a value that does not fit, exits with code 2. See [Assumptions](#assumptions). |
 | `--verbose` | Debug output on stderr: symbol graph topo order, fixpoint stats, per-component iterations/widened labels. |
 | `--no-color` | Disable ANSI colors. Also honored: a non-empty `NO_COLOR` env var, or stdout not being a terminal. |
 | `--config <path>` | Config file to use (default: `<project root>/reactant.config.json` when present). Also accepted by `rules` and `explain` (their default root is the cwd). |
@@ -396,6 +396,7 @@ path from an entry leaves that subtree unclassified.
   "assumptions": [],
   "summary": {
     "errors": 0, "warnings": 1, "infos": 0,
+    "hidden_infos": 0, "hidden_hand_overs": 0, "hidden_hand_over_setters": 0,
     "components_analyzed": 5, "exit_code": 1
   }
 }
@@ -434,12 +435,58 @@ Semantics:
   differ from the diagnostic's `file` when the step lives in a cross-file
   inlined hook/utility. `message` is the rendered prose (same text as
   `--trace`).
+- `setters`: present only on a `setter-in-render` or `cross-setter-in-render`
+  row that says setters are "handed to a callee … with no timing summary" (a
+  `warning`) or "handed to package code the analysis does not see" (an `info`,
+  a limit of the analysis, listed under `--info`):
+  every setter that hand-over carries, where the message names the first
+  three and counts the rest. One statement of a component that hands setters
+  to code the analysis does not see is one row, not one per setter and per
+  parent *(added by #377)*. Each entry is `{ "name", "parent", "through",
+  "var" }`: the setter's name (`null` for a slot bound to no name), the parent
+  component whose state it sets (`null` for the row's own), the value it was
+  handed through when that is not the setter, and the name the row's component
+  holds a parent's setter by (what a one-setter row's `var` says). The row's
+  `var` and `hook_label` are its first entry's. A setter *called* during
+  render keeps one row per setter, without `setters`.
+- `cycles`: present only on an `infinite-loop` or `cross-component-infinite-loop`
+  row of the churn graph's arms: every cycle the row stands for, where the
+  message names the first three and counts the rest. The Warning rows of one
+  rule and message family at one effect are one row, within a component and
+  across the components it is reported through, not one per cycle and per
+  component *(added by #421)*; an Error keeps one row per proof. Each entry is
+  `{ "component", "path", "steps" }`: the component the cycle is reported in,
+  the cycle as the message names it from there, and its steps in that order,
+  each `{ "component", "from", "state", "file", "line", "col", "reruns",
+  "unproven" }`: the component whose effect (or render) makes the write, the
+  state whose change re-runs it and the state it writes (`{ "component",
+  "state" }`, `component` `null` for a library store), where it writes it,
+  how the change re-runs it (`dep | versioned | props | every-render | read |
+  mount | render`), and why the analysis could not prove the step (`{ "kind",
+  "why" }`, `null` for a proven step): its write is a store's, a listener's
+  read as running wherever the program fires events, handed to code with no
+  timing summary (`handed-to-package`, `handed`), run on a later turn, in a
+  component that may be unmounted, moved by another write, a new reference not
+  on every path, a value no guard is proven to stop; or a change that only
+  may re-run it. The message says the first cycle's unproven step ("Not
+  proven: …"). **Breaking** for a reader that took one cycle per row: the row's
+  `message`, `component` and `notes` are its first cycle's; `components` lists
+  every component of its cycles.
 - `line` is 1-indexed, `col` is 0-indexed; both `null` when the diagnostic has
   no source range.
 - `severity` ∈ `"error" | "warning" | "info"`. Info entries appear only with
   `--info`.
 - `summary.errors`/`warnings`/`infos` count the objects in `diagnostics` by
-  `severity`. `summary.exit_code` mirrors the process exit code under the
+  `severity`. `summary.hidden_infos` counts the Info objects the run computed
+  and left out of `diagnostics` because `--info` was not given, as `infos`
+  would count them; it is `0` under `--info` *(added by #394)*.
+  `summary.hidden_hand_overs` and `summary.hidden_hand_over_setters` are, of
+  those, the hand-over rows of `setter-in-render` / `cross-setter-in-render`
+  (setters handed to package code) and the setters they list. The human output
+  of a run that shows no Error nor Warning but hid Info rows ends with "no
+  errors or warnings, but the analysis is not exhaustive: it met N limit(s),
+  …" rather than "no issues found", which only a run with no Info row prints.
+  `summary.exit_code` mirrors the process exit code under the
   active `--fail-on`, which reads the per-component findings.
 - stdout is exactly one JSON document; parse errors are both listed in
   `parse_errors` and kept off stdout.
@@ -574,11 +621,26 @@ rows instead.
 
 ### The last line, and when it is withheld
 
-A run that read everything it was pointed at ends with the clean bill:
+A run that read everything it was pointed at, and met no limit of the
+analysis, ends with the clean bill:
 
 ```
 ✓  37 file(s) no issues found.
 ```
+
+A run with no Error nor Warning that did meet one — an Info row, shown under
+`--info` or hidden without it, a setter handed to package code included —
+says so instead of the tick (#394):
+
+```
+⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 1 limit(s),
+   1 setter(s) handed to package code the analysis does not see (1 site(s)); rerun with --info
+   to list them.
+```
+
+With findings shown, the line under the summary counts what `--info` would
+add: `   1 setter(s) handed to package code the analysis does not see (1
+site(s)) is not shown, rerun with --info to list them`.
 
 A run that did **not** never prints it, because "no issues found" is a claim
 about the code and the analyzer may only make it about code it actually read:
@@ -786,6 +848,85 @@ runner), not because it is inconvenient. Globs are read against the path from th
 project root (the first directory argument): `*` matches inside a path segment,
 `**` any number of segments, a directory is `dir/**`; a file outside the root
 matches none. Prefer the narrowest glob that covers the contributing files.
+
+### `packagePropsRunOnEvents`
+
+A component of a package calls a function it receives as a named prop only
+from an event handler: never while it renders, never from an effect or at
+commit.
+
+```jsonc
+// reactant.config.json
+{ "assumptions": { "packagePropsRunOnEvents": true } }   // false, or no entry: off
+```
+
+or `reactant check --assume packagePropsRunOnEvents` for one run (the flag only
+turns it on; to turn it off again, set it to `false` or remove it from the
+config). The human output prints `1 assumption in force: a package component
+calls its function props only from an event handler`; the JSON lists
+`packagePropsRunOnEvents` in `assumptions`.
+
+**What it means.** By default a setter or a closure handed to a package's
+component (`<Drawer.Root onOpenChange={close}>`, `<Command.Item onSelect={…}>`)
+may be called at any time, a render included: the hand-over is an Info row
+behind `--info` ("handed to package code the analysis does not see"), and a loop
+through it stays a Warning. Declared, what such a prop *is* — the setter or the
+closure — runs at an event's time, as a host element's `onClick` does: no
+hand-over row, no loop step through it. A program that fires events itself
+(`el.click()`, `dispatchEvent`) still runs it where it fires them. A component
+is a package's exactly when the hand-over would be an Info: its name, member
+element or `const` alias is imported from a package, and no write of the
+program may install code into a package import.
+
+**What it does not cover** (the default reading stays): `ref` (React calls it
+at commit), `key`, `children` (a render prop is called while the package
+renders), a spread `{...props}` (it names no prop, and carries `ref` and
+`children`), a function held by a member of an object prop or an entry of an
+array prop, a package function's argument (`pkg.run(cb)`), a package hook's
+argument (`useThing(cb)`), and any program code the analysis does not resolve.
+What the covered closure calls, and a function the package gets back by
+calling it, run at the event's time too.
+
+**What it misses.** A loop through a package that calls such a prop from an
+effect or while it renders. vaul's uncontrolled `Drawer.Root` (no `open` prop)
+calls `onOpenChange` from an effect when its value changes; a library with
+`useEffect(() => props.onChange(value))` does the same, and so does React's own
+`<Profiler onRender>` (after every commit); a render prop named
+other than `children` (`render`, `renderItem`, a formatter) is called while the
+package renders. Declare it when the packages you hand functions to call them
+from user events only.
+
+**In a program that fires events itself** (`el.click()`, `focus()`,
+`requestSubmit()`, `dispatchEvent`), it buys little on its own: the analysis
+cannot tell which event a package's handler hears nor on which node, so a
+covered prop stays a listener every such dispatch may reach. That is what the
+next assumption switches off.
+
+### `programEventsMissPackageHandlers`
+
+An event the program fires itself never runs a function a package component
+received as a prop. It refines `packagePropsRunOnEvents` and means nothing
+without it: declared alone it changes no finding, and the human line says
+`(no effect without packagePropsRunOnEvents)`.
+
+```jsonc
+// reactant.config.json: both, each switchable on its own
+{ "assumptions": { "packagePropsRunOnEvents": true, "programEventsMissPackageHandlers": true } }
+```
+
+or `--assume packagePropsRunOnEvents --assume programEventsMissPackageHandlers`.
+Together, a package component's function prop is a handler of **user** events
+only: none of the program's dispatches reaches it, so it writes neither during
+a render nor from an effect.
+
+**What it misses.** A loop through a package the program's own events do reach:
+a layer that closes when the focus moves outside it or on an outside pointer
+event (radix's `DismissableLayer` listens for `focusin` and `pointerdown` on
+`document`, then calls `onDismiss`, which a dialog or a popover wires to
+`onOpenChange(false)`) while an effect of the program calls `focus()` or
+`click()`; a package that listens on an ancestor of one of your elements that
+your code clicks. A write the prop's closure hands to code the analysis does not
+follow is no longer claimed by any dispatch, so it shows as a Warning of its own.
 
 ## Fixtures
 
