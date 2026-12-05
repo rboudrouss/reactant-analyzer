@@ -137,7 +137,11 @@ that writes it (see *Cross-file limits*).
   local function's parameter (`const f = (g) => g(); f(() => setN(1))`) or an array method's
   callback parameter (`fs.forEach((f) => f())`, the parameter being the array's entries) runs
   where it is called [#253](https://github.com/rboudrouss/reactant-analyzer/issues/253), a possible
-  write: the call is not proven to be of that one closure. The writer rows every loop rule reads
+  write: the call is not proven to be of that one closure. A callback the analysis does not run as
+  a body of the program — a module function or an import read as a value, a prop, a closure past
+  the inlining budget — is handed what the method passes it, the receiver's entries and the
+  receiver: a possible write at the call, a Warning, where a callback it runs may give the Error
+  [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). The writer rows every loop rule reads
   are the fixpoint's own answer (the call relation, ADR-047): a call writes the setters and runs
   the bodies its evaluations saw, joined over every context, and a value handed to code the
   analysis does not run writes, at that point, every setter it reaches and runs every closure it
@@ -1177,8 +1181,14 @@ call with no import at all falls back to the name, and only when exactly one
 analysed file defines that hook; on a collision it stays opaque
 ([ADR-013](adr/ADR-013-cross-file-analysis.md),
 [#226](https://github.com/rboudrouss/reactant-analyzer/issues/226), #389). A
-member call (`api.useQuery()`) is such a call, whatever `api` is
-[#392](https://github.com/rboudrouss/reactant-analyzer/issues/392).
+member call (`api.useQuery()`) resolves through the import of its receiver
+[#434](https://github.com/rboudrouss/reactant-analyzer/issues/434): a package's
+binding or namespace, at the root of any member chain, is that package's hook,
+a namespace import of a program file that file's export. A receiver no import
+settles (a local or module object, a prop, `this`, a member of a program
+file's named import) is still a call with no import, bound to the one program
+hook of that name, whose body may not be what the receiver holds
+[#451](https://github.com/rboudrouss/reactant-analyzer/issues/451).
 
 Discovery is the sole producer of analyzed files, so on a **narrowed** run
 (`reactant check src/features`) an import resolved outside the named paths is

@@ -1951,8 +1951,15 @@ fn exec_callbacks_depth<T: Transfer>(
                     if ran.objects {
                         escape_at(transfer, arg, env, ctx, Some((*id, i)));
                     }
+                    if ran.open {
+                        hand_callback_args(&given, *id, ctx);
+                    }
                 } else if !inert {
                     let sites = escape_at(transfer, arg, env, ctx, Some((*id, i)));
+                    if class == TriggerClass::InCycle && i < positional {
+                        let given = callback_args(transfer, fn_, i, env, ctx);
+                        hand_callback_args(&given, *id, ctx);
+                    }
                     if binds_args && i < positional {
                         passed.push(EnvVal::located(sites, transfer.eval_expr(arg, env, ctx)));
                     } else if binds_args {
@@ -2424,18 +2431,53 @@ pub(crate) fn escape_at<T: Transfer>(
         return escape_at(transfer, inner, env, ctx, at);
     }
     let sites = alloc_literal(transfer, expr, env, ctx);
-    let mut setters = call_targets(transfer, expr, env, ctx);
+    let setters = call_targets(transfer, expr, env, ctx);
     if let Some(at) = at {
-        record_reach(at, sites.as_ref(), &setters, ctx);
         mark_module(expr, at, ctx);
     }
-    if let Some(sites) = &sites {
+    escape_located(sites.as_ref(), setters, at, ctx);
+    sites
+}
+
+/// [`escape_at`] for a value already placed: the setters it is and the
+/// sites it points to.
+fn escape_located<D: AbstractDomain>(
+    sites: Option<&Sites>,
+    mut setters: Vec<Slot>,
+    at: Option<(ExprId, usize)>,
+    ctx: &mut AnalysisCtx<D>,
+) {
+    if let Some(at) = at {
+        record_reach(at, sites, &setters, ctx);
+    }
+    if let Some(sites) = sites {
         setters.extend(ctx.heap.escape(sites));
     }
     for (owner, label) in setters {
-        ctx.write_slot(owner, label, T::Domain::top());
+        ctx.write_slot(owner, label, D::top());
     }
-    sites
+}
+
+/// What the in-cycle callee of call `call` passes a callback
+/// ([`callback_args`]) is handed to code the analysis does not see, at the
+/// call, when the pass does not run that callback as a body of the program —
+/// a value no body stands for ([`Ran::open`]: a module function, an import,
+/// a parameter), or a closure past the inlining budget, which runs later
+/// with unknown arguments — as any argument of a callee the analysis does
+/// not follow is (#433).
+fn hand_callback_args<D: AbstractDomain>(
+    given: &[EnvVal<D>],
+    call: ExprId,
+    ctx: &mut AnalysisCtx<D>,
+) {
+    for value in given {
+        let setters = value
+            .as_val()
+            .as_state_value()
+            .map_or_else(Vec::new, |v| v.setters());
+        let at = (call, crate::engine::calls::CALLEE);
+        escape_located(value.sites(), setters, Some(at), ctx);
+    }
 }
 
 /// What a value handed to a child component as a prop it may invoke

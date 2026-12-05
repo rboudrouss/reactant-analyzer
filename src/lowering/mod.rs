@@ -22,8 +22,8 @@ pub use hook_extractor::{
     extract_handlers, extract_hooks, extract_ref_commits, extract_subscriptions,
 };
 pub use import_resolution::{
-    HookOrigin, JsxOrigins, ResolvedImport, build_hook_origins, build_jsx_origins,
-    build_resolved_import_map, build_resolved_imports,
+    HookOrigin, JsxOrigins, ReceiverOrigin, ResolvedImport, build_hook_origins, build_jsx_origins,
+    build_receiver_origins, build_resolved_import_map, build_resolved_imports,
 };
 pub use module_facts::collect_module_facts;
 pub use utility_detector::{UtilityCandidate, detect_utilities};
@@ -460,6 +460,7 @@ pub struct HookNames {
     origins: HashMap<String, HookOrigin>,
     react_ns: HashSet<String>,
     local_hooks: HashSet<String>,
+    receivers: HashMap<String, ReceiverOrigin>,
 }
 
 impl HookNames {
@@ -468,6 +469,7 @@ impl HookNames {
             origins: &self.origins,
             react_ns: &self.react_ns,
             local_hooks: &self.local_hooks,
+            receivers: &self.receivers,
             current_file: Some(&self.file),
             bound: hook_extractor::ImportCtx::unbound(),
         }
@@ -530,6 +532,7 @@ pub(crate) fn lower_file_hooks(
         origins,
         react_ns,
         local_hooks,
+        receivers: build_receiver_origins(program, file, resolver),
     };
     let imports = names.imports();
     let mut out: Vec<HookIR> = candidates
@@ -1205,6 +1208,7 @@ fn local_hooks(
         origins,
         react_ns,
         local_hooks: &names,
+        receivers: hook_extractor::ImportCtx::no_receivers(),
         current_file: Some(file),
         bound: hook_extractor::ImportCtx::unbound(),
     };
@@ -1264,10 +1268,12 @@ pub fn lower_program_with_resolver(
     let react_ns = build_react_ns(program);
     let module_consts = Arc::new(collect_module_consts(program, &react_ns, file));
     let (local_hooks, _) = local_hooks(program, &origins, &react_ns, file, resolver);
+    let receivers = build_receiver_origins(program, file, resolver);
     let imports = hook_extractor::ImportCtx {
         origins: &origins,
         react_ns: &react_ns,
         local_hooks: &local_hooks,
+        receivers: &receivers,
         current_file: Some(file),
         bound: hook_extractor::ImportCtx::unbound(),
     };

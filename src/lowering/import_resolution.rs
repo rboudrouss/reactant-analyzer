@@ -129,6 +129,66 @@ pub fn build_hook_origins(
     map
 }
 
+/// What the receiver `r` of a member hook call `r.useX()` is, by the import
+/// that binds `r` (#434).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceiverOrigin {
+    /// `import * as r from "./file"`: `r.useX` is that file's export.
+    Namespace { file: PathBuf, specifier: String },
+    /// Any import of a specifier the resolver maps to no file: `r.useX`, and
+    /// any member chain off `r`, is that package's code.
+    Package { specifier: String },
+}
+
+/// Every import binding of `program` a member hook call's receiver may be
+/// read through ([`ReceiverOrigin`]): the namespace imports of the program's
+/// files, and every binding of a package. Not `react`'s namespace, which
+/// hook extraction reads as React's, nor a named or default import of a
+/// program file, whose member is a value of the program.
+pub fn build_receiver_origins(
+    program: &Program,
+    current_file: &Path,
+    resolver: &dyn ImportResolver,
+) -> HashMap<String, ReceiverOrigin> {
+    let mut map = HashMap::new();
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(decl) = stmt else {
+            continue;
+        };
+        let Some(specifiers) = &decl.specifiers else {
+            continue;
+        };
+        let source = decl.source.value.as_str();
+        if source == "react" {
+            continue;
+        }
+        let file = resolver.resolve(current_file, source);
+        for spec in specifiers {
+            let (local, namespace) = match spec {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.name.as_str(), false),
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                    (s.local.name.as_str(), false)
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                    (s.local.name.as_str(), true)
+                }
+            };
+            let origin = match (&file, namespace) {
+                (Some(file), true) => ReceiverOrigin::Namespace {
+                    file: file.clone(),
+                    specifier: source.to_string(),
+                },
+                (Some(_), false) => continue,
+                (None, _) => ReceiverOrigin::Package {
+                    specifier: source.to_string(),
+                },
+            };
+            map.insert(local.to_string(), origin);
+        }
+    }
+    map
+}
+
 /// Build a map from locally-bound import name → resolved origin, for every
 /// import in `program` the resolver maps to a real file — relative or aliased.
 /// [`build_resolved_import_map`] is the file-only projection of this.

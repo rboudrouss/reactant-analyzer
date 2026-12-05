@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::cfg_builder::ExprIds;
-use super::import_resolution::HookOrigin;
+use super::import_resolution::{HookOrigin, ReceiverOrigin};
 use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
     expr::{Expr, MarkerVal, Prim},
@@ -1044,6 +1044,9 @@ pub struct ImportCtx<'a> {
     /// `use*` functions defined in this file (JS scoping: a local
     /// definition shadows any same-named import or global).
     pub local_hooks: &'a HashSet<String>,
+    /// Import bindings a member hook call's receiver is read through
+    /// (#434): a namespace of a program file, any binding of a package.
+    pub receivers: &'a HashMap<String, ReceiverOrigin>,
     /// File being lowered — provenance of locally-defined hooks, so the
     /// `(file, name)` registry lookup stays precise. `None` for hand-built IR.
     pub current_file: Option<&'a Path>,
@@ -1065,9 +1068,17 @@ impl ImportCtx<'static> {
             origins: &ORIGINS,
             react_ns: &NAMES,
             local_hooks: &NAMES,
+            receivers: Self::no_receivers(),
             current_file: None,
             bound: Self::unbound(),
         }
+    }
+
+    /// No import binding a receiver is read through.
+    pub fn no_receivers() -> &'static HashMap<String, ReceiverOrigin> {
+        use std::sync::LazyLock;
+        static RECEIVERS: LazyLock<HashMap<String, ReceiverOrigin>> = LazyLock::new(HashMap::new);
+        &RECEIVERS
     }
 
     /// No name bound by an argument: [`ImportCtx::bound`] of every body but
@@ -1089,6 +1100,19 @@ impl ImportCtx<'_> {
             .map(|c| c.origin_name)
     }
 
+    /// What the receiver of a member hook call is read through (#434): a
+    /// namespace import of a program file read directly, or a package
+    /// import at the root of any member chain.
+    fn receiver(&self, obj: &Expr) -> Option<&ReceiverOrigin> {
+        match obj.peel_ts() {
+            Expr::Var(r) => self.receivers.get(r),
+            Expr::FieldAccess { obj, .. } => self
+                .receiver(obj)
+                .filter(|o| matches!(o, ReceiverOrigin::Package { .. })),
+            _ => None,
+        }
+    }
+
     /// Resolve a callee to a hook identity, or `None` for a plain call.
     ///
     /// - bare `name(...)`: a local `use*` definition shadows everything
@@ -1097,8 +1121,10 @@ impl ImportCtx<'_> {
     ///   hook; an unimported hook-shaped name stays React's by convention
     ///   (test sources, globals).
     /// - `ns.useX(...)`: React's iff `ns` is bound to the `react` module or
-    ///   is the conventional unimported global `React`; any other receiver
-    ///   is a custom hook with unknown provenance.
+    ///   is the conventional unimported global `React`; else the receiver's
+    ///   import decides ([`Self::receiver`]): a namespace of a program file
+    ///   is that file's export, a package's binding that package's hook.
+    ///   Any other receiver is a custom hook with unknown provenance.
     pub(crate) fn classify_callee(&self, fn_: &Expr) -> Option<ResolvedHookCall> {
         match fn_ {
             Expr::Var(name) => {
@@ -1158,11 +1184,19 @@ impl ImportCtx<'_> {
                     Expr::Var(ns) => self.react_ns.contains(ns) || ns == "React",
                     _ => false,
                 };
+                let (specifier, resolved_file) = match self.receiver(obj) {
+                    _ if is_react => (None, None),
+                    Some(ReceiverOrigin::Namespace { file, specifier }) => {
+                        (Some(specifier.clone()), Some(file.clone()))
+                    }
+                    Some(ReceiverOrigin::Package { specifier }) => (Some(specifier.clone()), None),
+                    None => (None, None),
+                };
                 Some(ResolvedHookCall {
                     origin_name: field.clone(),
                     is_react,
-                    specifier: None,
-                    resolved_file: None,
+                    specifier,
+                    resolved_file,
                 })
             }
             _ => None,
@@ -2267,6 +2301,7 @@ mod tests {
             origins: &origins,
             react_ns: &names,
             local_hooks: &names,
+            receivers: ImportCtx::no_receivers(),
             current_file: None,
             bound: ImportCtx::unbound(),
         };
