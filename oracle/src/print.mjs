@@ -238,9 +238,16 @@ function stmtExprBody(s) {
 function jsx(v, depth) {
   const kids = v.children.map((ch) => {
     if (ch.kind === "text") return `{${expr(ch.e)}}`;
-    const props = ch.props.map(([k, e]) => ` ${k}={${expr(e)}}`).join("");
+    const props = ch.props
+      .filter(([k]) => k !== "children")
+      .map(([k, e]) => ` ${k}={${expr(e)}}`)
+      .join("");
     const key = ch.key ? ` key={${expr(ch.key)}}` : "";
-    const el = `<${ch.comp}${key}${props} />`;
+    // A `children` prop is written as the element's JSX child (#440).
+    const child = ch.props.find(([k]) => k === "children");
+    const el = child
+      ? `<${ch.comp}${key}${props}>{${expr(child[1])}}</${ch.comp}>`
+      : `<${ch.comp}${key}${props} />`;
     return ch.cond ? `{${expr(ch.cond, 2)} && ${el}}` : el;
   });
   if (!kids.length) return `<${v.tag} />`;
