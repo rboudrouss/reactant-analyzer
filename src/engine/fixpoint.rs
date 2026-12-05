@@ -1984,17 +1984,13 @@ fn expand_custom_hooks(
             // itself sat in.
             // (A bailed splice grafts nothing — nothing to record.)
             if let Some(r) = range {
-                let parent = regions
-                    .render
-                    .iter()
-                    .position(|reg| reg.start <= block_id && block_id < reg.end);
-                regions.render.push(crate::engine::setters::InlineRegion {
-                    start: r.start,
-                    end: r.end,
-                    name: name.clone(),
-                    from: hook_ir.body_file().to_path_buf(),
-                    parent,
-                });
+                crate::engine::setters::InlineRegion::record(
+                    &mut regions.render,
+                    block_id,
+                    r,
+                    name.clone(),
+                    hook_ir.body_file().to_path_buf(),
+                );
             }
         } else {
             // Defensive: no marker in the render CFG (should not happen for a
@@ -2817,18 +2813,9 @@ fn inline_in_cfg(
                 kind: crate::engine::InlineKind::Utility,
                 bound,
             });
-            let parent = regions
-                .iter()
-                .position(|r| r.start <= block_id && block_id < r.end);
             scopes.push((range.end..range.end + 1, chain.clone()));
             scopes.push((range.clone(), chain.enter(name.clone())));
-            regions.push(crate::engine::setters::InlineRegion {
-                start: range.start,
-                end: range.end,
-                name: exported,
-                from,
-                parent,
-            });
+            crate::engine::setters::InlineRegion::record(regions, block_id, range, exported, from);
         } else {
             unsplicable.insert(name);
         }
