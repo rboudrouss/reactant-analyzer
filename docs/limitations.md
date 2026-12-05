@@ -1181,8 +1181,14 @@ call with no import at all falls back to the name, and only when exactly one
 analysed file defines that hook; on a collision it stays opaque
 ([ADR-013](adr/ADR-013-cross-file-analysis.md),
 [#226](https://github.com/rboudrouss/reactant-analyzer/issues/226), #389). A
-member call (`api.useQuery()`) is such a call, whatever `api` is
-[#392](https://github.com/rboudrouss/reactant-analyzer/issues/392).
+member call (`api.useQuery()`) resolves through the import of its receiver
+[#434](https://github.com/rboudrouss/reactant-analyzer/issues/434): a package's
+binding or namespace, at the root of any member chain, is that package's hook,
+a namespace import of a program file that file's export. A receiver no import
+settles (a local or module object, a prop, `this`, a member of a program
+file's named import) is still a call with no import, bound to the one program
+hook of that name, whose body may not be what the receiver holds
+[#451](https://github.com/rboudrouss/reactant-analyzer/issues/451).
 
 Discovery is the sole producer of analyzed files, so on a **narrowed** run
 (`reactant check src/features`) an import resolved outside the named paths is

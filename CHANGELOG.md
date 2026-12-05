@@ -336,6 +336,11 @@ on a program React settles; 323 oracle cases, none a known false negative.
   prop, or a callback past the inlining budget) is handed the receiver's
   entries and the receiver: a loop React runs through it was silent at every
   level, and is now the hand-over Warning (#433).
+- A member hook call resolves through its receiver's import: `trpc.useX()`
+  or `lib.useX()` with the receiver imported from a package is that
+  package's hook, `h.useX()` with `h` a namespace import of a program file
+  that file's export. The program's own `useX` used to run in their place,
+  and a loop through the package hook's result was verified (#434).
 - A dispatching call anywhere in the program, even in a function nothing
   calls, no longer hides the hand-over row of what a literal holds (a
   closure passed as JSX children, an object of callbacks) as a listener's
