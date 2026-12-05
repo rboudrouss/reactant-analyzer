@@ -458,8 +458,12 @@ pub(crate) fn dispatches_events(cfg: &CFG, methods: &Methods<'_>, out: &mut Disp
 
 fn expr_dispatches_events(e: &Expr, methods: &Methods<'_>, out: &mut Dispatches) {
     if let Expr::Call { fn_, args, .. } | Expr::New { fn_, args, .. } = e
-        && let Some(fired) =
-            crate::engine::listeners::fired_events(fn_, args, &crate::engine::listeners::no_consts)
+        && let Some(fired) = crate::engine::listeners::fired_events(
+            fn_,
+            args,
+            &crate::engine::listeners::no_consts,
+            crate::engine::listeners::Root::Unknown,
+        )
         && !(matches!(e, Expr::Call { .. })
             && (methods.runs_method(fn_) || methods.language_method(fn_)))
     {

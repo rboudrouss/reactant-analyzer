@@ -153,9 +153,18 @@ pub struct Targets {
     /// DOM object — a primitive, a namespace of the language
     /// (#428). `None`: no evaluation decided.
     not_dom: Option<bool>,
+    /// What the call's receiver is at every evaluation that decided, as the
+    /// names where it is evaluated tell (#428); `None`: none decided.
+    root: Option<crate::engine::listeners::Root>,
 }
 
 impl Targets {
+    /// What the call's receiver (for a bare call, the window) surely is at
+    /// every evaluation.
+    pub fn root(&self) -> crate::engine::listeners::Root {
+        self.root.unwrap_or(crate::engine::listeners::Root::Unknown)
+    }
+
     /// Every evaluation's receiver was surely no DOM object
     /// ([`Self::not_dom`](Targets#structfield.not_dom)): the method it calls
     /// is the language's, never one that dispatches an event.
@@ -196,6 +205,11 @@ impl Targets {
             (None, p) | (p, None) => p,
             (Some(a), Some(b)) => Some(a && b),
         };
+        self.root = match (self.root, other.root) {
+            (None, r) | (r, None) => r,
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => Some(crate::engine::listeners::Root::Unknown),
+        };
         self.package = match (self.package, other.package) {
             (None, p) | (p, None) => p,
             (Some(a), Some(b)) => Some(a && b),
@@ -234,6 +248,8 @@ pub struct Evaluation {
     /// The receiver of the method call is surely no DOM object
     /// ([`Targets::receiver_not_dom`]).
     pub receiver_not_dom: bool,
+    /// What the receiver is ([`Targets::root`]); `None`: not read.
+    pub root: Option<crate::engine::listeners::Root>,
 }
 
 /// What a value handed at one position may reach: every setter and every
@@ -618,6 +634,7 @@ impl CallRelation {
             package: Some(false),
             beside_builtin: false,
             not_dom: Some(false),
+            root: Some(crate::engine::listeners::Root::Unknown),
         });
     }
 
@@ -758,6 +775,10 @@ impl CallRelation {
             package: Some(eval.package),
             beside_builtin: eval.beside_builtin,
             not_dom: (!eval.unreached).then_some(eval.receiver_not_dom),
+            root: match eval.unreached {
+                true => None,
+                false => Some(eval.root.unwrap_or(crate::engine::listeners::Root::Unknown)),
+            },
         });
     }
 

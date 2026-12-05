@@ -414,6 +414,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   listener does, was silent though React loops (#428). A method of a
   string, a number, a boolean or `Object` / `JSON` / `Math` / `Reflect`
   (`"…".replace()`, `Object.assign()`) is none of them.
+- A dispatch reaches a listener only along its event's path: an event fired
+  at the window, its `navigation`, an `AbortSignal`, an `XMLHttpRequest` or a
+  `CloseWatcher` never reaches a host element's `on*` prop, nor one fired at
+  the window a `document` listener. `history.pushState()`, a `Location`
+  write, `controller.abort()` or `print()` no longer run a component's
+  `onClick` / `onAbort` / spread handlers, and a `window.dispatchEvent` no
+  longer runs a `document` listener in the walk (#428).
 - A handler a spread brings to a host element (`<button {...props}>`) is a
   listener a dispatch reaches, as a written `onClick` is: the `on*` members
   of the spread object when the analysis places it, else everything the

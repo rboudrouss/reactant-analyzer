@@ -94,6 +94,12 @@ fn with_trigger(trigger: &str) -> String {
 }
 
 fn listening_to(event: &str, trigger: &str) -> String {
+    listening_on("document", event, trigger)
+}
+
+/// An effect registering a listener of `event` on `target` and running
+/// `trigger`.
+fn listening_on(target: &str, event: &str, trigger: &str) -> String {
     format!(
         r#"
 import {{ useEffect, useState }} from "react";
@@ -101,9 +107,9 @@ export function App() {{
   const [s, setS] = useState({{}});
   useEffect(() => {{
     const h = () => setS({{}});
-    document.addEventListener("{event}", h);
+    {target}.addEventListener("{event}", h);
     {trigger}
-    return () => document.removeEventListener("{event}", h);
+    return () => {target}.removeEventListener("{event}", h);
   }});
   return <div>{{Object.keys(s).length}}</div>;
 }}
@@ -155,20 +161,35 @@ fn a_dom_method_that_dispatches_runs_the_listeners_of_its_own_events() {
     // return; a listener of another event stays a handler. (The oracle's
     // jsdom does not run them all in a container no document holds: these
     // readings are pinned here.)
-    for (event, trigger) in [
-        ("reset", "form.reset();"),
-        ("close", "dialog.close();"),
-        ("cancel", "dialog.requestClose();"),
-        ("beforetoggle", "el.showPopover();"),
-        ("invalid", "form.checkValidity();"),
-        ("formdata", "form.submit();"),
-        ("abort", "controller.abort();"),
-        ("readystatechange", "xhr.open(\"GET\", \"/x\");"),
-        ("beforeprint", "print();"),
+    // Each listener sits where its event is fired, or on an ancestor of it:
+    // the document hears what an element fires.
+    for (target, event, trigger) in [
+        ("document", "reset", "form.reset();"),
+        ("watcher", "close", "dialog.close();"),
+        ("document", "cancel", "dialog.requestClose();"),
+        ("document", "beforetoggle", "el.showPopover();"),
+        ("document", "invalid", "form.checkValidity();"),
+        ("document", "formdata", "form.submit();"),
+        ("controller.signal", "abort", "controller.abort();"),
+        ("xhr", "readystatechange", "xhr.open(\"GET\", \"/x\");"),
+        ("window", "beforeprint", "print();"),
     ] {
         assert!(
-            loop_claims(&listening_to(event, trigger)) > 0,
-            "{event} {trigger}"
+            loop_claims(&listening_on(target, event, trigger)) > 0,
+            "{target} {event} {trigger}"
+        );
+    }
+    // An event fired at the window, at a signal or at a `CloseWatcher`
+    // never reaches the document (#428: DOM's event path).
+    for (event, trigger) in [
+        ("abort", "controller.abort();"),
+        ("beforeprint", "print();"),
+        ("close", "dialog.close();"),
+    ] {
+        assert_eq!(
+            loop_claims(&listening_to(event, trigger)),
+            0,
+            "document {event} {trigger}"
         );
     }
     // A navigation writes the URL store too, claimed as such: the listener's
@@ -180,10 +201,19 @@ fn a_dom_method_that_dispatches_runs_the_listeners_of_its_own_events() {
         ("popstate", "window.location.assign(\"#x\");"),
         ("navigate", "history.pushState(null, \"\", \"/x\");"),
     ] {
-        assert!(claims_s(&listening_to(event, trigger)), "{event} {trigger}");
         assert!(
-            !claims_s(&listening_to("keydown", trigger)),
+            claims_s(&listening_on("window", event, trigger)),
+            "{event} {trigger}"
+        );
+        assert!(
+            !claims_s(&listening_on("window", "keydown", trigger)),
             "keydown {trigger}"
+        );
+        // Fired at the window or its `navigation`: no document listener
+        // hears it.
+        assert!(
+            !claims_s(&listening_to(event, trigger)),
+            "document {event} {trigger}"
         );
     }
     for (event, trigger) in [
@@ -214,14 +244,14 @@ fn a_method_of_a_primitive_or_a_language_namespace_dispatches_nothing() {
         "Object.assign({}, { a: 1 });",
     ] {
         assert_eq!(
-            loop_claims(&listening_to("popstate", trigger)),
+            loop_claims(&listening_on("window", "popstate", trigger)),
             0,
             "{trigger}"
         );
     }
     // Unless a file writes into the prototype the method comes from (read
     // off the files, as the binary does).
-    let literal = listening_to("popstate", "\"/a\".replace(\"a\", \"b\");");
+    let literal = listening_on("window", "popstate", "\"/a\".replace(\"a\", \"b\");");
     let patched = format!(
         "{literal}\n(String.prototype as any).replace = () => window.location.assign(\"#x\");\n"
     );
@@ -231,7 +261,7 @@ fn a_method_of_a_primitive_or_a_language_namespace_dispatches_nothing() {
     let child = |receiver: &str| {
         format!(
             r#"
-import {{ useState }} from "react";
+import {{ useEffect, useState }} from "react";
 function Child() {{
   const p = {receiver};
   p.replace("a", "b");
@@ -239,7 +269,12 @@ function Child() {{
 }}
 export function App() {{
   const [n, setN] = useState(0);
-  return <video onAbort={{() => setN((x) => x + 1)}}>{{n}}<Child /></video>;
+  useEffect(() => {{
+    const h = () => setN((x) => x + 1);
+    window.addEventListener("popstate", h);
+    return () => window.removeEventListener("popstate", h);
+  }}, []);
+  return <div>{{n}}<Child /></div>;
 }}
 "#
         )
@@ -329,7 +364,6 @@ fn a_click_or_a_submission_fires_what_activation_behaviour_fires_alone() {
         "formdata",
         "reset",
         "beforetoggle",
-        "popstate",
         "focusin",
     ] {
         assert!(
@@ -337,6 +371,10 @@ fn a_click_or_a_submission_fires_what_activation_behaviour_fires_alone() {
             "{event}"
         );
     }
+    // A link's navigation fires `popstate` at the window, which a document
+    // listener never hears (#428).
+    assert!(loop_claims(&listening_on("window", "popstate", "button.click();")) > 0);
+    assert_eq!(loop_claims(&listening_to("popstate", "button.click();")), 0);
     for event in ["submit", "formdata", "invalid", "focusin"] {
         assert!(
             loop_claims(&listening_to(event, "form.requestSubmit();")) > 0,

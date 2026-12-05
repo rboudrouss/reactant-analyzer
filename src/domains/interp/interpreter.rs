@@ -1743,6 +1743,7 @@ fn call_evaluation<T: Transfer>(
         package: false,
         beside_builtin: false,
         receiver_not_dom: false,
+        root: None,
     }
 }
 
@@ -2109,10 +2110,12 @@ fn exec_callbacks_depth<T: Transfer>(
                         fn_,
                         args,
                         &crate::engine::listeners::no_consts,
+                        crate::engine::listeners::Root::Unknown,
                     )
                     .is_some()
                         && receiver_not_dom(transfer, obj, env, ctx)
                 });
+                eval.root = Some(call_root(fn_, env, ctx));
                 ctx.record(|r| r.record_call(*id, eval));
             }
             returned
@@ -2324,6 +2327,36 @@ fn receiver_not_dom<T: Transfer>(
         .and_then(|v| v.typeof_name());
     let builtin = |g: &str| env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g);
     language_receiver(obj, &builtin) || kind.is_some_and(|t| primitive_receiver(t, &builtin))
+}
+
+/// What the receiver of a call with callee `fn_` is, for a bare call the
+/// window, as the names where it is evaluated tell (#428): a name is the
+/// global only when nothing the call can see binds it — no binding of the
+/// env, no module binding of the program's files, no package import.
+fn call_root<D: AbstractDomain>(
+    fn_: &Expr,
+    env: &AbstractEnv<D>,
+    ctx: &AnalysisCtx<D>,
+) -> crate::engine::listeners::Root {
+    use crate::engine::listeners::Root;
+    let free = |v: &str| {
+        env.lookup_env_val(v).is_none()
+            && ctx.query.module_binding(v).is_empty()
+            && !ctx.query.package_import(v)
+    };
+    let window = |e: &Expr| matches!(e.peel_ts(), Expr::Var(v) if matches!(v.as_str(), "window" | "self" | "globalThis") && free(v));
+    match fn_.peel_ts() {
+        Expr::Var(v) if free(v) => Root::Window,
+        Expr::FieldAccess { obj, .. } => match obj.peel_ts() {
+            o if window(o) => Root::Window,
+            Expr::Var(v) if v == "document" && free(v) => Root::Document,
+            Expr::FieldAccess { obj, field } if field == "document" && window(obj) => {
+                Root::Document
+            }
+            _ => Root::Bound,
+        },
+        _ => Root::Bound,
+    }
 }
 
 /// The construction body a `new` of `class` runs (#335), as a callee: the

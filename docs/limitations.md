@@ -792,7 +792,25 @@ carries an Error.
   `navigate()` / `reload()` / `updateCurrentEntry()` (the navigation events above), and
   `execCommand()` (`beforeinput`, `input`, `copy`, `cut`, `paste`); a write of a `Location`
   member that navigates (`href`, `hash`, `search`, `pathname`, …, `window.location = …`) is a
-  navigation too. A receiver surely no DOM object is none of these: a primitive literal, a
+  navigation too. Each of these events is fired at a target of one kind — an element (every
+  focus move, a form's, a control's, a popover's or a dialog's events, the editing commands'), the
+  document (`document.open()` / `close()` / `write()`'s `readystatechange`), the window or an
+  object reached from it (`print()`'s events; the navigation's `navigate`, `navigateerror`,
+  `popstate`, `currententrychange`, `dispose`), another target (an `AbortSignal`'s or the
+  navigation signal's `abort`, an `XMLHttpRequest`'s, a `FileReader`'s, a `CloseWatcher`'s
+  events) — and reaches only the listeners on the objects of its path, which DOM's dispatch builds
+  from the target up: an element's ancestors, the document and the window; the document's window;
+  nothing past a window or another target. So a host element's `on*` prop, which React DOM runs
+  from its root container, hears only what is fired at an element (and `onSelect` the document's
+  `selectionchange`); a `window.` or `document.` listener, what reaches that object; a listener on
+  a receiver the analysis does not know (a ref, a parameter, a signal), every kind. A
+  `dispatchEvent` fires at its receiver; `window`, `self`, `globalThis` and `document` are those
+  objects only where nothing the call can see binds the name
+  ([#428](https://github.com/rboudrouss/reactant-analyzer/issues/428)). Two readings stay coarser:
+  whether some body of the program fires an event at all reads a `dispatchEvent`'s receiver as
+  any kind, and the fixpoint's timing of a registered listener reads events, not kinds — sound,
+  and a listener reached that way only by a `dispatchEvent` at another object is still claimed.
+  A receiver surely no DOM object is none of these: a primitive literal, a
   template literal, a value the analysis knows is a string, a number or a boolean, or the
   language's `Object`, `String`, `Number`, `Boolean`, `JSON`, `Math` or `Reflect` read free, while
   no file binds that global or writes into it (`"…".replace()`, `Object.assign()`); a string the

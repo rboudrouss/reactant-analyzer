@@ -11,13 +11,18 @@
 //! block): it runs, at the dispatching call, every entry of the program's
 //! [`Listeners`] whose events meet the call's.
 //!
-//! "May reach" is a superset. A dispatch reaches the target's listeners and,
-//! by bubbling and capture, its ancestors', in any component, and a
-//! `window` or `document` listener hears every event: the table keeps no
-//! target, so a dispatch reaches every listener of its event the program
-//! registers anywhere. An event is a name, compared without case: a listener
-//! hears the events it is registered for, and a dispatch fires the events
-//! [`fired_events`] lists, any event when the name is not a literal.
+//! "May reach" is a superset. A call fires each of its events at a target of
+//! some [`Kind`] (an element, the document, the window or an object reached
+//! from it, another target: its [`Effect`]), and a listener is registered on
+//! targets of some kinds: an event reaches a listener when the target's
+//! path — the objects DOM's dispatch builds from the target by "get the
+//! parent" — passes through the listener's kind ([`Effect::reaches`], #428).
+//! Within the element kind no node is read but a host ref's
+//! ([`Fired::narrowed`]): a dispatch at an element reaches every element
+//! listener of its event in any component. An event is a name, compared
+//! without case: a listener hears the events it is registered for, and a
+//! dispatch fires the events [`fired_events`] lists, any event when the name
+//! is not a literal.
 //!
 //! An entry is one position whose value a DOM listener runs: a host
 //! element's `on*` prop, whatever its value (a literal, a setter, a prop, a
@@ -216,9 +221,125 @@ impl Events {
     }
 }
 
-/// The events the program's dispatches may fire, joined over every
-/// dispatching call of every body of the program (#219, #422): `None` when no
-/// body dispatches.
+/// The kind of the target an event is fired at, which decides the objects
+/// the event travels through (DOM Standard, "dispatch": the event path is
+/// built from the target by "get the parent").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    /// A node of the tree: its path is its ancestors, the document and the
+    /// window (a node's "get the parent" is its assigned slot or parent; a
+    /// document's, its relevant global object).
+    Element,
+    /// The document: its path is the document and the window.
+    Document,
+    /// The window, or an object reached from it that is no node (the
+    /// `navigation`, its history entries, `history`, `visualViewport`): a
+    /// `Window`'s "get the parent" returns null, as an `EventTarget`'s does.
+    Window,
+    /// Any other target (an `AbortSignal`, an `XMLHttpRequest`, a
+    /// `FileReader`, a `CloseWatcher`, a program's `EventTarget`): no node,
+    /// no parent, its path is itself.
+    Other,
+}
+
+impl Kind {
+    const ALL: [Kind; 4] = [Kind::Element, Kind::Document, Kind::Window, Kind::Other];
+
+    fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// A set of target kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct Kinds(u8);
+
+impl Kinds {
+    pub(crate) const ELEMENT: Kinds = Kinds(1);
+    pub(crate) const DOCUMENT: Kinds = Kinds(2);
+    pub(crate) const WINDOW: Kinds = Kinds(4);
+    pub(crate) const OTHER: Kinds = Kinds(8);
+    /// Every kind: a target the analysis does not know.
+    pub(crate) const ALL: Kinds = Kinds(15);
+
+    pub(crate) fn has(self, k: Kind) -> bool {
+        self.0 & k.bit() != 0
+    }
+
+    pub(crate) fn union(self, other: Kinds) -> Kinds {
+        Kinds(self.0 | other.0)
+    }
+
+    fn meets(self, other: Kinds) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// The kinds of the objects an event fired at a target of kind `k`
+    /// passes through, the target included: a listener registered on one of
+    /// them may hear it (capture or bubble), one on any other never does.
+    fn path(k: Kind) -> Kinds {
+        match k {
+            Kind::Element => Kinds(Kinds::ELEMENT.0 | Kinds::DOCUMENT.0 | Kinds::WINDOW.0),
+            Kind::Document => Kinds(Kinds::DOCUMENT.0 | Kinds::WINDOW.0),
+            Kind::Window => Kinds::WINDOW,
+            Kind::Other => Kinds::OTHER,
+        }
+    }
+}
+
+/// What a call fires before it returns: for each kind of target, the events
+/// fired at a target of that kind (the dispatch effect of the call, #428).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub(crate) struct Effect([Option<Events>; 4]);
+
+impl Effect {
+    /// `events` fired at a target of one of the kinds `at`.
+    pub(crate) fn at(at: Kinds, events: Events) -> Effect {
+        let mut out = Effect::default();
+        for k in Kind::ALL {
+            if at.has(k) {
+                out.0[k as usize] = Some(events.clone());
+            }
+        }
+        out
+    }
+
+    /// Any event at any target: a call the analysis cannot read.
+    pub(crate) fn any() -> Effect {
+        Effect::at(Kinds::ALL, Events::Any)
+    }
+
+    /// Everything either effect fires.
+    pub(crate) fn join(&self, other: &Effect) -> Effect {
+        let mut out = self.clone();
+        for k in Kind::ALL {
+            let i = k as usize;
+            out.0[i] = match (&self.0[i], &other.0[i]) {
+                (Some(a), Some(b)) => Some(a.join(b)),
+                (a, b) => a.clone().or_else(|| b.clone()),
+            };
+        }
+        out
+    }
+
+    /// The events fired at targets of kind `k`.
+    fn events_at(&self, k: Kind) -> Option<&Events> {
+        self.0[k as usize].as_ref()
+    }
+
+    /// May an event of this effect reach a listener hearing `hears`
+    /// registered on a target of one of the kinds `on`: an event fired at a
+    /// target whose path passes through `on`.
+    pub(crate) fn reaches(&self, hears: &Events, on: Kinds) -> bool {
+        Kind::ALL
+            .into_iter()
+            .any(|k| Kinds::path(k).meets(on) && self.events_at(k).is_some_and(|e| e.meets(hears)))
+    }
+}
+
+/// What the program's dispatches may fire, joined over every dispatching
+/// call of every body of the program (#219, #422, #428): `None` when no body
+/// dispatches.
 ///
 /// A registered listener (an `addEventListener` argument, a host element's
 /// `on*` prop, a package hook's argument timed `Listener`: every position of
@@ -232,20 +353,20 @@ impl Events {
 /// it — a `click()` or a `requestSubmit()` what the HTML Standard lets them
 /// fire before they return (#427), any event when it cannot say (a
 /// dispatched value) — and a listener hears what it is registered for, any
-/// event when its name is not a literal or a known constant. No target is
-/// read, so a listener on a target the program does not own (`window`, an
-/// element a package renders) is reached by every dispatch of its event: a
-/// listener no dispatch can reach runs only on a user's or the browser's
-/// event.
+/// event when its name is not a literal or a known constant, at the kinds of
+/// target it fires at ([`Effect`]): a listener is reached by a dispatch of
+/// its event at a target whose path passes through the kinds it is
+/// registered on ([`Self::reach_on`]), and a listener no dispatch can reach
+/// runs only on a user's or the browser's event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Dispatches(Option<Events>);
+pub struct Dispatches(Option<Effect>);
 
 /// No body of the program dispatches.
 pub(crate) static NO_DISPATCH: Dispatches = Dispatches(None);
 
 impl Dispatches {
     /// What a dispatching call firing `fired` adds.
-    pub(crate) fn add(&mut self, fired: &Events) {
+    pub(crate) fn add(&mut self, fired: &Effect) {
         self.0 = Some(match &self.0 {
             Some(e) => e.join(fired),
             None => fired.clone(),
@@ -253,9 +374,18 @@ impl Dispatches {
     }
 
     /// May some dispatch of the program fire an event a listener hearing
-    /// `hears` hears? With `hears` [`Events::Any`]: does any body dispatch.
+    /// `hears` hears, whatever its target? With `hears` [`Events::Any`]:
+    /// does any body dispatch.
     pub(crate) fn reach(&self, hears: &Events) -> bool {
-        self.0.as_ref().is_some_and(|fired| fired.meets(hears))
+        self.reach_on(hears, Kinds::ALL)
+    }
+
+    /// May some dispatch of the program fire an event a listener hearing
+    /// `hears`, registered on a target of one of the kinds `on`, hears?
+    pub(crate) fn reach_on(&self, hears: &Events, on: Kinds) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|fired| fired.reaches(hears, on))
     }
 }
 
@@ -473,6 +603,15 @@ const ACTIVATION: &[&str] = &[
 /// and `dispose` (`#update-the-navigation-api-entries-for-a-same-document-navigation`).
 /// `hashchange`, the scroll to the fragment, a cross-document navigation's
 /// `beforeunload` ("in parallel") and `unload` / `load` are later.
+///
+/// Where they fire: `navigate`, `navigateerror` and `currententrychange` at
+/// the window's `navigation`, `dispose` at a `NavigationHistoryEntry` of it,
+/// `popstate` at the window (`#fire-a-push/replace/reload-navigate-event`,
+/// `#update-the-navigation-api-entries-for-a-same-document-navigation`,
+/// `#update-document-for-history-step-application`: "fire an event named
+/// popstate at document's relevant global object") — [`Kind::Window`]; the
+/// `abort` at the navigate event's `AbortSignal` ("signal abort" on the
+/// ongoing navigate event's signal) — [`Kind::Other`].
 const NAVIGATION: &[&str] = &[
     "navigate",
     "navigateerror",
@@ -481,6 +620,21 @@ const NAVIGATION: &[&str] = &[
     "currententrychange",
     "dispose",
 ];
+
+/// [`NAVIGATION`] at the targets its events fire at.
+fn navigation() -> Effect {
+    let at_window: Vec<&str> = NAVIGATION
+        .iter()
+        .copied()
+        .filter(|e| *e != "abort")
+        .collect();
+    Effect::at(Kinds::WINDOW, Events::of(&at_window))
+        .join(&Effect::at(Kinds::OTHER, Events::of(&["abort"])))
+}
+
+/// What a [`DOM_METHODS`] entry fires: its events, grouped by the kinds of
+/// target they fire at.
+type MethodEvents = &'static [(Kinds, &'static [&'static str])];
 
 /// The other DOM methods that fire events before they return (#428), by
 /// name — the receiver's kind is not read, so a name gives the union of
@@ -564,55 +718,145 @@ const NAVIGATION: &[&str] = &[
 /// (the pending animation event queue), a `WebSocket`'s or a
 /// `Notification`'s `close()` (a task), `details.open = …` ("queue a
 /// details toggle event task").
-const DOM_METHODS: &[(&str, &[&[&str]])] = &[
-    ("reset", &[&["reset"]]),
-    ("submit", &[&["formdata", "beforetoggle"], FOCUS_MOVE]),
-    ("checkValidity", &[&["invalid"]]),
-    ("reportValidity", &[&["invalid"], FOCUS_MOVE]),
-    ("showPopover", &[&["beforetoggle"], FOCUS_MOVE]),
-    ("hidePopover", &[&["beforetoggle"], FOCUS_MOVE]),
-    ("togglePopover", &[&["beforetoggle"], FOCUS_MOVE]),
-    ("show", &[&["beforetoggle"], FOCUS_MOVE]),
-    ("showModal", &[&["beforetoggle"], FOCUS_MOVE]),
+///
+/// Where each fires ([`Kind`]), read in the same steps: at an element —
+/// the form (`reset`, `formdata`, `submit`), a control (`invalid`), the
+/// popover or the dialog (`beforetoggle`, the dialog's `cancel`), the
+/// editing host or the focused node (`beforeinput`, `input`, the clipboard
+/// events: "fire … at the focused node or, if none, the body"), and every
+/// focus move; at a `CloseWatcher` (its `cancel`, `close`), an
+/// `AbortSignal`, an `XMLHttpRequest` or a `FileReader` — [`Kind::Other`];
+/// at the document (`document.open()`, `close()`, `write()`: "update the
+/// current document readiness", "fire an event named readystatechange at
+/// document"); at the window or its `navigation` (`print()`: "fire an event
+/// named beforeprint at window"; the navigation events, [`navigation`]).
+const DOM_METHODS: &[(&str, MethodEvents)] = &[
+    ("reset", &[(Kinds::ELEMENT, &["reset"])]),
+    (
+        "submit",
+        &[
+            (Kinds::ELEMENT, &["formdata", "beforetoggle"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+        ],
+    ),
+    ("checkValidity", &[(Kinds::ELEMENT, &["invalid"])]),
+    (
+        "reportValidity",
+        &[(Kinds::ELEMENT, &["invalid"]), (Kinds::ELEMENT, FOCUS_MOVE)],
+    ),
+    (
+        "showPopover",
+        &[
+            (Kinds::ELEMENT, &["beforetoggle"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+        ],
+    ),
+    (
+        "hidePopover",
+        &[
+            (Kinds::ELEMENT, &["beforetoggle"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+        ],
+    ),
+    (
+        "togglePopover",
+        &[
+            (Kinds::ELEMENT, &["beforetoggle"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+        ],
+    ),
+    (
+        "show",
+        &[
+            (Kinds::ELEMENT, &["beforetoggle"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+        ],
+    ),
+    (
+        "showModal",
+        &[
+            (Kinds::ELEMENT, &["beforetoggle"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+        ],
+    ),
     (
         "close",
         &[
-            &["beforetoggle", "cancel", "close", "readystatechange"],
-            FOCUS_MOVE,
+            (Kinds::ELEMENT, &["beforetoggle", "cancel"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+            (Kinds::OTHER, &["cancel", "close"]),
+            (Kinds::DOCUMENT, &["readystatechange"]),
         ],
     ),
     (
         "requestClose",
-        &[&["beforetoggle", "cancel", "close"], FOCUS_MOVE],
+        &[
+            (Kinds::ELEMENT, &["beforetoggle", "cancel"]),
+            (Kinds::ELEMENT, FOCUS_MOVE),
+            (Kinds::OTHER, &["cancel", "close"]),
+        ],
     ),
-    ("abort", &[&["abort", "readystatechange", "loadend"]]),
-    ("open", &[&["readystatechange"]]),
+    (
+        "abort",
+        &[(Kinds::OTHER, &["abort", "readystatechange", "loadend"])],
+    ),
+    (
+        "open",
+        &[
+            (Kinds::OTHER, &["readystatechange"]),
+            (Kinds::DOCUMENT, &["readystatechange"]),
+        ],
+    ),
     (
         "send",
-        &[&["loadstart", "readystatechange", "load", "loadend"]],
+        &[(
+            Kinds::OTHER,
+            &["loadstart", "readystatechange", "load", "loadend"],
+        )],
     ),
-    ("write", &[&["readystatechange"]]),
-    ("writeln", &[&["readystatechange"]]),
-    ("stop", &[&["navigateerror", "abort"]]),
-    ("print", &[&["beforeprint", "afterprint"]]),
+    ("write", &[(Kinds::DOCUMENT, &["readystatechange"])]),
+    ("writeln", &[(Kinds::DOCUMENT, &["readystatechange"])]),
+    (
+        "stop",
+        &[
+            (Kinds::WINDOW, &["navigateerror"]),
+            (Kinds::OTHER, &["abort"]),
+        ],
+    ),
+    ("print", &[(Kinds::WINDOW, &["beforeprint", "afterprint"])]),
     (
         "pushState",
-        &[&["navigate", "currententrychange", "dispose"]],
+        &[(
+            Kinds::WINDOW,
+            &["navigate", "currententrychange", "dispose"],
+        )],
     ),
     (
         "replaceState",
-        &[&["navigate", "currententrychange", "dispose"]],
+        &[(
+            Kinds::WINDOW,
+            &["navigate", "currententrychange", "dispose"],
+        )],
     ),
-    ("assign", &[NAVIGATION]),
-    ("replace", &[NAVIGATION]),
-    ("reload", &[NAVIGATION]),
-    ("navigate", &[NAVIGATION]),
-    ("updateCurrentEntry", &[&["currententrychange"]]),
+    ("assign", &[]),
+    ("replace", &[]),
+    ("reload", &[]),
+    ("navigate", &[]),
+    (
+        "updateCurrentEntry",
+        &[(Kinds::WINDOW, &["currententrychange"])],
+    ),
     (
         "execCommand",
-        &[&["beforeinput", "input", "copy", "cut", "paste"]],
+        &[(
+            Kinds::ELEMENT,
+            &["beforeinput", "input", "copy", "cut", "paste"],
+        )],
     ),
 ];
+
+/// The [`DOM_METHODS`] entries that navigate ([`navigation`]).
+const NAVIGATING_METHODS: &[&str] = &["assign", "replace", "reload", "navigate"];
 
 /// The `Location` members whose setters navigate (`nav-history-apis.html`,
 /// "the Location object": each setter's steps end in "Location-object
@@ -656,7 +900,17 @@ const DISPATCHING_METHODS: &[&str] = &[
 ///   bare call reaches (`print()`, `stop()`, `focus()`).
 /// - Every other dispatch fires any event: a `dispatchEvent` of a value, or
 ///   an `emit`, names no event the analysis knows.
-pub(crate) fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Option<Events> {
+///
+/// Each at the targets it fires at ([`Effect`]): an element's method at
+/// elements, the methods of [`DOM_METHODS`] where their entry says, a
+/// `dispatchEvent` at its receiver ([`Root`]: the window or the document
+/// when the call's names say so, any kind otherwise), an `emit` anywhere.
+pub(crate) fn fired_events(
+    fn_: &Expr,
+    args: &[Expr],
+    consts: Consts<'_>,
+    root: Root,
+) -> Option<Effect> {
     let name = match fn_.peel_ts() {
         Expr::Var(name) if GLOBAL_DISPATCHERS.contains(&name.as_str()) => name.as_str(),
         Expr::FieldAccess { field, .. }
@@ -667,32 +921,90 @@ pub(crate) fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Opt
         }
         _ => return None,
     };
-    if let Some((_, parts)) = DOM_METHODS.iter().find(|(m, _)| *m == name) {
-        return Some(Events::of(&parts.concat()));
+    let bare = matches!(fn_.peel_ts(), Expr::Var(_));
+    if NAVIGATING_METHODS.contains(&name) {
+        return Some(navigation());
     }
-    let click = || Events::of(&[ACTIVATION, NAVIGATION, SUBMISSION, FOCUS_MOVE].concat());
+    if let Some((_, parts)) = DOM_METHODS.iter().find(|(m, _)| *m == name) {
+        let mut out = Effect::default();
+        for (at, events) in parts.iter() {
+            out = out.join(&Effect::at(*at, Events::of(events)));
+        }
+        return Some(out);
+    }
+    let element = |events: &[&str]| Effect::at(Kinds::ELEMENT, Events::of(events));
+    let click = || element(&[ACTIVATION, SUBMISSION, FOCUS_MOVE].concat()).join(&navigation());
+    let receiver = match bare {
+        true => Kinds::WINDOW.union(root.kinds()),
+        false => root.kinds(),
+    };
     Some(match name {
-        "print" => Events::of(&["beforeprint", "afterprint"]),
-        "stop" => Events::of(&["navigateerror", "abort"]),
-        "focus" | "blur" => Events::of(FOCUS_MOVE),
+        // `window.focus()`: the focusing steps of the viewport, whose focus
+        // update steps fire `focus` at the window ("if entry is a Document
+        // object, fire … at the Document's relevant global object"), and
+        // the blur of the element that held the focus.
+        "focus" if bare => {
+            element(FOCUS_MOVE).join(&Effect::at(Kinds::WINDOW, Events::of(&["focus"])))
+        }
+        "focus" | "blur" => element(FOCUS_MOVE),
         "click" => click(),
-        "requestSubmit" => Events::of(&[SUBMISSION, FOCUS_MOVE].concat()),
+        "requestSubmit" => element(&[SUBMISSION, FOCUS_MOVE].concat()),
         "dispatchEvent" => match args.first().map(Expr::peel_ts) {
             Some(Expr::New { fn_, args, .. }) => match (fn_.peel_ts(), args.first()) {
                 (Expr::Var(c), Some(name)) if c.ends_with("Event") => {
                     match Events::named(Some(name), consts) {
                         Events::Of(names) if names.iter().any(|n| n == "click") => {
-                            click().join(&Events::Of(names))
+                            click().join(&Effect::at(receiver, Events::Of(names)))
                         }
-                        named => named,
+                        named => Effect::at(receiver, named),
                     }
                 }
-                _ => Events::Any,
+                _ => Effect::at(receiver, Events::Any),
             },
-            _ => Events::Any,
+            _ => Effect::at(receiver, Events::Any),
         },
-        _ => Events::Any,
+        _ => Effect::any(),
     })
+}
+
+/// The kinds of target a host element's `on*` prop hearing `hears` is
+/// registered on: React DOM listens at the root container, an element
+/// (`listenToAllSupportedEvents`, react-dom 19.3.1), so it hears an event
+/// only from an element; `selectionchange` it listens to on the root's
+/// document ("listenToNativeEvent('selectionchange', false,
+/// ownerDocument)"), for `onSelect`.
+pub(crate) fn host_listener_kinds(hears: &Events) -> Kinds {
+    match hears.meets(&Events::of(&["selectionchange"])) {
+        true => Kinds::ELEMENT.union(Kinds::DOCUMENT),
+        false => Kinds::ELEMENT,
+    }
+}
+
+/// What the receiver of a call is, for a bare call the window, as far as
+/// the names where the call is evaluated tell (#428): the call relation
+/// keeps it ([`crate::engine::calls::Targets::root`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Root {
+    /// The window: `window`, `self` or `globalThis` read free, or a bare
+    /// name read free.
+    Window,
+    /// The document: `document` or `window.document`, read free.
+    Document,
+    /// Another receiver, or a bare name a binding of the program holds.
+    Bound,
+    /// No evaluation said: a reading of the syntax alone.
+    Unknown,
+}
+
+impl Root {
+    /// The kinds of target the receiver may be.
+    pub(crate) fn kinds(self) -> Kinds {
+        match self {
+            Root::Window => Kinds::WINDOW,
+            Root::Document => Kinds::DOCUMENT,
+            Root::Bound | Root::Unknown => Kinds::ALL,
+        }
+    }
 }
 
 /// The events a write of the member `field` of an object — `field` the
@@ -700,10 +1012,8 @@ pub(crate) fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Opt
 /// returns, `None` when it fires none: a navigating `Location` setter
 /// ([`NAVIGATING_SETTERS`]) fires a navigation (#428). The receiver's kind is
 /// not read: an `a.href = …` counts.
-pub(crate) fn fired_by_write(field: &str) -> Option<Events> {
-    NAVIGATING_SETTERS
-        .contains(&field)
-        .then(|| Events::of(NAVIGATION))
+pub(crate) fn fired_by_write(field: &str) -> Option<Effect> {
+    NAVIGATING_SETTERS.contains(&field).then(navigation)
 }
 
 /// The language's namespaces, and the globals whose prototypes a primitive's
@@ -773,7 +1083,7 @@ fn surely_string(e: &Expr) -> bool {
 ///   behaviour fires them at the form, a label's control, a popover's or
 ///   command's target, the navigation, none of which is on the target's
 ///   path.
-pub(crate) fn on_node(method: &str, fired: Events, mut targets: Vec<ExprId>) -> Fired {
+pub(crate) fn on_node(method: &str, fired: Effect, mut targets: Vec<ExprId>) -> Fired {
     targets.sort();
     targets.dedup();
     let elsewhere = match method {
@@ -804,6 +1114,10 @@ pub(crate) struct Listener {
     pub member: Option<ExprId>,
     /// The events it hears.
     pub hears: Events,
+    /// The kinds of target it is registered on: an event reaches it only
+    /// from a target whose path passes through one of them
+    /// ([`Effect::reaches`]).
+    pub on: Kinds,
     /// A host element's `on*` prop: the element's props allocation site, and
     /// whether it is a leaf — no child but literal text, no spread, no
     /// `children` prop — which contains no other node ([`Fired::narrowed`]).
@@ -813,21 +1127,21 @@ pub(crate) struct Listener {
 /// What a dispatching call fires, and where (#407).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Fired {
-    /// The events it fires.
-    pub events: Events,
+    /// The events it fires, at the targets it fires them at.
+    pub events: Effect,
     /// A dispatch on a node the analysis knows — one of these host
-    /// elements, by props site, sorted — fires `events` on that node's
-    /// propagation path, and only the first set anywhere else. An event on a
-    /// node reaches only that node, its ancestors, the document and the
-    /// window (DOM Standard, "dispatch", the event path); a leaf element
-    /// contains no node, so a leaf that is not the target is on no path but
-    /// its own: its listeners hear only what fires anywhere.
+    /// elements, by props site, sorted — fires its element events on that
+    /// node's propagation path, and only the first set at other elements. An
+    /// event on a node reaches only that node, its ancestors, the document
+    /// and the window (DOM Standard, "dispatch", the event path); a leaf
+    /// element contains no node, so a leaf that is not the target is on no
+    /// path but its own: its listeners hear only what fires anywhere.
     pub narrowed: Option<(Events, Vec<ExprId>)>,
 }
 
 impl Fired {
-    /// `events` fired where the analysis does not know the target.
-    pub(crate) fn anywhere(events: Events) -> Fired {
+    /// `events` fired where the analysis does not know the target node.
+    pub(crate) fn anywhere(events: Effect) -> Fired {
         Fired {
             events,
             narrowed: None,
@@ -836,13 +1150,14 @@ impl Fired {
 
     /// Does `l` hear any of it?
     fn reaches(&self, l: &Listener) -> bool {
-        l.hears.meets(&self.events)
-            && match (&self.narrowed, l.element) {
-                (Some((elsewhere, targets)), Some((site, true))) if !targets.contains(&site) => {
-                    l.hears.meets(elsewhere)
-                }
-                _ => true,
+        match (&self.narrowed, l.element) {
+            (Some((elsewhere, targets)), Some((site, true))) if !targets.contains(&site) => {
+                let mut events = self.events.clone();
+                events.0[Kind::Element as usize] = Some(elsewhere.clone());
+                events.reaches(&l.hears, l.on)
             }
+            _ => self.events.reaches(&l.hears, l.on),
+        }
     }
 }
 
@@ -900,6 +1215,83 @@ impl Listeners {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::fired_events`] read from the syntax alone.
+    fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Option<Effect> {
+        super::fired_events(fn_, args, consts, Root::Unknown)
+    }
+
+    impl Effect {
+        /// May it reach a listener of `hears` on any target?
+        fn meets(&self, hears: &Events) -> bool {
+            self.reaches(hears, Kinds::ALL)
+        }
+    }
+
+    /// DOM's dispatch: an event fired at a target of a kind reaches the
+    /// listeners on the objects of its path (`get the parent`): a node's
+    /// ancestors, the document, the window; the document's window; nothing
+    /// past the window or another target (#428).
+    #[test]
+    fn an_event_reaches_the_listeners_on_its_path_only() {
+        let hears = Events::of(&["x"]);
+        let rows = [
+            (Kinds::ELEMENT, [true, true, true, false]),
+            (Kinds::DOCUMENT, [false, true, true, false]),
+            (Kinds::WINDOW, [false, false, true, false]),
+            (Kinds::OTHER, [false, false, false, true]),
+        ];
+        let on = [Kinds::ELEMENT, Kinds::DOCUMENT, Kinds::WINDOW, Kinds::OTHER];
+        for (fired_at, heard) in rows {
+            let effect = Effect::at(fired_at, hears.clone());
+            for (listener, expected) in on.iter().zip(heard) {
+                assert_eq!(
+                    effect.reaches(&hears, *listener),
+                    expected,
+                    "{fired_at:?} → {listener:?}"
+                );
+            }
+        }
+        // A host element's prop hears no navigation, no signal's `abort`,
+        // no `print()`; a click reaches it.
+        let call = |obj: &str, field: &str| Expr::FieldAccess {
+            obj: Box::new(Expr::Var(obj.into())),
+            field: field.into(),
+        };
+        let host = host_listener_kinds(&Events::Any);
+        for (obj, method) in [
+            ("history", "pushState"),
+            ("location", "replace"),
+            ("controller", "abort"),
+            ("xhr", "send"),
+            ("window", "print"),
+        ] {
+            let effect = fired_events(&call(obj, method), &[], &no_consts).unwrap();
+            assert!(!effect.reaches(&Events::Any, host), "{obj}.{method}");
+            assert!(effect.reaches(&Events::Any, Kinds::ALL), "{obj}.{method}");
+        }
+        let click = fired_events(&call("el", "click"), &[], &no_consts).unwrap();
+        assert!(click.reaches(&Events::of_prop("onClick"), host));
+        // A `dispatchEvent` fires at its receiver.
+        let ev = Expr::New {
+            id: ExprId(1),
+            fn_: Box::new(Expr::Var("Event".into())),
+            args: vec![Expr::Lit(crate::ir::expr::Prim::String("ping".into()))],
+            ctor: None,
+            on_this: false,
+        };
+        let at_window = super::fired_events(
+            &call("window", "dispatchEvent"),
+            std::slice::from_ref(&ev),
+            &no_consts,
+            Root::Window,
+        )
+        .unwrap();
+        assert!(!at_window.reaches(&Events::of(&["ping"]), host));
+        assert!(at_window.reaches(&Events::of(&["ping"]), Kinds::WINDOW));
+        let unknown = fired_events(&call("el", "dispatchEvent"), &[ev], &no_consts).unwrap();
+        assert!(unknown.reaches(&Events::of(&["ping"]), host));
+    }
 
     #[test]
     fn react_props_hear_their_registered_events() {
@@ -985,7 +1377,10 @@ mod tests {
             fired_events(&Expr::Var("dispatchEvent".into()), &[ev], &no_consts).unwrap()
         };
         assert!(dispatched("MouseEvent", "click").meets(&Events::of_name(Some("submit"))));
-        assert_eq!(dispatched("Event", "ping"), Events::of(&["ping"]));
+        assert_eq!(
+            dispatched("Event", "ping"),
+            Effect::at(Kinds::ALL, Events::of(&["ping"]))
+        );
         let focus = fired_events(&call("focus"), &[], &no_consts).unwrap();
         assert!(focus.meets(&Events::of_prop("onFocus")));
         assert!(focus.meets(&Events::of_prop("onBlur")));
@@ -1011,7 +1406,7 @@ mod tests {
         assert!(program.reach(&Events::of_name(Some("focusin"))));
         assert!(program.reach(&Events::of_name(Some("change"))));
         assert!(program.reach(&Events::of_name(None)), "an unknown name");
-        program.add(&Events::of(&["keydown"]));
+        program.add(&Effect::at(Kinds::ELEMENT, Events::of(&["keydown"])));
         assert!(program.reach(&Events::of_prop("onKeyDown")));
         assert!(!program.reach(&Events::of_name(Some("resize"))));
         program.add(&fired_events(&call("click"), &[], &no_consts).unwrap());
