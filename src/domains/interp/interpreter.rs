@@ -1850,8 +1850,9 @@ fn write_one_slot<T: Transfer>(
 /// ([`exec_slot_write`]).
 ///
 /// The inlining budget bounds the bodies this walk executes, never the walk:
-/// past [`MAX_INLINE_DEPTH`] a callback or a child component is skipped, but a
-/// slot write still lands — dropping it would be a missed write.
+/// past [`MAX_INLINE_DEPTH`] a callback is skipped, but a child component
+/// still runs in its own analysis (#460) and a slot write still lands —
+/// dropping either would be a missed write.
 ///
 /// Invariant: never recurse INTO a `FnLit` body here bodies run only via
 /// `exec_body_depth`; otherwise `run_cfg → exec_full_stmt → exec_callbacks_depth`
@@ -1941,8 +1942,15 @@ fn exec_callbacks_depth<T: Transfer>(
                     );
                     // What it returns goes back to the callee: it escapes
                     // there, at the call (ADR-047).
-                    if let Some(sites) = returned.as_ref().and_then(EnvVal::sites) {
-                        record_reach((*id, crate::engine::calls::CALLEE), Some(sites), &[], ctx);
+                    if let Some(returned) = &returned {
+                        let setters = returned
+                            .as_val()
+                            .as_state_value()
+                            .map_or_else(Vec::new, |v| v.setters());
+                        if returned.sites().is_some() || !setters.is_empty() {
+                            let at = (*id, crate::engine::calls::CALLEE);
+                            record_reach(at, returned.sites(), &setters, ctx);
+                        }
                     }
                     escape_returned(returned.as_ref(), ctx);
                     // A setter is run as a call of it (#291).
@@ -2103,10 +2111,9 @@ fn exec_callbacks_depth<T: Transfer>(
             // it, before the child renders (#371); a host element's props
             // too, which one whose type a scope binds may be.
             run_conversions(transfer, expr, env, ctx, depth);
-            // Fire inter-component inlining for CompApp inside children/fields.
-            if !capped {
-                transfer.eval_expr(expr, env, ctx);
-            }
+            // Fire inter-component inlining for CompApp inside children/fields,
+            // past the budget too (#460): the child's analysis is its own.
+            transfer.eval_expr(expr, env, ctx);
             // What each prop the child may invoke holds (ADR-047).
             if let Expr::ObjectLit { id, fields, .. } = props.peel_ts() {
                 for (i, (name, val)) in fields.iter().enumerate() {
@@ -2640,10 +2647,40 @@ fn record_reach<D: AbstractDomain>(
             false,
             ctx.escaped,
         );
+        r.mark_reach(at.0, at.1);
         if let Some((reached, members)) = reached {
             r.record_reached(at.0, at.1, reached, members);
         }
     });
+}
+
+/// Record what one run of the closure at `site` returned, at its
+/// [`crate::engine::calls::RETURNED`] row: the setters it may be and what
+/// `sites` reaches, read off a module binding when a `return` of `body` is.
+/// Whoever called the closure holds it (#425).
+fn record_returned<D: AbstractDomain>(
+    site: ExprId,
+    body: &CFG,
+    sites: Option<&Sites>,
+    ret: &D,
+    ctx: &AnalysisCtx<D>,
+) {
+    if ctx.calls.is_none() {
+        return;
+    }
+    let at = (site, crate::engine::calls::RETURNED);
+    let setters = ret.as_state_value().map_or_else(Vec::new, |v| v.setters());
+    let module = body
+        .blocks
+        .values()
+        .any(|block| matches!(&block.term, Terminator::Return(expr, _) if reads_module(expr, ctx)));
+    if sites.is_none() && setters.is_empty() && !module {
+        return;
+    }
+    record_reach(at, sites, &setters, ctx);
+    if module {
+        ctx.record(|r| r.mark_module_escape(at.0, at.1));
+    }
 }
 
 /// What a body returns to code the analysis does not see escapes with it.
@@ -3373,6 +3410,7 @@ fn exec_heap_fns<T: Transfer>(
             bind_params(&mut sub_env, &params, args);
             let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, depth + 1);
             let sites = returned_sites(transfer, &body_cfg, &run.exits, ctx);
+            record_returned(id, &body_cfg, sites.as_ref(), &run.ret, ctx);
             placed = Some(match placed {
                 None => sites,
                 Some(acc) => Sites::join_opt(acc.as_ref(), sites.as_ref()),

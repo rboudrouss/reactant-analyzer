@@ -1001,6 +1001,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let hooks_clone = hooks.clone();
     let mut calls = calls.into_inner();
     calls.name_slots(comp_id, &render_cfg);
+    calls.close_returns();
     let pending = RelationInputs {
         inline_regions,
         reducers: reducers.into_own(),
@@ -1553,6 +1554,7 @@ pub fn analyze_program_defining(
                 program_calls.name_slots(*id, &ir.render_cfg);
             }
         }
+        program_calls.close_returns();
         let program_calls = std::sync::Arc::new(program_calls);
         for result in results.values_mut() {
             result.calls = std::sync::Arc::clone(&program_calls);

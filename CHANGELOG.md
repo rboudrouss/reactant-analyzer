@@ -337,6 +337,18 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A handler a listener calls, inside a closure a handed literal holds
+  (`columns={[{ render: (u) => <button onClick={() => edit(u)} /> }]}`), is
+  that listener's write: it was read as called by the literal's receiver at
+  any time, a `setter-in-render` Warning on programs React settles (#453).
+- What a closure handed to code the analysis does not see returns (a setter,
+  a closure it allocates, an object holding either) is handed there too: a
+  receiver calling it while it renders looped in React with nothing
+  reported. It is a `setter-in-render` row (#425).
+- A child component an element built past the inlining budget instantiates
+  (`<><Child onPick={…} /></>` returned by a table column's `render`) was
+  neither analysed nor handed its props, and a loop it closes was silent: it
+  is analysed there too (#460).
 - A setter argument the analysis places at a closure (`setS(c ? f : g)`,
   `setS(fs[0])`, an updater a parent passes as a prop) is called by React,
   which stores its return: it was read as the function itself, a truthy
