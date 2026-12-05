@@ -290,6 +290,10 @@ export function compile(source, name = ENTRY) {
     jsx: "automatic",
     format: "cjs",
     target: "es2022",
+    // The compiler renames an inner name that a binding shadows
+    // (`const Row = memo(function Row…)` → `Row2`); keep the written one, the
+    // name the analyzer reports.
+    keepNames: true,
     sourcefile: name,
   }).code;
 }
