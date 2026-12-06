@@ -278,6 +278,48 @@ impl CFG {
         post
     }
 
+    /// [`Self::rpo`] with each loop's blocks together, its header first and
+    /// what follows the loop after all of them: a weak topological order.
+    /// Plain RPO does not ensure it — the body edge of a loop header is
+    /// visited first, so the code after the loop ranks before the loop's
+    /// body. A loop is a `Back` edge's target with the blocks that reach the
+    /// edge's source without passing it; a block is keyed by the RPO indices
+    /// of the headers of the loops holding it, outermost first, then its own.
+    pub fn loop_nested_order(&self) -> Vec<BlockId> {
+        use std::collections::{HashMap, HashSet};
+        let rpo = self.rpo();
+        let index: HashMap<BlockId, usize> = rpo.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let preds = self.predecessor_map();
+        let mut loops: HashMap<BlockId, HashSet<BlockId>> = HashMap::new();
+        for edge in &self.edges {
+            let (EdgeKind::Back, Some(&header)) = (&edge.kind, index.get(&edge.to)) else {
+                continue;
+            };
+            let blocks = loops.entry(edge.to).or_default();
+            blocks.insert(edge.to);
+            let mut work = vec![edge.from];
+            while let Some(b) = work.pop() {
+                if index.get(&b).is_some_and(|&i| i > header) && blocks.insert(b) {
+                    work.extend(preds.get(&b).into_iter().flatten().copied());
+                }
+            }
+        }
+        let mut headers: HashMap<BlockId, Vec<usize>> = HashMap::new();
+        for (header, blocks) in &loops {
+            for b in blocks {
+                headers.entry(*b).or_default().push(index[header]);
+            }
+        }
+        let mut order = rpo;
+        order.sort_by_cached_key(|b| {
+            let mut key = headers.remove(b).unwrap_or_default();
+            key.sort_unstable();
+            key.push(index[b]);
+            key
+        });
+        order
+    }
+
     /// Structural well-formedness, for `debug_assert!` after a transformation
     /// that rewrites blocks and edges (splicing, remapping).
     ///
@@ -324,5 +366,48 @@ impl CFG {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edges_only(edges: &[(BlockId, BlockId, EdgeKind)]) -> CFG {
+        CFG {
+            entry: 0,
+            blocks: BTreeMap::new(),
+            edges: edges
+                .iter()
+                .map(|(from, to, kind)| Edge {
+                    from: *from,
+                    to: *to,
+                    kind: kind.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// `while (a) {}; while (b) { while (c) {} }; return`: lowering lists a
+    /// header's body edge first, so RPO ranks what follows each loop before
+    /// its body; the loop-nested order keeps every loop together.
+    #[test]
+    fn loop_nested_order_runs_each_loop_before_what_follows_it() {
+        use EdgeKind::*;
+        let cfg = edges_only(&[
+            (0, 1, Unconditional),
+            (1, 2, IfTrue),
+            (1, 3, IfFalse),
+            (2, 1, Back),
+            (3, 4, Unconditional),
+            (4, 5, IfTrue),
+            (4, 7, IfFalse),
+            (5, 6, IfTrue),
+            (5, 8, IfFalse),
+            (6, 5, Back),
+            (8, 4, Back),
+        ]);
+        assert_eq!(cfg.rpo(), vec![0, 1, 3, 4, 7, 5, 8, 6, 2]);
+        assert_eq!(cfg.loop_nested_order(), vec![0, 1, 2, 3, 4, 5, 6, 8, 7]);
     }
 }

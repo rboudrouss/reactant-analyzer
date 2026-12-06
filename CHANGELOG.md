@@ -397,6 +397,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and
   nothing receives them (#419).
+- Faster bodies with loops: the code after a loop runs once the loop has
+  settled, not again at each of its iterations with every closure it calls,
+  which multiplied across sequential loops and nested calls: mantine 210 s →
+  193 s, dub 259 s → 223 s, twenty 2,848 s → 2,706 s, one run each back to
+  back on one machine; every row equal, default and `--info`, on the 11 small
+  repos, mantine and dub, and on twenty (#466).
 
 ### Removed
 
