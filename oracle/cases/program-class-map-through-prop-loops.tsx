@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #347, #452. The child calls `map` of a program class's instance its
 // parent keeps in state: the method, not the array builtin, runs, and calls
 // the parent's setter in the child's render.

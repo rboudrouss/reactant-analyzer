@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #339: a member of a parameter the heap does not place (the parent hands the
 // global object).
 import { useState } from "react";

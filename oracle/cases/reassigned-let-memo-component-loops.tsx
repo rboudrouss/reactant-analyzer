@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #464: `W` is assigned `Loud` after the `memo` of `Quiet`: the element
 // renders `Loud`, which calls the parent's setter while it renders.
 import { memo, useState } from "react";

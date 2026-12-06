@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A static method's `this` is the class it is called off (#338). The static
 // member is kept under a synthetic key, so `K.run` resolves to no body. The
 // class holds no member named `run`, so the method may be its prototype's, a

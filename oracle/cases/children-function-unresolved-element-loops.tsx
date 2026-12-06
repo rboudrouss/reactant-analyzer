@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #440: as `children-function-called-in-render-loops`, the element the child
 // function returns being one whose type the analysis does not resolve.
 import { useState } from "react";

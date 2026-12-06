@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #433. `forEach` calls a function of another file with the setter, which
 // calls it in the render.
 import { useState } from "react";

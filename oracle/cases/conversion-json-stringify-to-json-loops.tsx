@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #360: `JSON.stringify` calls the `toJSON` its argument holds; the argument
 // of a callee the analysis does not run is handed to it, its closures with
 // it: the setter runs at every render.

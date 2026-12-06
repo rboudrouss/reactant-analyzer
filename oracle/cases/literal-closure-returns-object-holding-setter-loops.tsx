@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #425: a literal's closure returns an object it allocates, holding the
 // setter; the receiver calls that member while it renders.
 import { useState } from "react";

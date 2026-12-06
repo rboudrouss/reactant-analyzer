@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // The program replaces a package export through a module `const` that
 // aliases the import: the alias is the import (#404), so the write is a write
 // into the package's object, which may install program code there, and no

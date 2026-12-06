@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #340, a looping twin: the program makes a `Proxy` the literal's
 // prototype, so a read of a member it does not hold runs the trap, and the
 // optional call runs what it returns with the setter, at every render.

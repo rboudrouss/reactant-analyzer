@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #360, #334: a getter installed on `Object.prototype` under `toString` runs
 // at the conversion of a literal that does not hold the member, with the
 // literal as `this`: what it returns, the literal's `run`, is called, with

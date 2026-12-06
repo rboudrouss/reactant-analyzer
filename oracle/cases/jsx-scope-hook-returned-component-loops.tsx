@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A custom hook returns a component it builds with `useCallback`, which
 // renders `Inner` with the hook's setter; `Inner` calls it in its render with
 // a new value each time. The element `<Button/>` takes its type from that

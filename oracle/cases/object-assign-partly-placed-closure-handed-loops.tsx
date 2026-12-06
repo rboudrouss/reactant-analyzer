@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #363, the `Object.assign` neighbour: its source is an object literal or a
 // value the analysis does not place (a prop), so the target may hold the
 // literal's closure; handed to a hook of a package that calls each function

@@ -42,6 +42,8 @@ function release() {
 /**
  * Analyzes the files of `source` (files.mjs) as one project; returns the parsed report.
  * `opts.assume`: the names of the assumptions the run declares (`--assume`, ADR-048).
+ * `opts.warnHandOvers`: the run turns on `--warn-unfollowed-hand-overs`, which makes a setter
+ * handed to program code the analysis does not follow a Warning instead of an Info.
  */
 export async function analyze(source, opts) {
   await acquire();
@@ -52,7 +54,7 @@ export async function analyze(source, opts) {
   }
 }
 
-function analyzeNow(source, { bin = reactantBinary(), assume = [] } = {}) {
+function analyzeNow(source, { bin = reactantBinary(), assume = [], warnHandOvers = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "reactant-oracle-"));
   for (const f of splitFiles(source)) writeFileSync(join(dir, f.name), f.text);
   return new Promise((res, rej) => {
@@ -60,7 +62,7 @@ function analyzeNow(source, { bin = reactantBinary(), assume = [] } = {}) {
       bin,
       // `--per-component`: a claim is judged on the component it is made
       // about, at that component's own level, not at its group's (#271).
-      ["check", "--format", "json", "--per-component", "--fail-on", "never", "--info", "--project", "plain", ...assume.flatMap((a) => ["--assume", a]), dir],
+      ["check", "--format", "json", "--per-component", "--fail-on", "never", "--info", "--project", "plain", ...(warnHandOvers ? ["--warn-unfollowed-hand-overs"] : []), ...assume.flatMap((a) => ["--assume", a]), dir],
       { cwd: dir, maxBuffer: 64 << 20, timeout: 60_000 },
       (err, stdout, stderr) => {
         rmSync(dir, { recursive: true, force: true });
@@ -76,9 +78,9 @@ function analyzeNow(source, { bin = reactantBinary(), assume = [] } = {}) {
 }
 
 /**
- * The rules whose Info hand-over row (a setter handed to package code the
- * analysis does not see, the row's `setters`) is a limit the analyzer reports for its
- * component: no loop claim, but no silence either (docs/semantics.md §5).
+ * The rules whose Info hand-over row (a setter handed to code the analysis does not see or does
+ * not follow, the row's `setters`) is a limit the analyzer reports for its component: no loop
+ * claim, but no silence either (docs/semantics.md §5).
  */
 export const HAND_OVER_RULES = new Set(["setter-in-render", "cross-setter-in-render"]);
 

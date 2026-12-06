@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #339: the same write through a name bound to `window`: the condition is that
 // the heap places nothing, whatever the receiver spells.
 import { useState } from "react";

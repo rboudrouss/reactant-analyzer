@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #419. A write rooted at an import of the constant, in another file, makes
 // its members no longer the literal's: the member read here is the function
 // written there, which calls the callback in the render.

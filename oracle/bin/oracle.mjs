@@ -8,7 +8,10 @@
 //
 // Every command takes --jobs N (default: cores - 1), the number of React
 // workers and of analyzer processes running at once, and --assume NAME[,NAME], the
-// assumptions the analyzer runs under (ADR-048; `cases`: every case, and only so).
+// assumptions the analyzer runs under (ADR-048; `cases`: every case, and only so), and
+// --warn-unfollowed-hand-overs, the reading where a setter handed to program code the analysis
+// does not follow is a Warning (`cases`: every case, and only so; without it, `cases` runs both
+// readings).
 // REACTANT_BIN overrides the analyzer binary (default: target/release/reactant).
 
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
@@ -46,9 +49,12 @@ function assumed(spec) {
   return typeof spec === "string" && spec ? spec.split(",") : [];
 }
 
-/** `assume`: the assumptions the analyzer runs under (ADR-048); React does not change. */
-async function check(pool, source, assume = []) {
-  const [react, report] = await Promise.all([pool.run(source), analyze(source, { assume })]);
+/**
+ * `assume`: the assumptions the analyzer runs under (ADR-048); `warnHandOvers`: it runs with
+ * `--warn-unfollowed-hand-overs`. React does not change.
+ */
+async function check(pool, source, assume = [], warnHandOvers = false) {
+  const [react, report] = await Promise.all([pool.run(source), analyze(source, { assume, warnHandOvers })]);
   const c = claims(report);
   return { react, claims: c, ...judge(react, c) };
 }
@@ -94,9 +100,10 @@ async function cmdRun(opts) {
   const pool = startPool(opts);
   const ran = [];
   const assume = assumed(opts.assume);
+  const warn = Boolean(opts["warn-unfollowed-hand-overs"]);
   for (const f of opts._) {
-    const r = await check(pool, readFileSync(f, "utf8"), assume);
-    console.log(`── ${f}${assume.length ? ` (assume ${assume.join(", ")})` : ""}\n${describe(r)}\n`);
+    const r = await check(pool, readFileSync(f, "utf8"), assume, warn);
+    console.log(`── ${f}${assume.length ? ` (assume ${assume.join(", ")})` : ""}${warn ? " (warn unfollowed hand-overs)" : ""}\n${describe(r)}\n`);
     ran.push([f, r.react.realmChanged]);
   }
   await pool.close();
@@ -108,9 +115,14 @@ async function cmdRun(opts) {
  * `// oracle: assume=<name> fn` headers. The last says what the case's verdict
  * is when the analyzer runs under that assumption (ADR-048): `cases` runs it a second time so,
  * and only there is a violation the expected verdict — the assumption's stated price.
+ * `// oracle: default=disclosed` and `// oracle: warnUnfollowedHandOvers=tp` say the verdict of
+ * the two readings of a hand-over to program code the analysis does not follow (an Info row by
+ * default, a Warning under `--warn-unfollowed-hand-overs`): a case that differs between them
+ * states both, and each is the only verdict accepted in its reading. `// oracle:
+ * assumeWarned=<name> tp` is the same for a run under that assumption with the option on.
  */
 function caseHeader(source) {
-  const h = { react: null, known: null, issue: null, assumed: new Map() };
+  const h = { react: null, known: null, issue: null, assumed: new Map(), assumedWarned: new Map(), byDefault: null, warned: null };
   for (const m of source.matchAll(/^\/\/ oracle: (\w+)=(\S+)(?: (#\d+|[\w-]+))?/gm)) {
     if (m[1] === "react") h.react = m[2];
     if (m[1] === "known") {
@@ -118,25 +130,30 @@ function caseHeader(source) {
       h.issue = m[3] ?? null;
     }
     if (m[1] === "assume" && m[3]) h.assumed.set(m[2], m[3]);
+    if (m[1] === "assumeWarned" && m[3]) h.assumedWarned.set(m[2], m[3]);
+    if (m[1] === "default") h.byDefault = m[2];
+    if (m[1] === "warnUnfollowedHandOvers") h.warned = m[2];
   }
   return h;
 }
 
 /**
- * The problems of one run of a case: `assume` is the assumption it ran under, `null` for the
- * default run. Under an assumption the case states a verdict for, that verdict is the only one
- * accepted; otherwise the default rules hold (a violation fails unless `known`).
+ * The problems of one run of a case: `reading` is how it ran, `{ assume, warn }` — the assumption
+ * and whether `--warn-unfollowed-hand-overs` was on, `null` and `false` for the default run.
+ * Under a reading the case states a verdict for, that verdict is the only one accepted; otherwise
+ * the default rules hold (a violation fails unless `known`).
  */
-function caseProblems(r, h, assume) {
+function caseProblems(r, h, { assume, warn }) {
   const problems = [];
+  const where = [assume && `under ${assume}`, warn && "under warnUnfollowedHandOvers"].filter(Boolean).join(" and ") || "by default";
   if (!h.react) problems.push("missing `// oracle: react=loop|converges|perpetual` header");
   else if (h.react !== r.react.verdict) problems.push(`React did \`${r.react.verdict}\`, the case expects \`${h.react}\`: the reading of React in docs/semantics.md is wrong here`);
-  const stated = assume ? h.assumed.get(assume) : undefined;
+  const stated = warn ? (assume ? h.assumedWarned.get(assume) : h.warned) : assume ? h.assumed.get(assume) : h.byDefault;
   if (stated) {
-    if (stated !== r.verdict) problems.push(`under ${assume} the case expects \`${stated}\`, the verdict is ${r.verdict}${r.why ? `: ${r.why}` : ""}`);
+    if (stated !== r.verdict) problems.push(`${where} the case expects \`${stated}\`, the verdict is ${r.verdict}${r.why ? `: ${r.why}` : ""}`);
     return problems;
   }
-  if (VIOLATIONS.has(r.verdict) && h.known !== r.verdict) problems.push(`new ${r.verdict}${assume ? ` under ${assume}` : ""}: ${r.why}`);
+  if (VIOLATIONS.has(r.verdict) && h.known !== r.verdict) problems.push(`new ${r.verdict}${where === "by default" ? "" : ` ${where}`}: ${r.why}`);
   if (h.known && h.known !== r.verdict) problems.push(`marked known=${h.known} ${h.issue ?? ""} but the verdict is now ${r.verdict}: if the issue is fixed, drop the \`known\` line`);
   return problems;
 }
@@ -146,34 +163,45 @@ async function cmdCases(opts) {
   const dir = resolve(opts._[0] ?? join(here, "../cases"));
   const files = readdirSync(dir).filter((f) => /\.(tsx|jsx)$/.test(f)).sort();
   const pool = startPool(opts);
-  // `--assume NAME`: every case runs under it, and only so. By default every case runs as it is,
-  // and a case that states its verdict under an assumption runs a second time under it.
+  // `--assume NAME`: every case runs under it, and only so; `--warn-unfollowed-hand-overs`: every
+  // case runs with it, and only so. By default every case runs as it is, then with the option on,
+  // and a case that states its verdict under an assumption runs once more under it.
   const only = typeof opts.assume === "string" ? opts.assume : null;
+  const onlyWarn = Boolean(opts["warn-unfollowed-hand-overs"]);
   let failures = 0;
   let runs = 0;
   const results = await Promise.all(
     files.map(async (f) => {
       const source = readFileSync(join(dir, f), "utf8");
       const h = caseHeader(source);
-      const ways = only ? [only] : [null, ...h.assumed.keys()];
-      const rs = await Promise.all(ways.map(async (a) => [a, await check(pool, source, assumed(a))]));
+      const ways =
+        only || onlyWarn
+          ? [{ assume: only, warn: onlyWarn }]
+          : [
+              { assume: null, warn: false },
+              ...[...h.assumed.keys()].map((assume) => ({ assume, warn: false })),
+              { assume: null, warn: true },
+              ...[...h.assumedWarned.keys()].map((assume) => ({ assume, warn: true })),
+            ];
+      const rs = await Promise.all(ways.map(async (w) => [w, await check(pool, source, assumed(w.assume), w.warn)]));
       return [f, rs, h];
     }),
   );
   for (const [f, rs, h] of results) {
-    for (const [assume, r] of rs) {
+    for (const [reading, r] of rs) {
       runs += 1;
-      const problems = caseProblems(r, h, assume);
-      const stated = assume && h.assumed.get(assume);
+      const problems = caseProblems(r, h, reading);
+      const stated = reading.warn ? (reading.assume ? h.assumedWarned.get(reading.assume) : h.warned) : reading.assume ? h.assumed.get(reading.assume) : null;
       const tag = problems.length ? "FAIL" : stated && VIOLATIONS.has(r.verdict) ? "price" : VIOLATIONS.has(r.verdict) ? `known ${h.issue ?? ""}`.trim() : "ok";
-      console.log(`${tag.padEnd(10)} ${f.padEnd(40)} react=${r.react.verdict.padEnd(10)} ${r.verdict}${assume ? `  (assume ${assume})` : ""}`);
+      const how = [reading.assume && `assume ${reading.assume}`, reading.warn && "warnUnfollowedHandOvers"].filter(Boolean).join(", ");
+      console.log(`${tag.padEnd(10)} ${f.padEnd(40)} react=${r.react.verdict.padEnd(10)} ${r.verdict}${how ? `  (${how})` : ""}`);
       for (const p of problems) console.log(`           ${p}`);
       if (problems.length) console.log(describe(r).replace(/^/gm, "           "));
       failures += problems.length ? 1 : 0;
     }
   }
   await pool.close();
-  console.log(`\n${files.length} cases, ${failures} failing (${runs} runs${only ? `, all under ${only}` : ""})`);
+  console.log(`\n${files.length} cases, ${failures} failing (${runs} runs${only ? `, all under ${only}` : ""}${onlyWarn ? ", all under warnUnfollowedHandOvers" : ""})`);
   reportRespawns(pool, results.flatMap(([f, rs]) => rs.map(([, r]) => [f, r.react.realmChanged])));
   process.exit(failures ? 1 : 0);
 }
@@ -193,6 +221,7 @@ async function cmdFuzz(opts) {
   const started = Date.now();
   // `--assume NAME[,NAME]`: the analyzer runs under those assumptions (ADR-048).
   const assume = assumed(opts.assume);
+  const warn = Boolean(opts["warn-unfollowed-hand-overs"]);
 
   const ids = Array.from({ length: count }, (_, i) => i);
   const results = new Array(count);
@@ -204,7 +233,7 @@ async function cmdFuzz(opts) {
         const i = ids.shift();
         const program = generate(seed, i);
         const source = printProgram(program);
-        results[i] = { program, source, ...(await check(pool, source, assume)) };
+        results[i] = { program, source, ...(await check(pool, source, assume, warn)) };
         if (++done % 50 === 0) process.stderr.write(`  ${done}/${count}\r`);
       }
     }),
@@ -215,7 +244,7 @@ async function cmdFuzz(opts) {
     if (VIOLATIONS.has(r.verdict)) violations[i] = r.verdict;
   }
   const secs = ((Date.now() - started) / 1000).toFixed(1);
-  console.log(`seed ${seed}, ${count} programs in ${secs}s${assume.length ? `, under ${assume.join(", ")}` : ""}`);
+  console.log(`seed ${seed}, ${count} programs in ${secs}s${assume.length ? `, under ${assume.join(", ")}` : ""}${warn ? ", with warnUnfollowedHandOvers" : ""}`);
   // `--verdicts FILE`: every program's verdict, by index, to compare two runs program by program.
   if (typeof opts.verdicts === "string") writeFileSync(resolve(opts.verdicts), JSON.stringify(results.map((r) => r.verdict)) + "\n");
   console.log(VERDICTS.map((v) => `${v}=${tally[v]}`).join("  "));
@@ -235,9 +264,9 @@ async function cmdFuzz(opts) {
     results.map(async (r) => {
       if (!VIOLATIONS.has(r.verdict) || !opts.shrink || r.verdict === "parse-error") return r;
       const target = r.verdict;
-      const { program } = await shrink(r.program, async (cand) => (await check(pool, printProgram(cand), assume)).verdict === target);
+      const { program } = await shrink(r.program, async (cand) => (await check(pool, printProgram(cand), assume, warn)).verdict === target);
       const source = printProgram(program);
-      return { program, source, ...(await check(pool, source, assume)) };
+      return { program, source, ...(await check(pool, source, assume, warn)) };
     }),
   );
   const seen = new Map();
@@ -287,7 +316,7 @@ const opts = parseArgs(process.argv.slice(2));
 const cmd = opts._.shift();
 const commands = { run: cmdRun, cases: cmdCases, fuzz: cmdFuzz };
 if (!commands[cmd]) {
-  console.error("usage: oracle.mjs run FILE... | cases [DIR] | fuzz [--seed S] [--count N] [--shrink] [--out DIR] [--baseline FILE] [--write-baseline]");
+  console.error("usage: oracle.mjs run FILE... | cases [DIR] | fuzz [--seed S] [--count N] [--shrink] [--out DIR] [--baseline FILE] [--write-baseline] [--warn-unfollowed-hand-overs]");
   process.exit(2);
 }
 await commands[cmd](opts);

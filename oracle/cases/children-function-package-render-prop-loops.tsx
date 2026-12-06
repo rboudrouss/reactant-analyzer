@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #440: a package component calls its `children` while it renders (a
 // render prop), whose element calls the owner's setter while it renders.
 // The setter, held by a closure handed to package code, is claimed where

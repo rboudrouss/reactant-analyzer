@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A name bound to a spread of itself, handed to a callee that calls it.
 import { useState } from "react";
 import { runNow } from "ext";

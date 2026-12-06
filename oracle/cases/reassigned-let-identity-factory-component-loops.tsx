@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #464, #406: `factory` returns its argument, but `W` is assigned `Loud`
 // afterwards: the element renders `Loud`, which calls the parent's setter
 // while it renders.

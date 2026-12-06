@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A package's function, the method of a literal (#340): the call binds `this`
 // to the literal, which code the analysis does not see reads. The receiver is
 // handed to that code, and the setter it holds with it: a Warning.

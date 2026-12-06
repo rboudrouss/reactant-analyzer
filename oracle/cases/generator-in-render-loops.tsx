@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // The render spelling of `generator-yields-setter-loops` (#317).
 import { useState } from "react";
 

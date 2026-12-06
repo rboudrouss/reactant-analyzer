@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #347. The object's own `forEach` never calls its callback, which writes
 // state: nothing writes in the render. The builtin's timing is not read: the
 // callback is an argument of a program method, handed as any is.

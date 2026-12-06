@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #439: as `dispatch-mark-children-handover-loops`, with the setter handed to
 // a program function the analysis does not follow (read off
 // `Object.values`), which calls it while `Switch` renders.

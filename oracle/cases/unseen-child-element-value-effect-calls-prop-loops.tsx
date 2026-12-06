@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #325. `C` is an element value the analysis does not resolve to a component:
 // a child it does not see, which may call what it is handed at any time. Here
 // its effect calls the closure, after every commit; the closure writes a new

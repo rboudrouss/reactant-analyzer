@@ -144,10 +144,15 @@ shrinks back to one file and no `ext` was not caused by either.
   claim on another component does not count: with three components, a Warning
   on the wrong one would otherwise hide the missing one. The disclosure is a
   *hand-over row*: an Info of `setter-in-render` or `cross-setter-in-render`
-  that carries `setters` (a setter handed to code the analysis proves is a
-  package's, which may run it during render; the analyzer runs with `--info`,
-  so the row is in the report). A hand-over to anything else is a Warning, a
-  loop claim like any other. A loop with no claim on its components and such a row on
+  that carries `setters` (a setter handed to code the analysis does not see, a
+  package's, or does not follow, the program's, which may run it during render;
+  the analyzer runs with `--info`, so the row is in the report). **Under
+  `--warn-unfollowed-hand-overs` a hand-over to the program's code is a
+  Warning, a loop claim like any other**: the oracle reads every program twice,
+  by default (where the Info row discloses) and with that option (where the
+  claim is made), and `cases` states a case's verdict in each reading when it
+  differs (`// oracle: default=disclosed`, `// oracle: warnUnfollowedHandOvers=tp`).
+  A loop with no claim on its components and such a row on
   one of them is `disclosed`: not a `tp`, since no loop was claimed at
   Warning, and not an `fn`, since the report names the setter and the code it
   went to. A loop with neither is `fn`, the violation. When an
@@ -169,7 +174,7 @@ since it does not settle, it refutes none either (P2 holds). It is counted as
 
 A program the analyzer cannot parse is `parse-error`, also a violation. The
 other classes are `tp` and `tn` (agreement), `disclosed` (above: a loop the
-analyzer reported as a hand-over to package code, counted apart),
+analyzer reported as a hand-over to code it does not see or does not follow, counted apart),
 `fp` (a Warning on a program that settles, tolerated and counted; an Info
 hand-over row on a program that settles is no claim, so that program is `tn`),
 `perpetual`, and `invalid` (React crashed).
@@ -209,6 +214,17 @@ node oracle/bin/oracle.mjs run some/file.tsx        # one program, every detail
   case that states no verdict for it is judged by the default rules), and
   `fuzz --assume NAME` the sample; `fuzz --verdicts FILE` writes every
   program's verdict, to compare two runs program by program.
+- **A case run with `--warn-unfollowed-hand-overs`** (#480): `cases` runs
+  every case twice more than its assumptions ask, by default and with the
+  option on, where the setters handed to the program's code the analysis does
+  not follow are Warnings. A case whose verdict differs between the two states
+  both: `// oracle: default=disclosed` and `// oracle: warnUnfollowedHandOvers=tp`,
+  each the only verdict accepted in its reading; a case that states none must
+  have no violation in either. `cases --warn-unfollowed-hand-overs` runs every
+  case in that reading alone, `fuzz --warn-unfollowed-hand-overs` the sample;
+  a case that states a verdict under an assumption and whose option reading
+  differs states it too (`// oracle: assumeWarned=<name> tp`);
+  the violations must be the same in both readings (the baseline holds them).
 - **`fuzz`** generates programs, judges them, and with `--shrink` reduces each
   violation and prints it once per distinct shape. It also reports how many
   `fn` go through `ext`, span several files, or have a claim on a component

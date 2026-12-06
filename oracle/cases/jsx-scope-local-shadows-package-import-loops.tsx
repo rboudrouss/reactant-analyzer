@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A local of the component shadows a package import of the same name:
 // `<D/>` renders the program's `Loud`, which calls the prop in its render.
 // The package's `ClickCalls` is not the component that runs here, so the

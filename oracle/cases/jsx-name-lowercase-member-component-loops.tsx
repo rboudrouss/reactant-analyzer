@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #410. A member name is a reference whatever its root's case: `<ns.item/>`
 // renders `ns.item`, here `Loud`, which calls its prop in its render.
 import { useState } from "react";

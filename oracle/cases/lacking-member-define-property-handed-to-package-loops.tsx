@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #366: `Object.defineProperty` bound and handed to a package, which calls
 // it: the getter lands on `Object.prototype` under the name the literal does
 // not hold, the read runs it and the optional call runs what it returns with

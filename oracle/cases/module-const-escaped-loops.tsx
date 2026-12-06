@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #419. The constant read as a value — an argument, here handed through a
 // package callback to a function that writes into it — may be changed
 // there: after `fill(T)`, the member read is a function that calls the
