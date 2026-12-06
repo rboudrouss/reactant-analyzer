@@ -38,6 +38,7 @@ fn rows(paths: &[&str]) -> Vec<(String, String, String, String)> {
         "never",
         "--all-roots",
         "--info",
+        "--warn-unfollowed-hand-overs",
     ]);
     let out = reactant(&args);
     let doc: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout))

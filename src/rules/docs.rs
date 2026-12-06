@@ -134,8 +134,11 @@ pub const RULE_DOCS: &[RuleDoc] = &[
                       loops. Error needs two proofs: the call dominates every exit, and \
                       calling the prop provably writes. A prop that only *carries* a \
                       captured setter into a handler warns instead. A parent's setter handed \
-                      to a package's code is a limit of the analysis, an Info shown with \
-                      `--info`, as for `setter-in-render`.",
+                      to code the analysis does not see (a package's) or does not follow \
+                      (the program's) is a limit of the analysis, an Info shown with \
+                      `--info`, as for `setter-in-render`; \
+                      `--warn-unfollowed-hand-overs` shows the ones to the program's code \
+                      as Warnings.",
         "function Child({ setTotal }) { setTotal(42); return <div/>; }",
         "Move the call into a `useEffect` or an event handler.",
     ),
@@ -271,10 +274,13 @@ pub const RULE_DOCS: &[RuleDoc] = &[
                       callee with no timing summary (`handleSubmit(onSubmit)`, a builtin \
                       the analysis does not model, a package's component), so the analyzer \
                       cannot rule out that it runs during render (one row per hand-over, \
-                      listing every setter it hands): a Warning, or an Info shown with \
-                      `--info` when the callee is provably a package's code, a limit of \
-                      the analysis that the default summary counts; an effect that loops \
-                      through any such callee is still `infinite-loop`'s Warning. Or it is \
+                      listing every setter it hands): an Info shown with `--info`, a \
+                      limit of the analysis that the default summary counts, whether the \
+                      callee is provably a package's code or the program's code the \
+                      analysis does not follow; `--warn-unfollowed-hand-overs` \
+                      (`warnUnfollowedHandOvers` in the config) shows the ones to the \
+                      program's code as Warnings. An effect that loops through any such \
+                      callee is still `infinite-loop`'s Warning. Or it is \
                       called in a getter or setter, which runs wherever its member is read \
                       or written, the render included (Warning). A write a \
                       known registrar defers (`setTimeout(() => setN(1))`) is proven not to \

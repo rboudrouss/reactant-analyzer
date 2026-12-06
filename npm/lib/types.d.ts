@@ -26,6 +26,12 @@ export interface Options {
   showClean?: boolean;
   /** Render each finding's witness chain. */
   trace?: boolean;
+  /**
+   * Report a setter handed to program code the analysis does not follow as
+   * a Warning instead of an Info. A setter handed to a package's code stays
+   * an Info.
+   */
+  warnUnfollowedHandOvers?: boolean;
   verbose?: boolean;
   /** Analyze every component, not only the reachable roots. */
   allRoots?: boolean;

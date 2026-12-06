@@ -3,8 +3,10 @@
 //! one copy hands over is never read as the other's. A component that
 //! splices the hook twice keeps what both of its copies hand over. One
 //! hand-over site of a component is one row listing every setter it hands
-//! (#377), at its level: an Info for package code, a Warning otherwise
-//! (#394), and the closing line of a run says what was not shown.
+//! (#377), at its level: an Info, whether it goes to package code or to the
+//! program's code the analysis does not follow, which is a Warning under
+//! `--warn-unfollowed-hand-overs` (#394, #480), and the closing line of a run
+//! says what was not shown.
 
 use std::process::Command;
 
@@ -33,9 +35,22 @@ fn json(dir: &str, extra: &[&str]) -> serde_json::Value {
     serde_json::from_str(&run(dir, &args)).expect("JSON")
 }
 
+/// What turns a hand-over to program code the analysis does not follow back
+/// into a Warning, so that a row's level says whose code the setter went to.
+const WARN: &str = "--warn-unfollowed-hand-overs";
+
 /// The JSON rows reactant prints for `tests/fixtures/handover_rows/<dir>`
-/// under `--info`, where a hand-over to package code, an Info, is listed.
+/// under `--info` and `--warn-unfollowed-hand-overs`, where a hand-over to
+/// package code is an Info and one to the program's code a Warning.
 fn rows(dir: &str) -> Vec<serde_json::Value> {
+    json(dir, &["--info", WARN])["diagnostics"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The same rows by default, where every hand-over is an Info.
+fn rows_by_default(dir: &str) -> Vec<serde_json::Value> {
     json(dir, &["--info"])["diagnostics"]
         .as_array()
         .unwrap()
@@ -236,12 +251,13 @@ fn handed(component: &str, line: u64, severity: &str) -> (String, u64, String) {
     (component.to_string(), line, severity.to_string())
 }
 
-/// A hand-over row is an Info only where the callee is provably a package's:
-/// a function or a namespace member imported from a specifier the resolver
-/// maps to no file, a component imported so (#389) or a member element of a
-/// namespace imported so. A function the program declares, a builtin the
-/// analysis does not model, a program context's provider, a name a body
-/// rebinds: Warnings, as before the Info level.
+/// Under `--warn-unfollowed-hand-overs`, a hand-over row is an Info only
+/// where the callee is provably a package's: a function or a namespace member
+/// imported from a specifier the resolver maps to no file, a component
+/// imported so (#389) or a member element of a namespace imported so. A
+/// function the program declares, a builtin the analysis does not model, a
+/// program context's provider, a name a body rebinds: Warnings, as before the
+/// Info level.
 #[test]
 fn only_a_hand_over_to_package_code_is_an_info() {
     assert_eq!(
@@ -301,8 +317,8 @@ fn a_site_handing_to_both_is_two_rows_one_per_level() {
 /// and their setters. The Error and Warning rows are the same either way.
 #[test]
 fn the_default_output_counts_the_hand_overs_it_does_not_show() {
-    let all = json("package", &["--info"]);
-    let shown = json("package", &[]);
+    let all = json("package", &["--info", WARN]);
+    let shown = json("package", &[WARN]);
     let at = |doc: &serde_json::Value, info: bool| -> Vec<serde_json::Value> {
         doc["diagnostics"]
             .as_array()
@@ -333,7 +349,7 @@ fn the_default_output_counts_the_hand_overs_it_does_not_show() {
     assert_eq!((hand_overs.len(), setters), (5, 5), "{all}");
     assert_eq!(shown["summary"]["hidden_hand_overs"], 5, "{shown}");
     assert_eq!(shown["summary"]["hidden_hand_over_setters"], 5, "{shown}");
-    let human = run("package", &[]);
+    let human = run("package", &[WARN]);
     assert!(!human.contains("is handed to package code"), "{human}");
     let others = match infos.len() - hand_overs.len() {
         0 => String::new(),
@@ -344,7 +360,140 @@ fn the_default_output_counts_the_hand_overs_it_does_not_show() {
          not shown, rerun with --info to list them"
     );
     assert!(human.contains(&line), "{line}\n{human}");
-    assert!(!run("package", &["--info"]).contains("not shown, rerun with --info"));
+    assert!(!run("package", &["--info", WARN]).contains("not shown, rerun with --info"));
+}
+
+/// By default every hand-over is an Info, whoever's code it goes to, and the
+/// option brings the program's back as Warnings: the same rows, one level up
+/// and worded as before, the package ones untouched.
+#[test]
+fn by_default_a_hand_over_to_program_code_is_an_info_the_option_makes_a_warning() {
+    let by_default = rows_by_default("package");
+    let warned = rows("package");
+    let hand_overs = |rows: &[serde_json::Value]| -> Vec<(String, u64, String)> {
+        let mut out: Vec<_> = rows
+            .iter()
+            .filter(|d| d["setters"].is_array())
+            .map(|d| {
+                (
+                    d["component"].as_str().unwrap().to_string(),
+                    d["line"].as_u64().unwrap(),
+                    d["severity"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let default_rows = hand_overs(&by_default);
+    assert!(
+        default_rows.iter().all(|(_, _, s)| s == "info"),
+        "{default_rows:?}"
+    );
+    // Nothing moved but the level: the same sites, the package ones as they
+    // were, the program ones at Warning.
+    let warned_rows = hand_overs(&warned);
+    let sites = |rows: &[(String, u64, String)]| -> Vec<(String, u64)> {
+        rows.iter().map(|(c, l, _)| (c.clone(), *l)).collect()
+    };
+    assert_eq!(sites(&default_rows), sites(&warned_rows));
+    assert_eq!(default_rows.len(), 10);
+    assert_eq!(
+        warned_rows.iter().filter(|(_, _, s)| s == "info").count(),
+        5,
+        "the package ones stay Infos: {warned_rows:?}"
+    );
+
+    for d in by_default.iter().filter(|d| d["setters"].is_array()) {
+        let message = d["message"].as_str().unwrap();
+        assert!(
+            message.contains("to package code the analysis does not see")
+                || message.contains("to code of the program the analysis does not follow"),
+            "{message}"
+        );
+        assert!(!message.contains("no timing summary"), "{message}");
+    }
+    // A row called during render is not a hand-over and keeps its level.
+    let called = |rows: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        rows.iter()
+            .filter(|d| !d["setters"].is_array() && d["rule"] == "setter-in-render")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(called(&by_default), called(&warned));
+}
+
+/// The default summary says both kinds, how many sit in package code, and
+/// names the option; the JSON splits them; with the option on, only the
+/// package ones are hidden, and the output says it is on.
+#[test]
+fn the_summary_splits_the_hidden_hand_overs_by_whose_code_they_went_to() {
+    let shown = json("package", &[]);
+    assert_eq!(shown["summary"]["hidden_hand_overs"], 10, "{shown}");
+    assert_eq!(shown["summary"]["hidden_hand_over_setters"], 10, "{shown}");
+    assert_eq!(shown["summary"]["hidden_package_hand_overs"], 5, "{shown}");
+    assert_eq!(
+        shown["summary"]["hidden_package_hand_over_setters"], 5,
+        "{shown}"
+    );
+    assert!(shown.get("warn_unfollowed_hand_overs").is_none(), "{shown}");
+    let human = run("package", &[]);
+    assert!(
+        human.contains(
+            "10 setter(s) handed to code the analysis does not follow (10 site(s), 5 of them in \
+             package code)"
+        ),
+        "{human}"
+    );
+    assert!(
+        human.contains("--warn-unfollowed-hand-overs shows the ones in program code as warnings"),
+        "{human}"
+    );
+    assert!(!human.contains("warnUnfollowedHandOvers is on"), "{human}");
+
+    let warned = json("package", &[WARN]);
+    assert_eq!(warned["summary"]["hidden_hand_overs"], 5, "{warned}");
+    assert_eq!(
+        warned["summary"]["hidden_package_hand_overs"], 5,
+        "{warned}"
+    );
+    assert_eq!(warned["warn_unfollowed_hand_overs"], true, "{warned}");
+    let human = run("package", &[WARN]);
+    assert!(
+        human.contains("5 setter(s) handed to package code the analysis does not see (5 site(s))"),
+        "{human}"
+    );
+    assert!(
+        !human.contains("--warn-unfollowed-hand-overs shows"),
+        "{human}"
+    );
+    assert!(
+        human.contains(
+            "warnUnfollowedHandOvers is on: a setter handed to program code the analysis does \
+             not follow is shown as a warning"
+        ),
+        "{human}"
+    );
+}
+
+/// `--fail-on warning` fails on a hand-over to program code only under the
+/// option.
+#[test]
+fn a_hand_over_to_program_code_fails_a_run_only_under_the_option() {
+    let exit = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_reactant"))
+            .arg("tests/fixtures/handover_rows/summary_both")
+            .args(["--config", "tests/fixtures/all-rules.json"])
+            .args(extra)
+            .env("NO_COLOR", "1")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("run reactant binary")
+            .status
+            .code()
+    };
+    assert_eq!(exit(&[]), Some(0));
+    assert_eq!(exit(&[WARN]), Some(1));
 }
 
 /// The levels of the hand-over rows of `members/<dir>`, one program each:
@@ -429,13 +578,28 @@ fn the_closing_line_says_when_the_analysis_was_not_exhaustive() {
         "{listed}"
     );
 
-    // A Warning shown, an Info hidden.
-    let both = run("summary_both", &[]);
+    // A Warning shown, an Info hidden: the Warning is a hand-over to the
+    // program's code, which the option shows.
+    let both = run("summary_both", &[WARN]);
     assert!(both.contains("⚠  1 warning(s) across 1 file(s)."), "{both}");
     assert!(
         both.contains(
             "1 setter(s) handed to package code the analysis does not see (1 site(s)) is not \
              shown, rerun with --info to list them"
+        ),
+        "{both}"
+    );
+
+    // By default both are hidden: nothing shown, two limits met, and the
+    // line names the option.
+    let both = run("summary_both", &[]);
+    assert!(!both.contains("no issues found"), "{both}");
+    assert!(
+        both.contains(
+            "⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 2 \
+             limit(s), 2 setter(s) handed to code the analysis does not follow (2 site(s), 1 of \
+             them in package code); rerun with --info to list them (--warn-unfollowed-hand-overs \
+             shows the ones in program code as warnings)."
         ),
         "{both}"
     );

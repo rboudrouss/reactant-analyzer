@@ -9,7 +9,7 @@ use reactant::{
         analyze_program,
     },
     lowering::{lower_custom_hooks, lower_program},
-    rules::{Diagnostic, RuleCtx, all_rules},
+    rules::{Diagnostic, RuleConfig, RuleCtx, all_rules},
 };
 
 // ── Helpers ───────────────────────────────────────────────name────────────────
@@ -52,7 +52,11 @@ fn parse_and_analyze(src: &str) -> ProgramAnalysisResult {
 
 fn diags_for(result: &ProgramAnalysisResult, component: &str) -> Vec<Diagnostic> {
     let rules = all_rules();
-    let ctx = RuleCtx::new(result, result.component_named(component).unwrap());
+    let ctx = RuleCtx::with_config(
+        result,
+        result.component_named(component).unwrap(),
+        RuleConfig::default().with_warn_unfollowed_hand_overs(true),
+    );
     rules.iter().flat_map(|r| r.check(&ctx)).collect()
 }
 

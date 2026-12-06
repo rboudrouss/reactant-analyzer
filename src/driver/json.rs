@@ -33,6 +33,12 @@ struct JsonReport<'a> {
     /// none is byte-identical to one before the field existed.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     assumption_values: std::collections::BTreeMap<&'static str, &'a [String]>,
+    /// Present, `true`, only under `warnUnfollowedHandOvers`: a setter handed
+    /// to program code the analysis does not follow is a warning in this
+    /// run, not an info. A run without it is byte-identical to one before
+    /// the field existed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    warn_unfollowed_hand_overs: bool,
     /// Present only under `--follow-imports` (#138): what the run read beyond
     /// the named paths, and what it found there and is not reporting.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -223,10 +229,15 @@ struct JsonSummary {
     /// `--info`, where they are in `diagnostics`.
     hidden_infos: usize,
     /// Of `hidden_infos`, the hand-over rows of `setter-in-render` /
-    /// `cross-setter-in-render` (one per site that hands setters to package
-    /// code the analysis does not see), and the setters they list.
+    /// `cross-setter-in-render` (one per site that hands setters to code the
+    /// analysis does not see or does not follow), and the setters they list.
     hidden_hand_overs: usize,
     hidden_hand_over_setters: usize,
+    /// Of those, the rows (and their setters) whose code is a package's; the
+    /// others are the program's, which `warnUnfollowedHandOvers` makes
+    /// warnings.
+    hidden_package_hand_overs: usize,
+    hidden_package_hand_over_setters: usize,
     components_analyzed: usize,
     exit_code: i32,
 }
@@ -450,6 +461,7 @@ pub fn render(
             })
             .into_iter()
             .collect(),
+        warn_unfollowed_hand_overs: report.warn_unfollowed_hand_overs,
         followed: report.followed.as_ref().map(|f| JsonFollowed {
             files: f.files,
             examples: &f.examples,
@@ -463,6 +475,8 @@ pub fn render(
             hidden_infos: report.hidden.infos,
             hidden_hand_overs: report.hidden.hand_overs,
             hidden_hand_over_setters: report.hidden.setters,
+            hidden_package_hand_overs: report.hidden.package_hand_overs,
+            hidden_package_hand_over_setters: report.hidden.package_setters,
             components_analyzed: report.components.len(),
             exit_code: report.exit_code,
         },

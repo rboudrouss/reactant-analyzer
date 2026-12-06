@@ -26,6 +26,12 @@ pub struct CheckArgs {
     #[arg(long)]
     pub info: bool,
 
+    /// Show a setter handed to program code the analysis does not follow as a
+    /// Warning instead of an Info (a setter handed to a package's code stays
+    /// an Info). Off by default; stated in the output.
+    #[arg(long)]
+    pub warn_unfollowed_hand_overs: bool,
+
     /// Show components with no findings (hidden by default)
     #[arg(long)]
     pub show_clean: bool,
@@ -147,6 +153,7 @@ pub fn run(mut args: CheckArgs) -> i32 {
         info: args.info,
         show_clean: args.show_clean,
         trace: args.trace,
+        warn_unfollowed_hand_overs: args.warn_unfollowed_hand_overs,
         verbose: args.verbose,
         all_roots: args.all_roots,
         entry: args.entry.clone(),
@@ -170,6 +177,7 @@ pub fn run(mut args: CheckArgs) -> i32 {
     };
     partial.merge(&cfg);
     let mut overrides = reactant::config::resolve_overrides(&cfg, &args.rule, &args.ignore_rule);
+    overrides.warn_unfollowed_hand_overs = partial.warn_unfollowed_hand_overs;
     let mut rule_options = Vec::new();
     for arg in &args.rule_option {
         match reactant::config::parse_rule_option(arg) {

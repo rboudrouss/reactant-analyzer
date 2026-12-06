@@ -15,6 +15,7 @@ const BOOL_OPTIONS = [
   "info",
   "showClean",
   "trace",
+  "warnUnfollowedHandOvers",
   "verbose",
   "allRoots",
   "followImports",

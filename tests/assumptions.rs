@@ -682,19 +682,25 @@ export function App() {{
     }
 }
 
-/// Code that is not provably a package's keeps its Warning either way: a
-/// program child the analysis does not resolve, and a package element once
-/// the program writes code into a package import (#401's voiding fact).
+/// Code that is not provably a package's stays the program's, and a Warning
+/// under `--warn-unfollowed-hand-overs`, either way: a program child the
+/// analysis does not resolve, and a package element once the program writes
+/// code into a package import (#401's voiding fact).
 #[test]
 fn package_props_on_events_leave_program_code_and_a_replaced_package() {
+    let warn = "--warn-unfollowed-hand-overs";
     let p = Project::case("package-props-unresolved-program-child-loops");
     assert_eq!(
-        hand_overs(&p.json(&["--info"])),
+        hand_overs(&p.json(&["--info", warn])),
+        ["setter-in-render:warning"]
+    );
+    assert_eq!(
+        hand_overs(&p.json(&["--info", warn, "--assume", ON_EVENTS])),
         ["setter-in-render:warning"]
     );
     assert_eq!(
         hand_overs(&p.json(&["--info", "--assume", ON_EVENTS])),
-        ["setter-in-render:warning"]
+        ["setter-in-render:info"]
     );
 
     let voided = r#"import { useState } from "react";
@@ -707,13 +713,14 @@ export function App() {
 "#;
     let p = Project::new(&[("a.tsx", voided)]);
     assert_eq!(
-        hand_overs(&p.json(&["--info"])),
+        hand_overs(&p.json(&["--info", warn])),
         ["setter-in-render:warning"]
     );
     assert_eq!(
-        hand_overs(&p.json(&["--info", "--assume", ON_EVENTS])),
+        hand_overs(&p.json(&["--info", warn, "--assume", ON_EVENTS])),
         ["setter-in-render:warning"]
     );
+    assert_eq!(hand_overs(&p.json(&["--info"])), ["setter-in-render:info"]);
 }
 
 /// Declared, a package's prop is a listener a dispatch of any event may
