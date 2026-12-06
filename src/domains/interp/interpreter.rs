@@ -75,9 +75,9 @@ pub(crate) fn exec_body_depth<T: Transfer>(
 }
 
 /// What the solver reads off a body's CFG, whatever env it runs in: the
-/// blocks' reverse post-order, the back edges, the branches whose condition
-/// selects what a block assigns or returns (and the inverse), and the names
-/// the body declares. A function of the CFG alone.
+/// blocks' order ([`CFG::loop_nested_order`]), the back edges, the branches
+/// whose condition selects what a block assigns or returns (and the
+/// inverse), and the names the body declares. A function of the CFG alone.
 pub(crate) struct Plan {
     order: HashMap<BlockId, usize>,
     back: HashSet<(BlockId, BlockId)>,
@@ -90,7 +90,7 @@ pub(crate) struct Plan {
 impl Plan {
     fn of(cfg: &CFG) -> Self {
         let order = cfg
-            .rpo()
+            .loop_nested_order()
             .into_iter()
             .enumerate()
             .map(|(i, b)| (b, i))
@@ -213,12 +213,14 @@ pub(crate) struct Run<D: AbstractDomain> {
 /// or handler body from the fixpoint, and every closure, updater, reducer and
 /// lazy initializer those execute, at their inlining `depth`.
 ///
-/// A worklist over the blocks in reverse post-order: each block runs its
-/// statements and its terminator's effects on the join of what its
-/// predecessors hand it, a branch narrows each side on its condition — a side
-/// under which the tested name has no value is not taken, until a later run
-/// of the branch gives it one — and a loop header widens after
-/// `ctx.widening.after` arrivals over a back edge.
+/// A worklist over the blocks in [`CFG::loop_nested_order`], so a loop
+/// settles before the code after it runs on what the loop leaves, not once
+/// per iteration (#466): each block runs its statements and its
+/// terminator's effects on the join of what its predecessors hand it, a
+/// branch narrows each side on its condition — a side under which the tested
+/// name has no value is not taken, until a later run of the branch gives it
+/// one — and a loop header widens after `ctx.widening.after` arrivals over a
+/// back edge.
 /// The envs it settles on are a post-fixpoint, so a loop-carried value — a
 /// `setN(acc)` after `for (…) acc += x` — is the value every iteration may
 /// produce (#21), and so is a body's return value.
@@ -264,6 +266,7 @@ fn solve<T: Transfer>(
         declared,
         ..
     } = plan;
+    let mut ran_blocks: HashSet<BlockId> = HashSet::new();
     let rank = |b: BlockId| plan.rank(b);
     let mut cond_bounds: HashMap<BlockId, Stability> = HashMap::new();
     // The join of the change bounds of `branches`, those not yet run
@@ -282,13 +285,14 @@ fn solve<T: Transfer>(
     let mut exits: HashMap<BlockId, AbstractEnv<T::Domain>> = HashMap::new();
     let mut arrivals: HashMap<BlockId, usize> = HashMap::new();
     let mut ret = T::Domain::bottom();
-    // Pending blocks by RPO rank, so a block runs once all its forward
+    // Pending blocks by rank, so a block runs once all its forward
     // predecessors have.
     let mut pending: BTreeSet<(usize, BlockId)> = BTreeSet::new();
     entries.insert(cfg.entry, entry_env);
     pending.insert((rank(cfg.entry), cfg.entry));
 
     while let Some((_, b)) = pending.pop_first() {
+        let _profile = crate::profile::on().then(|| crate::profile::block(!ran_blocks.insert(b)));
         let mut env = entries[&b].clone();
         let mut ruled_out = None;
         // The change bound of the conditions this block's writes run under.
