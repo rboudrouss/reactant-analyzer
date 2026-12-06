@@ -1238,8 +1238,10 @@ object) read as a value (an argument, a right-hand side, a spread, a return, a J
 computed member with a non-literal key) or used as the receiver of a call, but of a member that is
 such a function; the namespace object of
 its file handed on (`import * as ns` read whole, `import()`, `export * as`). A primitive member
-read as a value, or a string member's method called, hands on a copy. Scope is not followed by
-that scan: a local named like the constant counts as it (fail closed). A member the literal lacks
+read as a value, or a string member's method called, hands on a copy. The scan follows scope: a
+name a parameter or a declaration of an enclosing function, block, `catch`, `switch` or loop head
+binds is that local, not the constant; a binding it does not read there (a `var` hoisted out of a
+nested block) leaves the name the constant's (fail closed). A member the literal lacks
 reads `undefined` unless `Object.prototype` may hold it (#340). The hooks it brings into the
 component name the reducers and classes of the file they are written in, or one it imports (#356);
 a name that file does not bind is a reducer or class the analysis does not see, and so is one the

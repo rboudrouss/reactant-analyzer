@@ -49,7 +49,9 @@ fn rows(dir: &str) -> Vec<String> {
 #[test]
 fn an_unchanged_constant_reads_its_literal() {
     // `numeric_key`: a literal computed key (`spacing[2]`, `color["red"]`).
-    for dir in ["imported", "barrel", "numeric_key"] {
+    // `shadowed`: a write through a parameter named like the constant is
+    // that local's.
+    for dir in ["imported", "barrel", "numeric_key", "shadowed"] {
         assert_eq!(rows(dir), Vec::<String>::new(), "{dir}");
     }
 }

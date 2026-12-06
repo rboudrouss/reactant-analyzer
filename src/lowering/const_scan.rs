@@ -9,8 +9,12 @@
 //! (`X.a.b`, a literal computed key), `typeof`, an import or an export
 //! specifier and a type position are not recorded.
 //!
-//! Scope is not followed: a local that shadows the name is read as the name
-//! (fail closed: a use of it may only void the object).
+//! Scope is followed as the install scan follows it
+//! ([`super::module_facts`]): a name a parameter or a declaration of an
+//! enclosing function, block, `catch`, `switch` or loop head binds is that
+//! local, not the module's, so a use of it is none of the object's. A scope
+//! the scan does not read leaves the name the module's (fail closed: a use
+//! of it may only void the object).
 //!
 //! Ported from #419's scan (`f522117`, `src/lowering/const_scan.rs`), with
 //! the member a receiver's call names (#422).
@@ -20,9 +24,13 @@ use std::path::{Path, PathBuf};
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
-    Expression, IdentifierReference, ImportDeclarationSpecifier, ImportExpression,
-    ImportOrExportKind, Program, Statement, UnaryOperator,
+    ArrowFunctionExpression, BlockStatement, CatchClause, Expression, ForInStatement,
+    ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft, Function,
+    IdentifierReference, ImportDeclarationSpecifier, ImportExpression, ImportOrExportKind, Program,
+    Statement, StaticBlock, SwitchStatement, UnaryOperator,
 };
+
+use super::module_facts::{declarators, declared, parameters};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 
@@ -61,6 +69,8 @@ fn contains(outer: Span, inner: Span) -> bool {
 
 struct Scan<'a, 'r> {
     roots: HashSet<String>,
+    /// The names each enclosing scope binds, outermost first.
+    shadows: Vec<HashSet<String>>,
     stack: Vec<AstKind<'a>>,
     out: ConstScan,
     file: &'r Path,
@@ -68,6 +78,13 @@ struct Scan<'a, 'r> {
 }
 
 impl<'a> Scan<'a, '_> {
+    /// Run `f` in a scope binding `names`.
+    fn scoped(&mut self, names: HashSet<String>, f: impl FnOnce(&mut Self)) {
+        self.shadows.push(names);
+        f(self);
+        self.shadows.pop();
+    }
+
     fn classify(&mut self, id: &IdentifierReference<'a>) {
         let root = id.name.to_string();
         // A write: inside an assignment's target, an update, a `delete`, a
@@ -180,10 +197,81 @@ impl<'a> Visit<'a> for Scan<'a, '_> {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if self.roots.contains(it.name.as_str()) {
+        let name = it.name.as_str();
+        if self.roots.contains(name) && !self.shadows.iter().any(|s| s.contains(name)) {
             self.classify(it);
         }
         walk::walk_identifier_reference(self, it);
+    }
+
+    // The scopes a name may be shadowed in, as the install scan reads them.
+    fn visit_function(&mut self, it: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        let mut names = parameters(&it.params);
+        names.extend(it.id.iter().map(|i| i.name.to_string()));
+        let stmts: &[Statement] = it.body.as_ref().map_or(&[], |b| &b.statements[..]);
+        names.extend(declared(stmts));
+        self.scoped(names, |s| walk::walk_function(s, it, flags));
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        let mut names = parameters(&it.params);
+        names.extend(declared(&it.body.statements));
+        self.scoped(names, |s| walk::walk_arrow_function_expression(s, it));
+    }
+
+    fn visit_block_statement(&mut self, it: &BlockStatement<'a>) {
+        self.scoped(declared(&it.body), |s| walk::walk_block_statement(s, it));
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        self.scoped(declared(&it.body), |s| walk::walk_static_block(s, it));
+    }
+
+    fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {
+        let names = it
+            .param
+            .iter()
+            .flat_map(|p| p.pattern.get_binding_identifiers())
+            .map(|i| i.name.to_string())
+            .collect();
+        self.scoped(names, |s| walk::walk_catch_clause(s, it));
+    }
+
+    fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
+        self.visit_expression(&it.discriminant);
+        let mut names = HashSet::new();
+        for case in &it.cases {
+            names.extend(declared(&case.consequent));
+        }
+        self.scoped(names, |s| {
+            for case in &it.cases {
+                s.visit_switch_case(case);
+            }
+        });
+    }
+
+    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+        let names = match &it.init {
+            Some(ForStatementInit::VariableDeclaration(v)) => declarators(v).collect(),
+            _ => HashSet::new(),
+        };
+        self.scoped(names, |s| walk::walk_for_statement(s, it));
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        let names = match &it.left {
+            ForStatementLeft::VariableDeclaration(v) => declarators(v).collect(),
+            _ => HashSet::new(),
+        };
+        self.scoped(names, |s| walk::walk_for_in_statement(s, it));
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        let names = match &it.left {
+            ForStatementLeft::VariableDeclaration(v) => declarators(v).collect(),
+            _ => HashSet::new(),
+        };
+        self.scoped(names, |s| walk::walk_for_of_statement(s, it));
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
@@ -227,6 +315,7 @@ pub(crate) fn scan(program: &Program, file: &Path, resolver: &dyn ImportResolver
     roots.extend(super::top_level_binding_names(program));
     let mut s = Scan {
         roots,
+        shadows: Vec::new(),
         stack: Vec::new(),
         out: ConstScan {
             namespaces,

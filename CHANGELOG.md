@@ -384,6 +384,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `form.reset()` no form element's `reset()`. mantine's `AppShellPage` store
   loop, lost to two dispatch rows, is claimed again; the walk and the scan of
   what the program dispatches read the same order (#298, #428).
+- The scan of what may change a module object follows scope: a parameter or
+  a local named like the constant (`(notifications) => notifications.filter(…)`
+  in mantine's notifications store) is that local. mantine's `notifications`
+  object was read as changed by its own callbacks' parameter, so
+  `notifications.show()` was a dialog's `show()`: those dispatch rows go
+  (#419, #422).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and

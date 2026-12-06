@@ -604,7 +604,7 @@ impl InstallScan<'_> {
 
 /// The names `stmts` declare themselves — `var`, `let`, `const`, a function,
 /// a class, a TS enum — without entering a nested block or function.
-fn declared(stmts: &[Statement]) -> HashSet<String> {
+pub(crate) fn declared(stmts: &[Statement]) -> HashSet<String> {
     let mut out = HashSet::new();
     for stmt in stmts {
         match stmt {
@@ -623,7 +623,7 @@ fn declared(stmts: &[Statement]) -> HashSet<String> {
 }
 
 /// Every name the declarators of `v` bind.
-fn declarators<'v>(v: &'v VariableDeclaration<'_>) -> impl Iterator<Item = String> + 'v {
+pub(crate) fn declarators<'v>(v: &'v VariableDeclaration<'_>) -> impl Iterator<Item = String> + 'v {
     v.declarations
         .iter()
         .flat_map(|d| d.id.get_binding_identifiers())
@@ -631,7 +631,7 @@ fn declarators<'v>(v: &'v VariableDeclaration<'_>) -> impl Iterator<Item = Strin
 }
 
 /// Every name the parameters `params` bind.
-fn parameters(params: &FormalParameters) -> HashSet<String> {
+pub(crate) fn parameters(params: &FormalParameters) -> HashSet<String> {
     params
         .iter_bindings()
         .flat_map(BindingPattern::get_binding_identifiers)
