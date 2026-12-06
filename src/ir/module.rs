@@ -684,10 +684,14 @@ impl ModuleTable {
     /// namespace object of the constant's file handed on as a value (a
     /// namespace import read whole, an `import()`, an `export * as`). A
     /// primitive member read as a value, or the receiver of a call of one of
-    /// its methods, is a copy: nothing of the literal escapes there.
+    /// its methods, is a copy: nothing of the literal escapes there. Nor does
+    /// an object of the literal that is the receiver of a call of a member
+    /// written as a name `callable` says is a function of the program that
+    /// reads no `this` (`notifications.show(…)` for `show: showNotification`).
     pub fn const_exposures(
         &self,
         trees: &HashMap<(PathBuf, String), Arc<crate::ir::ConstTree>>,
+        callable: &dyn Fn(&Path, &str) -> bool,
     ) -> HashSet<(PathBuf, String)> {
         use crate::ir::ConstTree;
         let graph = self.re_export_graph();
@@ -701,11 +705,17 @@ impl ModuleTable {
             let Some(tree) = trees.get(&u.key) else {
                 continue;
             };
-            let escapes = match u.of.kind {
-                ConstUseKind::Write => true,
-                ConstUseKind::Value | ConstUseKind::Receiver => {
-                    matches!(tree.at(u.path), Some(ConstTree::Object { .. }))
+            let escapes = match (u.of.kind, tree.at(u.path)) {
+                (ConstUseKind::Write, _) => true,
+                (ConstUseKind::Receiver, Some(ConstTree::Object { members, .. })) => {
+                    let called =
+                        u.of.member.as_deref().and_then(|m| {
+                            members.iter().rev().find(|(k, _)| k == m).map(|(_, v)| v)
+                        });
+                    !matches!(called, Some(ConstTree::Name { file, name }) if callable(file, name))
                 }
+                (ConstUseKind::Value, node) => matches!(node, Some(ConstTree::Object { .. })),
+                (ConstUseKind::Receiver, _) => false,
             };
             if escapes {
                 out.insert(u.key);

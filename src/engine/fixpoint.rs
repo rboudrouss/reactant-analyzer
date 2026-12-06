@@ -376,21 +376,38 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // function literal it is, any other member ⊤ — and lacks every other
     // one, as a literal does (#340). A method is a closure of no component,
     // its captures the making function's names, which hold any value; the
-    // other names it reads are its file's, renamed as a splice's are.
+    // other names it reads are its file's, renamed as a splice's are. A
+    // module object constant the program cannot have changed (#419) is its
+    // literal's objects, the same way, only where the component's bodies name
+    // it: a literal's objects are cells of every heap of the analysis.
     let mut initial_heap = initial_heap;
-    let made_consts: HashMap<Var, ModuleConstInit> = module_consts
+    let objects: HashMap<Var, ModuleConstInit> = module_consts
         .iter()
         .chain(spliced.consts())
-        .filter(|(_, init)| matches!(init, ModuleConstInit::Made(_)))
+        .filter(|(_, init)| matches!(init, ModuleConstInit::Made(_) | ModuleConstInit::Object(_)))
         .map(|(name, init)| (name.clone(), init.clone()))
         .collect();
-    let (made_sites, made_files) = seed_made_objects(
-        &made_consts,
-        &mut initial_heap,
-        &mut splice_salt,
-        &mut spliced,
-        &comp_file,
-    );
+    let named: HashSet<Var> = match objects
+        .values()
+        .any(|i| matches!(i, ModuleConstInit::Object(_)))
+    {
+        true => std::iter::once(&render_cfg)
+            .chain(hooks.iter().filter_map(|h| h.body_cfg()))
+            .flat_map(compute_free_vars)
+            .collect(),
+        false => HashSet::new(),
+    };
+    let mut seeding = ModuleFunctions {
+        heap: &mut initial_heap,
+        salt: &mut splice_salt,
+        spliced: &mut spliced,
+        comp_file: &comp_file,
+        files: Vec::new(),
+    };
+    let made_sites = seed_made_objects(&objects, &mut seeding);
+    let const_objects =
+        seed_const_objects(&objects, &named, &config.function_registry, &mut seeding);
+    let made_files = seeding.files;
     let renamed_anchors: Vec<(Var, crate::ir::types::ExprId)> = spliced
         .anchors()
         .map(|(name, anchor)| (name.clone(), anchor))
@@ -410,65 +427,6 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         }
     };
     let mut initial_env = initial_env;
-    // A module object constant the program cannot have changed (#419) is
-    // its literal's objects, in the heap every analysis starts from: each
-    // holds its members as written, and lacks every other one, as a literal
-    // does (#340).
-    // Only the constants the component's bodies name: a literal's objects
-    // are cells of every heap of the analysis.
-    let mut const_objects: Vec<(Var, crate::ir::types::ExprId)> = Vec::new();
-    let named: HashSet<Var> = match module_consts
-        .values()
-        .any(|i| matches!(i, ModuleConstInit::Object(_)))
-    {
-        true => std::iter::once(&render_cfg)
-            .chain(hooks.iter().filter_map(|h| h.body_cfg()))
-            .flat_map(compute_free_vars)
-            .collect(),
-        false => HashSet::new(),
-    };
-    for (name, init) in module_consts.iter() {
-        if let ModuleConstInit::Object(tree) = init
-            && named.contains(name)
-            && let crate::ir::ConstTree::Object { id, .. } = tree.as_ref()
-        {
-            const_objects.push((name.clone(), *id));
-            for node in tree.objects() {
-                let crate::ir::ConstTree::Object { id, members } = node else {
-                    continue;
-                };
-                if initial_heap.get(*id).is_some() {
-                    continue;
-                }
-                let named = members
-                    .iter()
-                    .map(|(key, member)| {
-                        let entry = match member {
-                            crate::ir::ConstTree::Prim(p) => {
-                                crate::domains::EnvVal::Val(prim_value(p))
-                            }
-                            crate::ir::ConstTree::Object { id, .. } => {
-                                crate::domains::EnvVal::located(
-                                    Some(crate::domains::stores::Sites::closed([*id])),
-                                    StateValue::reference(Stability::Stable),
-                                )
-                            }
-                            crate::ir::ConstTree::String => {
-                                crate::domains::EnvVal::Val(StateValue::str_top())
-                            }
-                            crate::ir::ConstTree::Opaque => {
-                                crate::domains::EnvVal::Val(StateValue::top())
-                            }
-                        };
-                        (key.clone(), entry)
-                    })
-                    .collect();
-                let mut obj = crate::domains::stores::Members::exactly(named);
-                obj.literal = true;
-                initial_heap.insert(*id, crate::domains::HeapValue::Obj(obj));
-            }
-        }
-    }
     // Module consts alone, in their own env: reused below as the entry env of
     // custom-hook argument bodies — a module const has the same value at every
     // program point, so it is the only binding that may be seeded there.
@@ -2799,71 +2757,34 @@ fn declared_names(cfg: &CFG, out: &mut HashSet<Var>) {
 /// another's — is handed to code the analysis does not see there, which
 /// may run it at any time in the analysis that handed it.
 ///
-/// A method reads the bindings of the file that made the object: where that
-/// is another file than the component's, a free name either file binds to a
-/// module `const` is renamed and recorded in `spliced` as a spliced body's is
-/// (#354), and the file is returned with the sites, so that its bindings are
-/// module bindings of the analysis.
+/// A method reads the bindings of the file that made the object
+/// ([`ModuleFunctions::seed`]).
 fn seed_made_objects(
     consts: &HashMap<Var, ModuleConstInit>,
-    heap: &mut Heap,
-    salt: &mut SpliceIds,
-    spliced: &mut SplicedNames,
-    comp_file: &std::path::Path,
-) -> (
-    HashMap<Var, crate::domains::stores::Sites>,
-    Vec<std::path::PathBuf>,
-) {
+    seeding: &mut ModuleFunctions,
+) -> HashMap<Var, crate::domains::stores::Sites> {
     use crate::domains::stores::{EnvVal, Members, Sites};
     let mut out = HashMap::new();
-    let mut files = Vec::new();
     let mut names: Vec<&Var> = consts.keys().collect();
     names.sort();
     for name in names {
         let Some(ModuleConstInit::Made(obj)) = consts.get(name) else {
             continue;
         };
-        let off = salt.graft(obj.span);
+        let off = seeding.salt.graft(obj.span);
         let shift = |id: crate::ir::types::ExprId| crate::ir::types::ExprId(id.0 + off.ids);
-        let isolated = match obj.file.as_path() == comp_file {
-            true => HashSet::new(),
-            false => {
-                files.push(obj.file.clone());
-                spliced.isolated(&obj.file)
-            }
-        };
         for lit in &obj.literals {
             let mut named = HashMap::new();
             for (key, method) in &lit.members {
                 let entry = match method {
                     Some(m) => {
-                        let rename = match isolated.is_empty() {
-                            true => HashMap::new(),
-                            false => crate::ir::callee_rename_map(
-                                &m.body_cfg,
-                                &[],
-                                &m.params,
-                                salt.salt_one(),
-                                &isolated,
-                            ),
-                        };
-                        let mut own = crate::ir::bound_vars(&m.body_cfg, &m.params);
-                        own.extend(m.captures.iter().cloned());
-                        spliced.record(&obj.file, &rename, &own);
-                        let renamed = |v: &Var| rename.get(v).cloned().unwrap_or_else(|| v.clone());
-                        let mut captured: AbstractEnv<StateValue> = AbstractEnv::new();
-                        for v in &m.captures {
-                            captured.extend(renamed(v), StateValue::top());
-                        }
-                        let params: Vec<Var> = m.params.iter().map(renamed).collect();
-                        let body = crate::ir::rename_vars_cfg((*m.body_cfg).clone(), &rename);
-                        let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
-                        heap.alloc_fn(
+                        seeding.seed(
+                            &obj.file,
                             shift(m.id),
-                            &params,
-                            &body,
-                            &captured,
-                            ComponentId::MODULE_OBJECTS,
+                            &m.params,
+                            &m.body_cfg,
+                            &m.captures,
+                            off,
                         );
                         EnvVal::located(
                             Some(Sites::closed([shift(m.id)])),
@@ -2876,14 +2797,147 @@ fn seed_made_objects(
             }
             let mut members = Members::exactly(named);
             members.literal = true;
-            heap.insert(shift(lit.id), crate::domains::HeapValue::Obj(members));
+            seeding
+                .heap
+                .insert(shift(lit.id), crate::domains::HeapValue::Obj(members));
         }
         out.insert(
             name.clone(),
             Sites::closed(obj.literals.iter().map(|l| shift(l.id))),
         );
     }
-    (out, files)
+    out
+}
+
+/// Put the objects of every module object constant of `consts` the
+/// component's bodies name (`named`, #419) in the heap, each holding its
+/// members as written and lacking every other one, as a literal does (#340):
+/// a member written as the name of a function of the program that reads no
+/// `this` is that function, a closure as a made object's method is
+/// ([`ModuleFunctions::seed`]); any other name ⊤. Returns each constant with
+/// the site of its object.
+fn seed_const_objects(
+    consts: &HashMap<Var, ModuleConstInit>,
+    named: &HashSet<Var>,
+    registry: &FunctionRegistry,
+    seeding: &mut ModuleFunctions,
+) -> Vec<(Var, crate::ir::types::ExprId)> {
+    use crate::domains::EnvVal;
+    use crate::ir::ConstTree;
+    let mut out = Vec::new();
+    let mut names: Vec<&Var> = consts.keys().filter(|n| named.contains(*n)).collect();
+    names.sort();
+    for name in names {
+        let Some(ModuleConstInit::Object(tree)) = consts.get(name) else {
+            continue;
+        };
+        let ConstTree::Object { id, .. } = tree.as_ref() else {
+            continue;
+        };
+        out.push((name.clone(), *id));
+        for node in tree.objects() {
+            let ConstTree::Object { id, members } = node else {
+                continue;
+            };
+            if seeding.heap.get(*id).is_some() {
+                continue;
+            }
+            let mut held = HashMap::new();
+            for (key, member) in members.iter() {
+                let entry = match member {
+                    ConstTree::Prim(p) => EnvVal::Val(prim_value(p)),
+                    ConstTree::Object { id, .. } => EnvVal::located(
+                        Some(crate::domains::stores::Sites::closed([*id])),
+                        StateValue::reference(Stability::Stable),
+                    ),
+                    ConstTree::String => EnvVal::Val(StateValue::str_top()),
+                    ConstTree::Name { file, name } => match registry
+                        .resolve(file, name)
+                        .filter(|f| !crate::resolver::reads_this(&f.body_cfg))
+                    {
+                        Some(f) => {
+                            let off = seeding.salt.graft(crate::ir::graft_spans(&f.body_cfg, &[]));
+                            let site = seeding.salt.alloc_one();
+                            seeding.seed(&f.file, site, &f.params, &f.body_cfg, &[], off);
+                            EnvVal::located(
+                                Some(crate::domains::stores::Sites::closed([site])),
+                                StateValue::reference(Stability::Stable),
+                            )
+                        }
+                        None => EnvVal::Val(StateValue::top()),
+                    },
+                    ConstTree::Opaque => EnvVal::Val(StateValue::top()),
+                };
+                held.insert(key.clone(), entry);
+            }
+            let mut obj = crate::domains::stores::Members::exactly(held);
+            obj.literal = true;
+            seeding
+                .heap
+                .insert(*id, crate::domains::HeapValue::Obj(obj));
+        }
+    }
+    out
+}
+
+/// What seeding the functions of module objects needs, and the files whose
+/// bindings they read ([`seed_made_objects`], [`seed_const_objects`]).
+struct ModuleFunctions<'s, 'm> {
+    heap: &'s mut Heap,
+    salt: &'s mut SpliceIds,
+    spliced: &'s mut SplicedNames<'m>,
+    comp_file: &'s std::path::Path,
+    /// The files other than the component's whose bindings a seeded function
+    /// reads: module bindings of the analysis.
+    files: Vec<std::path::PathBuf>,
+}
+
+impl ModuleFunctions<'_, '_> {
+    /// Put the function of `file` with `params` and body `body` in the heap
+    /// at `site`, a closure of [`ComponentId::MODULE_OBJECTS`] closing over
+    /// `captures`, which hold ⊤, its body grafted at `off`. It reads the
+    /// other bindings of its file: where that is another file than the
+    /// component's, a free name either file binds to a module `const` is
+    /// renamed and recorded in `spliced` as a spliced body's is (#354), and
+    /// the file is one of [`Self::files`].
+    fn seed(
+        &mut self,
+        file: &std::path::Path,
+        site: crate::ir::types::ExprId,
+        params: &[Var],
+        body: &CFG,
+        captures: &[Var],
+        off: crate::ir::Offsets,
+    ) {
+        let isolated = match file == self.comp_file {
+            true => HashSet::new(),
+            false => {
+                if !self.files.iter().any(|f| f == file) {
+                    self.files.push(file.to_path_buf());
+                }
+                self.spliced.isolated(file)
+            }
+        };
+        let rename = match isolated.is_empty() {
+            true => HashMap::new(),
+            false => {
+                crate::ir::callee_rename_map(body, &[], params, self.salt.salt_one(), &isolated)
+            }
+        };
+        let mut own = crate::ir::bound_vars(body, params);
+        own.extend(captures.iter().cloned());
+        self.spliced.record(file, &rename, &own);
+        let renamed = |v: &Var| rename.get(v).cloned().unwrap_or_else(|| v.clone());
+        let mut captured: AbstractEnv<StateValue> = AbstractEnv::new();
+        for v in captures {
+            captured.extend(renamed(v), StateValue::top());
+        }
+        let params: Vec<Var> = params.iter().map(renamed).collect();
+        let body = crate::ir::rename_vars_cfg(body.clone(), &rename);
+        let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
+        self.heap
+            .alloc_fn(site, &params, &body, &captured, ComponentId::MODULE_OBJECTS);
+    }
 }
 
 /// Every name a body binds — a `let`, an assignment, a parameter — nested

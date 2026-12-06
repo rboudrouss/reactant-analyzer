@@ -131,7 +131,13 @@ pub enum ConstTree {
         id: crate::ir::types::ExprId,
         members: Arc<Vec<(Symbol, ConstTree)>>,
     },
-    /// A member the reading does not give (a function, an array, a name, a
+    /// A member written as a name (`show: showNotification`): the function
+    /// of that name the file `file` defines, when it defines one, else ⊤.
+    Name {
+        file: std::path::PathBuf,
+        name: String,
+    },
+    /// A member the reading does not give (a function literal, an array, a
     /// call): read as ⊤, as before.
     Opaque,
 }

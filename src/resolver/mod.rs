@@ -401,7 +401,11 @@ pub fn lower_files_with(
     }
 
     resolve_made_objects(&lowered, &mut consts, &file_imports);
-    let consts = resolve_module_objects(&lowered.module_table, consts);
+    let callable = |file: &Path, name: &str| {
+        program_function(&lowered.utilities, &file_imports, file, name)
+            .is_some_and(|f| !reads_this(&f.body_cfg))
+    };
+    let consts = resolve_module_objects(&lowered.module_table, consts, &callable);
     resolve_imported_contexts(&mut lowered, consts, &file_imports);
     resolve_imported_utilities(&mut lowered, &file_imports);
     lowered.hooks.extend(crate::lowering::lower_hook_values(
@@ -499,6 +503,33 @@ fn resolve_made_objects(
 /// reads `this` or a top-level name of `facts`' file but through the
 /// function's own names (which may hold anything: the analysis does not run
 /// the module's load). Numbered as `f`'s body is: each analysis grafts it.
+/// The function of the program the name `name` denotes in `file`: one the
+/// file defines, else the one an import of the file names, fail closed as a
+/// call's callee resolves (ADR-027 §3).
+pub(crate) fn program_function<'f>(
+    utilities: &'f [FunctionIR],
+    file_imports: &[(PathBuf, HashMap<String, ResolvedImport>)],
+    file: &Path,
+    name: &str,
+) -> Option<&'f FunctionIR> {
+    let defined = |f: &Path, n: &str| utilities.iter().find(|u| u.file == f && u.name == n);
+    defined(file, name).or_else(|| {
+        let origin = file_imports
+            .iter()
+            .find(|(f, _)| f == file)
+            .and_then(|(_, imports)| imports.get(name))?;
+        defined(&origin.file, &origin.imported)
+    })
+}
+
+/// Does a call of the body `body` read its `this`: the body itself, or an
+/// arrow nested in it?
+pub(crate) fn reads_this(body: &crate::ir::CFG) -> bool {
+    let mut read = std::collections::HashSet::new();
+    body.for_each_expr(&mut |e| crate::ir::free_vars::collect_used_vars(e, &mut read));
+    read.contains(crate::ir::expr::THIS)
+}
+
 fn made_object(f: &FunctionIR, facts: &crate::ir::ModuleFacts) -> Option<crate::ir::MadeObject> {
     use crate::ir::{Expr, cfg::Terminator};
     let mut returns = Vec::new();
@@ -590,11 +621,7 @@ fn made_object(f: &FunctionIR, facts: &crate::ir::ModuleFacts) -> Option<crate::
                 } => {
                     // `this`, which a method's preamble binds to the
                     // call's receiver, an arrow nested in it reads too.
-                    let mut read = std::collections::HashSet::new();
-                    body_cfg.for_each_expr(&mut |e| {
-                        crate::ir::free_vars::collect_used_vars(e, &mut read)
-                    });
-                    if read.contains(crate::ir::expr::THIS) {
+                    if reads_this(body_cfg) {
                         return None;
                     }
                     let free = crate::ir::free_vars::compute_free_vars(body_cfg);
@@ -753,6 +780,7 @@ fn import_edges(
 fn resolve_module_objects(
     table: &ModuleTable,
     mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>>,
+    callable: &dyn Fn(&std::path::Path, &str) -> bool,
 ) -> HashMap<PathBuf, HashMap<String, ModuleConstInit>> {
     use crate::ir::ConstTree;
     let trees: HashMap<(PathBuf, String), Arc<ConstTree>> = consts
@@ -764,7 +792,7 @@ fn resolve_module_objects(
             })
         })
         .collect();
-    let exposed = table.const_exposures(&trees);
+    let exposed = table.const_exposures(&trees, callable);
     let mut keys: Vec<&(PathBuf, String)> = trees.keys().collect();
     keys.sort();
     let mut next = crate::ir::ComponentId::MODULE.site_base() + (1 << 31);

@@ -305,10 +305,14 @@ fn collect_module_consts(
     /// What an object literal holds, member by member (#419): a primitive
     /// literal (a template without substitutions, a negated number
     /// included), a nested object literal of the same shape, anything else
-    /// opaque. `None` — the constant is not summarised — for a literal with a
+    /// opaque but a name, which may name a function of the file `file`.
+    /// `None` — the constant is not summarised — for a literal with a
     /// spread, an accessor, a computed key or a `__proto__` member, at any
     /// depth: what such a literal holds is not its members as written.
-    fn const_tree(obj: &oxc_ast::ast::ObjectExpression) -> Option<crate::ir::ConstTree> {
+    fn const_tree(
+        obj: &oxc_ast::ast::ObjectExpression,
+        file: &Path,
+    ) -> Option<crate::ir::ConstTree> {
         use crate::ir::ConstTree;
         use oxc_ast::ast::{ObjectPropertyKind, PropertyKind};
         let mut members: Vec<(String, ConstTree)> = Vec::new();
@@ -325,7 +329,11 @@ fn collect_module_consts(
             }
             let value = peel_ts(&p.value);
             let node = match value {
-                Expression::ObjectExpression(inner) => const_tree(inner)?,
+                Expression::ObjectExpression(inner) => const_tree(inner, file)?,
+                Expression::Identifier(id) if id.name != "undefined" => ConstTree::Name {
+                    file: file.to_path_buf(),
+                    name: id.name.to_string(),
+                },
                 Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
                     match t.quasis.first().and_then(|q| q.value.cooked.as_ref()) {
                         Some(s) => ConstTree::Prim(Prim::String(s.to_string())),
@@ -423,7 +431,7 @@ fn collect_module_consts(
             if let Some(p) = lit_prim(init) {
                 map.insert(id.name.to_string(), ModuleConstInit::Prim(p));
             } else if let Expression::ObjectExpression(obj) = init
-                && let Some(tree) = const_tree(obj)
+                && let Some(tree) = const_tree(obj, file)
             {
                 map.insert(id.name.to_string(), ModuleConstInit::Object(Arc::new(tree)));
             } else if matches!(

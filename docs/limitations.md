@@ -1222,13 +1222,16 @@ through barrels. A module `const` initialised by an object literal gives its mem
 literal computed key too, a numeric one included) reads what the literal holds there — a primitive (a template without
 substitutions, a negated number included), a string for a template with substitutions, a nested
 object literal of the same shape —, read in its
-file or in a file importing it by name, through barrels; a member that is a function, an array, a
-name or a call reads ⊤, as before (a function member is not run). It falls back to ⊤ for the whole
+file or in a file importing it by name, through barrels; a member written as the name of a
+function of the program that reads no `this` (`show: showNotification`) is that function, run
+where it is called through the constant, in its own file's bindings; a member that is any other
+name, a function literal, an array or a call reads ⊤, as before. It falls back to ⊤ for the whole
 constant when the literal has a spread, an accessor, a computed key or a `__proto__` member at any
 depth, and when the program may change it: a write rooted at the name or at an import of it (a
 namespace member included), in any file; an object of the literal (the constant, or a nested
 object) read as a value (an argument, a right-hand side, a spread, a return, a JSX attribute, a
-computed member with a non-literal key) or used as the receiver of a call; the namespace object of
+computed member with a non-literal key) or used as the receiver of a call, but of a member that is
+such a function; the namespace object of
 its file handed on (`import * as ns` read whole, `import()`, `export * as`). A primitive member
 read as a value, or a string member's method called, hands on a copy. Scope is not followed by
 that scan: a local named like the constant counts as it (fail closed). A member the literal lacks

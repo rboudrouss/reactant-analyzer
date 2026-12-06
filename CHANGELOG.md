@@ -365,6 +365,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   runs `show`'s body instead of reading as a dialog's `show()`: a loop through a
   dispatch in it was silent, and a field's `onFocus` was claimed. A method that
   assigns a binding of its file still leaves the object unread (#422, #428).
+- A module object constant whose member is written as the name of a function
+  of the program that reads no `this` (mantine's `notifications = { show:
+  showNotification, … }`, `modals`) holds that function: a call through it
+  runs the function's body, in its file's bindings, instead of reading as a
+  dialog's `show()` or an `XMLHttpRequest`'s `open()`, and such a call no
+  longer makes the constant unknown (#419, #422, #428).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and
