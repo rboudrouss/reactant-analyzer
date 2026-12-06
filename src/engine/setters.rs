@@ -1615,8 +1615,22 @@ pub type AccessorOf = (crate::ir::expr::Accessor, Option<Var>);
 #[derive(Debug, Clone)]
 pub struct DispatchSite {
     pub span: Option<SourceRange>,
-    /// The callee (`inputRef.current.focus`).
+    /// The callee (`inputRef.current.focus`), or the member a navigating
+    /// write writes (`location.hash`).
     pub callee: Expr,
+    /// The dispatch is a write of `callee`, not a call of it.
+    pub write: bool,
+}
+
+impl DispatchSite {
+    /// The dispatch as a row spells it: `inputRef.current.focus()`, or
+    /// `location.hash = …` for a write.
+    pub fn spelled(&self, names: &crate::ir::SourceNames) -> String {
+        match self.write {
+            true => format!("{} = …", names.describe(&self.callee)),
+            false => format!("{}()", names.describe(&self.callee)),
+        }
+    }
 }
 
 impl SlotWriter {
@@ -3584,6 +3598,7 @@ impl<'a> SetterWalk<'a> {
             self.dispatch(
                 Fired::anywhere(events),
                 &target,
+                true,
                 depth,
                 found,
                 mode,
@@ -3794,7 +3809,7 @@ impl<'a> SetterWalk<'a> {
             })
         {
             let fired = self.fired_on(fn_, fired);
-            self.dispatch(fired, fn_, depth, found, mode, prov, stmt_span);
+            self.dispatch(fired, fn_, false, depth, found, mode, prov, stmt_span);
         }
         // A hook the expansion left receives its arguments at its marker, as
         // an unknown callee does: the fixpoint escapes them there (#254), and
@@ -4320,6 +4335,7 @@ impl<'a> SetterWalk<'a> {
         &mut self,
         fired: Fired,
         callee: &Expr,
+        write: bool,
         depth: usize,
         found: &mut Found,
         mode: WalkClass,
@@ -4350,6 +4366,7 @@ impl<'a> SetterWalk<'a> {
                     let site = Rc::new(DispatchSite {
                         span: stmt_span,
                         callee: callee.clone(),
+                        write,
                     });
                     self.absorb_dispatched(&ran, found, prov, site);
                 }

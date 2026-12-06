@@ -349,6 +349,14 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   some other event. A `let`, a parameter of a body not inlined, an array's
   element or a computed name still hears any event. twenty-website: 257 → 244
   rows, its dispatch rows 31 → 13 (#419, #428).
+- A `setter-in-render` / `cross-setter-in-render` row of a dispatching call
+  is one row per call, through every component it is reported through
+  (`components`), listing every setter its listeners write there (`setters`);
+  its message no longer names the reporting component. It was one row per
+  component: mantine's `use-combobox.ts` `item.click()` was 79 rows. A
+  navigating write is spelled as a write (`location.hash = …`), not a call.
+  mantine's `@mantine/core/src`: 306 → 295 rows, its dispatch rows 18 → 7
+  (#428).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and

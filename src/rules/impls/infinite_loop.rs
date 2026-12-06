@@ -156,7 +156,7 @@ impl Rule for InfiniteLoop {
                         };
                         let unknown = w.phase == WriterPhase::Unknown;
                         let key = (
-                            format!("{}()", names.describe(&at.callee)),
+                            at.spelled(names),
                             unknown,
                             unknown && w.handover == Handover::Package,
                             at.span,

@@ -40,14 +40,67 @@ type Key<'a> = (
 /// A loop row of a family is keyed by it instead of its message: the rows of
 /// one family at one site are the cycles through one effect, whichever
 /// component closes each, and their group is printed as one row listing them
-/// all ([`crate::rules::merge_cycles`]); each cycle names its component.
+/// all ([`crate::rules::merge_cycles`]); each cycle names its component. A
+/// `setter-in-render` row of a dispatching call is keyed by the call: the
+/// rows of one call at one site, whatever setters each component's
+/// listeners reached, are one row listing them all ([`merge_dispatch`]).
 fn key(d: &Diagnostic) -> Key<'_> {
-    (
-        d.rule.as_ref(),
-        d.range.map(|r| (r.file, r.line, r.col)),
-        d.family.ok_or(d.message.as_str()),
-        &d.setters,
-    )
+    match (&d.dispatch, merges_dispatch(d)) {
+        (Some(at), true) => (
+            d.rule.as_ref(),
+            d.range.map(|r| (r.file, r.line, r.col)),
+            Err(at.call.as_str()),
+            match at.unknown {
+                true => &UNKNOWN,
+                false => &[],
+            },
+        ),
+        _ => (
+            d.rule.as_ref(),
+            d.range.map(|r| (r.file, r.line, r.col)),
+            d.family.ok_or(d.message.as_str()),
+            &d.setters,
+        ),
+    }
+}
+
+/// The setters a dispatch row's key holds for a call in code handed to a
+/// callee with no timing summary, apart from one in the render.
+static UNKNOWN: [crate::rules::SetterRef; 1] = [crate::rules::SetterRef {
+    name: None,
+    parent: None,
+    through: None,
+    var: None,
+}];
+
+/// Is `d` a dispatch row whose message says nothing but its call, its
+/// setters and its level, so that a group of them is one row of their union?
+fn merges_dispatch(d: &Diagnostic) -> bool {
+    d.dispatch.is_some()
+        && matches!(
+            d.rule.as_ref(),
+            "setter-in-render" | "cross-setter-in-render"
+        )
+}
+
+/// One row of `rows`, dispatch rows of one call at one site: the first of the
+/// strongest level, listing every setter of them once, its message rebuilt
+/// from them.
+fn merge_dispatch<'d>(rows: impl IntoIterator<Item = &'d Diagnostic>) -> Option<Diagnostic> {
+    let mut rows = rows.into_iter();
+    let mut row = rows.next()?.clone();
+    for d in rows {
+        row.setters.extend(d.setters.iter().cloned());
+    }
+    row.setters.sort();
+    row.setters.dedup();
+    let at = row.dispatch.as_ref()?;
+    row.message = crate::rules::impls::setter_in_render::dispatch_message(
+        at,
+        &row.setters,
+        row.severity() == Severity::Info,
+    );
+    Some(row)
 }
 
 /// Count the Info rows a run without `--info` leaves out (`rows`, of every
@@ -137,13 +190,17 @@ impl LocationIndex {
         }
         for group in &mut groups {
             let (rc, rd) = group.rep;
-            if group.rows.len() > 1 && components[rc].diagnostics[rd].family.is_some() {
+            let rep = &components[rc].diagnostics[rd];
+            if group.rows.len() > 1 && (rep.family.is_some() || merges_dispatch(rep)) {
                 // The printed member first: the merge keeps the first of the
                 // strongest level, which the representative is.
                 let rows = std::iter::once(group.rep)
                     .chain(group.rows.iter().copied().filter(|r| *r != group.rep))
                     .map(|(c, d)| &components[c].diagnostics[d]);
-                group.merged = crate::rules::merge_cycles(rows);
+                group.merged = match rep.family {
+                    Some(_) => crate::rules::merge_cycles(rows),
+                    None => merge_dispatch(rows),
+                };
             }
         }
 
