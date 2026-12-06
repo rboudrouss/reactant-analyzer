@@ -1662,9 +1662,10 @@ pub enum WriteProvenance {
 }
 
 /// One spliced-callee block range in a CFG: `start..end` are the callee's
-/// blocks (the join past them belongs to the caller), `name` the callee's
-/// EXPORTED name (aliased imports resolve — ADR-027 §3), `parent` the region
-/// the call site itself sat in (nesting = the wrapper chain).
+/// blocks (the join past them belongs to the call site's region, see
+/// [`InlineRegion::record`]), `name` the callee's EXPORTED name (aliased
+/// imports resolve — ADR-027 §3), `parent` the region the call site itself
+/// sat in (nesting = the wrapper chain).
 #[derive(Debug, Clone)]
 pub struct InlineRegion {
     pub start: BlockId,
@@ -1675,6 +1676,36 @@ pub struct InlineRegion {
     /// through the WRAPPER's file, not the component's).
     pub from: std::path::PathBuf,
     pub parent: Option<usize>,
+}
+
+impl InlineRegion {
+    /// Record in `regions` a splice of `name`, written in `from`, whose call
+    /// sat at block `call` and whose body landed in `callee`. The join block
+    /// just past `callee` holds the rest of the call's block, so it sits in
+    /// the region the call sat in, nested and written where that one is.
+    pub fn record(
+        regions: &mut Vec<InlineRegion>,
+        call: BlockId,
+        callee: std::ops::Range<BlockId>,
+        name: Symbol,
+        from: std::path::PathBuf,
+    ) {
+        let parent = regions.iter().position(|r| r.start <= call && call < r.end);
+        if let Some(at) = parent {
+            regions.push(InlineRegion {
+                start: callee.end,
+                end: callee.end + 1,
+                ..regions[at].clone()
+            });
+        }
+        regions.push(InlineRegion {
+            start: callee.start,
+            end: callee.end,
+            name,
+            from,
+            parent,
+        });
+    }
 }
 
 /// Every splice region of one component, per CFG.

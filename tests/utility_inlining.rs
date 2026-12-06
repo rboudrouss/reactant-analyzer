@@ -517,6 +517,54 @@ fn recursion_after_a_nested_splice_is_still_cut() {
     assert!(result.stats.inline_budget_exhausted.is_empty());
 }
 
+/// The statements after a nested call are still the wrapper's: in `outer() {
+/// inner(); other(); }`, `other` lands in the join block of the `inner`
+/// splice and resolves through `outer`'s file, never to the component file's
+/// `other`.
+#[test]
+fn a_call_after_a_nested_splice_resolves_through_the_wrapper_file() {
+    let tmp = Tmp::new("join-file");
+    tmp.write(
+        "util.ts",
+        "export function inner() { return 0; }\n\
+         function other(set) { set(1); }\n\
+         export function outer(set) { inner(); other(set); }\n",
+    );
+    let page = tmp.write(
+        "Page.tsx",
+        r#"
+        import { outer } from './util';
+        import { useState, useEffect } from 'react';
+        function other(set) { return 0; }
+        function Page() {
+            const [c, setC] = useState(0);
+            useEffect(() => { outer(setC); }, [c]);
+            return <div>{c}</div>;
+        }
+        "#,
+    );
+    let lowered = reactant::resolver::lower_files(
+        &[page, tmp.0.join("util.ts")],
+        &reactant::resolver::DefaultImportResolver::default(),
+    );
+    let result = reactant::resolver::analyze_lowered(
+        lowered,
+        RootStrategy::AllComponents,
+        Config::default(),
+    );
+    let comp = &result.components[&result.component_named("Page").unwrap()];
+    let origins: Vec<_> = comp
+        .inline_origins
+        .iter()
+        .map(|o| (o.name.as_str(), o.from.ends_with("util.ts")))
+        .collect();
+    assert_eq!(
+        origins,
+        [("outer", true), ("inner", true), ("other", true)],
+        "every call of `outer`'s body resolves through util.ts"
+    );
+}
+
 /// The splice budget is a real limit, not a theoretical one — it is exhausted
 /// 20 times over the excalidraw corpus and 6 over memos. Exhausting it leaves
 /// the remaining utility calls opaque, which is sound; staying *silent* about

@@ -337,6 +337,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- The statements after a nested call inside an inlined utility or hook
+  (`outer() { inner(); other(set); }`) are still the wrapper's: their calls
+  resolved through the component's file, a same-named function of that file
+  or none, and a loop was missed or an Error reported on a program React
+  settles (#463).
 - A handler a listener calls, inside a closure a handed literal holds
   (`columns={[{ render: (u) => <button onClick={() => edit(u)} /> }]}`), is
   that listener's write: it was read as called by the literal's receiver at
