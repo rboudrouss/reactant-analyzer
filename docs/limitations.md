@@ -1310,7 +1310,14 @@ model, which is not planned (#178, same footing as #63 and #65). A function is a
 component when its name is one a JSX element may render by name (not a
 lowercase ASCII first letter: `Item`, `_Item`, `$item`, #410) and its body
 creates JSX anywhere, calls a hook outside a nested function, or carries a
-component return type.
+component return type. A top-level binding the program assigns (`=`, a
+compound or logical assignment, `++`, a destructuring or `for … of` target,
+in any function, where no inner scope binds the name) is not the function or
+class it is initialised with: no component, hook, utility or class body,
+through a wrapper or not, and its elements and calls are code the analysis
+does not see. An assignment to a same-named local, a parameter or a `catch`
+binding is that binding's
+[#464](https://github.com/rboudrouss/reactant-analyzer/issues/464).
 
 React's wrappers are followed [#64](https://github.com/rboudrouss/reactant-analyzer/issues/64):
 a function written inside `memo(…)` or `forwardRef(…)` (nested ones too, `memo(forwardRef(…))`,

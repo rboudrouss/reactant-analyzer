@@ -272,6 +272,50 @@ mod tests {
         assert!(names("function useCount() { return <div/>; }").is_empty());
     }
 
+    /// #464: a binding the program assigns may hold another function when it
+    /// is rendered: it is no component, through a wrapper or not.
+    #[test]
+    fn a_binding_the_program_reassigns_is_no_component() {
+        assert_eq!(
+            names(
+                "import { memo } from 'react';\n\
+                 let A = () => <i/>;\n\
+                 A = Other;\n\
+                 let B = memo(() => <i/>);\n\
+                 function swap() { B = Other; }\n\
+                 function C() { return <i/>; }\n\
+                 [C] = [Other];\n\
+                 let D = () => <i/>;\n\
+                 D ||= Other;\n\
+                 let F = () => <i/>;\n\
+                 ({ F } = o);\n\
+                 let G = () => <i/>;\n\
+                 for (G of gs) {}\n\
+                 const E = () => <i/>;"
+            ),
+            vec!["E"]
+        );
+    }
+
+    /// #464: a name a function's own scope binds is that scope's binding,
+    /// whatever it assigns.
+    #[test]
+    fn assigning_a_same_named_local_leaves_the_component() {
+        assert_eq!(
+            names(
+                "function A() { return <i/>; }\n\
+                 function B() { return <i/>; }\n\
+                 function C() { return <i/>; }\n\
+                 function D() { return <i/>; }\n\
+                 function f(A) { A = 1; }\n\
+                 function g() { B = 1; var B; }\n\
+                 function h() { { let C; C = 1; } }\n\
+                 function k() { try {} catch (D) { D = 1; } }"
+            ),
+            vec!["A", "B", "C", "D"]
+        );
+    }
+
     /// #122: a component that returns `null` on every path yields no JSX and
     /// carries no TS annotation, so rules 2 and 3 both miss it. It calls hooks,
     /// which nothing but a component or a custom hook may do — and rule 1 has

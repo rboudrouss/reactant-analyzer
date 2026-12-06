@@ -110,6 +110,22 @@ mod tests {
         assert_eq!(names("function _fmt(x) { return x; }"), vec!["_fmt"]);
     }
 
+    /// #464: a binding the program assigns may hold another function when it
+    /// is called.
+    #[test]
+    fn a_binding_the_program_reassigns_is_no_utility() {
+        assert_eq!(
+            names(
+                "let bump = (set) => {};\n\
+                 bump = (set) => set(1);\n\
+                 let tick = (n) => n;\n\
+                 tick++;\n\
+                 function keep(set) { return 1; }"
+            ),
+            vec!["keep"]
+        );
+    }
+
     #[test]
     fn hook_excluded() {
         assert!(names("function useThing() { return null; }").is_empty());

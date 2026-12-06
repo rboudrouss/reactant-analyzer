@@ -135,11 +135,13 @@ impl ReactWrappers {
 
     /// The top-level bindings that are a wrapper around a name, in source
     /// order: `const X = memo(Y)`, `export const X = forwardRef(Y)` as `("X",
-    /// …)`, `export default memo(Y)` as `("default", …)`.
+    /// …)`, `export default memo(Y)` as `("default", …)`. A name the program
+    /// assigns is no such binding (#464).
     pub(crate) fn name_wrappers<'e, 'a>(
         &self,
         program: &'e Program<'a>,
     ) -> Vec<(String, Wrapped<'e, 'a>)> {
+        let assigned = super::jsx_scope::module_assignments(program);
         let mut out = Vec::new();
         for stmt in &program.body {
             let decl = match stmt {
@@ -160,6 +162,7 @@ impl ReactWrappers {
             };
             for vd in &decl.declarations {
                 if let BindingPattern::BindingIdentifier(id) = &vd.id
+                    && !assigned.contains(id.name.as_str())
                     && let Some(w) = vd.init.as_ref().and_then(|e| self.peel(e))
                     && matches!(w.inner, Expression::Identifier(_))
                 {

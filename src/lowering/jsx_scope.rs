@@ -44,24 +44,19 @@ pub(crate) fn scoped_elements(
     program: &Program,
     origins: &HashMap<Symbol, Arc<ElementOrigin>>,
 ) -> Scoped {
-    let mut module = Vec::new();
-    declarations(&program.body, true, &mut module);
-    let module = module
-        .into_iter()
-        .filter(|d| !origins.contains_key(d.name))
-        .map(|d| (d.name.to_string(), Binding::Value))
-        .collect();
-    let mut scan = Scan {
-        origins,
-        scopes: vec![module],
-        found: HashMap::new(),
-        calls: HashSet::new(),
-    };
-    scan.visit_program(program);
+    let scan = Scan::of(program, origins);
     Scoped {
         elements: scan.found,
         calls: scan.calls,
     }
+}
+
+/// The names `program` assigns where no scope but the module's binds them —
+/// `=`, a compound or logical assignment, `++` / `--`, a destructuring or
+/// `for … in/of` target —, in any function (#464): a top-level binding of
+/// one of these may hold another value than its initializer when it is read.
+pub(crate) fn module_assignments(program: &Program) -> HashSet<String> {
+    Scan::of(program, &HashMap::new()).assigned
 }
 
 /// What a scope binds a name to.
@@ -86,9 +81,38 @@ struct Scan<'o> {
     scopes: Vec<HashMap<String, Binding>>,
     found: HashMap<u32, Arc<ElementOrigin>>,
     calls: HashSet<u32>,
+    assigned: HashSet<String>,
 }
 
-impl Scan<'_> {
+impl<'o> Scan<'o> {
+    /// The walk of `program`, done.
+    fn of(program: &Program, origins: &'o HashMap<Symbol, Arc<ElementOrigin>>) -> Self {
+        let mut module = Vec::new();
+        declarations(&program.body, true, &mut module);
+        let module = module
+            .into_iter()
+            .filter(|d| !origins.contains_key(d.name))
+            .map(|d| (d.name.to_string(), Binding::Value))
+            .collect();
+        let mut scan = Scan {
+            origins,
+            scopes: vec![module],
+            found: HashMap::new(),
+            calls: HashSet::new(),
+            assigned: HashSet::new(),
+        };
+        scan.visit_program(program);
+        scan
+    }
+
+    /// An assignment to `name` where the walk is: the module's binding's
+    /// unless a scope inside the module binds the name.
+    fn assign(&mut self, name: &str) {
+        if !self.scopes[1..].iter().any(|s| s.contains_key(name)) {
+            self.assigned.insert(name.to_string());
+        }
+    }
+
     /// The binding of `name` from scope `from` outward, with its scope.
     fn lookup(&self, name: &str, from: usize) -> Option<&Binding> {
         self.scopes[..from].iter().rev().find_map(|s| s.get(name))
@@ -418,6 +442,21 @@ fn member_hook_root<'s>(callee: &'s Expression<'_>) -> Option<&'s str> {
 }
 
 impl<'a> Visit<'a> for Scan<'_> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+            self.assign(id.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.assign(it.binding.name.as_str());
+        walk::walk_assignment_target_property_identifier(self, it);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Some(root) = member_hook_root(&it.callee)
             && self.lookup(root, self.scopes.len()).is_some()

@@ -20,7 +20,8 @@ use crate::{
 };
 
 /// Every class `program` defines at top level, by the name it binds: a
-/// declaration, exported or not, and a `const` bound to a class expression.
+/// declaration, exported or not, and a `const` bound to a class expression;
+/// not one whose name the program assigns (#464).
 fn top_level_classes<'a>(program: &'a Program<'a>) -> Vec<(String, &'a Class<'a>)> {
     fn from_decl<'a>(decl: &'a Declaration<'a>, out: &mut Vec<(String, &'a Class<'a>)>) {
         match decl {
@@ -66,6 +67,8 @@ fn top_level_classes<'a>(program: &'a Program<'a>) -> Vec<(String, &'a Class<'a>
             }
         }
     }
+    let assigned = super::jsx_scope::module_assignments(program);
+    out.retain(|(name, _)| !assigned.contains(name));
     out
 }
 
@@ -151,6 +154,15 @@ mod tests {
         );
         let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["A", "B", "C", "D"], "a `let` may be rebound");
+    }
+
+    /// #464: a class binding the program assigns may hold another class
+    /// when a `new` reads it.
+    #[test]
+    fn a_class_the_program_reassigns_is_no_construction_body() {
+        let found = classes("class A {}\nclass B {}\nfunction swap() { A = B; }");
+        let names: Vec<&str> = found.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["B"]);
     }
 
     #[test]
