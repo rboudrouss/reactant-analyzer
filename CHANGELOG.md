@@ -371,6 +371,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   runs the function's body, in its file's bindings, instead of reading as a
   dialog's `show()` or an `XMLHttpRequest`'s `open()`, and such a call no
   longer makes the constant unknown (#419, #422, #428).
+- A string `enum` is a module binding and an object constant of its
+  members: `EVENT.KEYDOWN` of excalidraw's `enum EVENT { KEYDOWN = "keydown",
+  … }` reads `"keydown"`, in its file and in a file importing it, so a listener
+  registered under it hears that event only; an imported enum was no binding
+  at all, and a write into one of its members went unseen (#419).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and

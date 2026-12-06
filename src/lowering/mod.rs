@@ -111,6 +111,7 @@ pub(crate) fn top_level_binding_names(program: &Program) -> Vec<String> {
                     }
                 }
             }
+            Declaration::TSEnumDeclaration(e) if !e.declare => out.push(e.id.name.to_string()),
             _ => {}
         }
     }
@@ -409,8 +410,59 @@ fn collect_module_consts(
         _ => false,
     };
 
+    /// What a string `enum` holds, member by member: an object of string
+    /// constants, as TypeScript compiles it. `None` for one with a member of
+    /// no string literal initialiser — a number, which also adds its reverse
+    /// key, or a computed value — or with a computed member name.
+    fn enum_tree(e: &oxc_ast::ast::TSEnumDeclaration) -> Option<crate::ir::ConstTree> {
+        use crate::ir::ConstTree;
+        use oxc_ast::ast::TSEnumMemberName;
+        let mut members: Vec<(String, ConstTree)> = Vec::new();
+        for m in &e.body.members {
+            let key = match &m.id {
+                TSEnumMemberName::Identifier(i) => i.name.to_string(),
+                TSEnumMemberName::String(s) => s.value.to_string(),
+                _ => return None,
+            };
+            let value = match m.initializer.as_ref().map(peel_ts)? {
+                Expression::StringLiteral(s) => s.value.to_string(),
+                Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                    t.quasis.first()?.value.cooked.as_ref()?.to_string()
+                }
+                _ => return None,
+            };
+            members.push((key, ConstTree::Prim(Prim::String(value))));
+        }
+        Some(ConstTree::Object {
+            id: crate::ir::types::ExprId(0),
+            members: Arc::new(members),
+        })
+    }
+
     let mut map = HashMap::new();
+    let mut enums: HashMap<String, usize> = HashMap::new();
     for stmt in &program.body {
+        let declared_enum = match stmt {
+            Statement::TSEnumDeclaration(e) => Some(e),
+            Statement::ExportNamedDeclaration(exp) => match &exp.declaration {
+                Some(Declaration::TSEnumDeclaration(e)) => Some(e),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(e) = declared_enum {
+            // Declarations of one name merge into one object: read none.
+            *enums.entry(e.id.name.to_string()).or_default() += 1;
+            if !e.declare
+                && let Some(tree) = enum_tree(e)
+            {
+                map.insert(
+                    e.id.name.to_string(),
+                    ModuleConstInit::Object(Arc::new(tree)),
+                );
+            }
+            continue;
+        }
         let decl = match stmt {
             Statement::VariableDeclaration(d) => d,
             Statement::ExportNamedDeclaration(exp) => match &exp.declaration {
@@ -456,6 +508,11 @@ fn collect_module_consts(
                     }),
                 );
             }
+        }
+    }
+    for (name, n) in enums {
+        if n > 1 {
+            map.remove(&name);
         }
     }
     map
