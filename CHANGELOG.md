@@ -109,6 +109,23 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **A setter handed to program code the analysis does not follow is an Info
+  by default** (breaking, #480): `setter-in-render` and `cross-setter-in-render`
+  rows saying "handed to a callee with no timing summary" (an element type it
+  does not resolve, a call past the inlining budget, a builtin it does not
+  model) were Warnings and are now Infos like the ones to a package's code,
+  hidden without `--info` and counted in the summary ("N setter(s) handed to
+  code the analysis does not follow (M site(s), P of them in package code)").
+  `--fail-on warning` no longer fails on them. `--warn-unfollowed-hand-overs`
+  (config: `warnUnfollowedHandOvers`) brings them back as Warnings, with today's
+  message; the output states when it is on. A row called during render, a
+  dispatch row and every `infinite-loop` row keep their level. The JSON summary
+  gains `hidden_package_hand_overs` and `hidden_package_hand_over_setters`.
+  On the corpus 2,574 of 5,856 rows leave the default view (mantine 1,176,
+  twenty 810, dub 256, chakra-ui 236). The oracle reads every program both
+  ways: 95 of 1,044 cases go from `tp` to `disclosed` by default (14 from `fp`
+  to `tn`), and stay `tp` with the option; fuzz seed 1 × 1,000 has 0
+  false negatives and 0 unsound Errors in both readings.
 - **JSON output is schema v3** (breaking): one object per finding with a
   `components` array naming the components it is reported through, where v2
   had one object per component; `summary` counts those rows. The human output
