@@ -366,6 +366,9 @@ impl Timing {
 pub(crate) struct Methods<'a> {
     consts: Option<&'a HashMap<Var, crate::ir::ModuleConstInit>>,
     bound: std::collections::HashSet<Var>,
+    /// What the bodies bind each name to, for a callee read off the object
+    /// a package's hook returned ([`crate::engine::store::registry_member`]).
+    bindings: HashMap<Var, Vec<Expr>>,
     /// The program's module scope, which says what global is the
     /// language's ([`crate::engine::listeners::language_receiver`]).
     /// `None`: no global is known to be.
@@ -378,8 +381,25 @@ impl<'a> Methods<'a> {
         Methods {
             consts: None,
             bound: Default::default(),
+            bindings: HashMap::new(),
             scope: None,
         }
+    }
+
+    /// Does the call of `fn_` resolve before a name of the DOM table may
+    /// read it, in the order the call relation reads one
+    /// ([`crate::engine::calls::Targets::settled_before_dom_table`]): a
+    /// module object's method, a member a package's registry entry names, a
+    /// method of a receiver surely no DOM object?
+    pub(crate) fn settles(&self, fn_: &Expr) -> bool {
+        self.runs_method(fn_)
+            || crate::engine::store::registry_member(fn_, &|v| {
+                self.bindings
+                    .get(v)
+                    .map(|rs| rs.iter().collect())
+                    .unwrap_or_default()
+            })
+            || self.language_method(fn_)
     }
 
     /// The module `const`s `consts` of the bodies `cfgs`, which bind the
@@ -392,12 +412,21 @@ impl<'a> Methods<'a> {
         params: impl IntoIterator<Item = &'c Var>,
     ) -> Self {
         let mut bound: std::collections::HashSet<Var> = params.into_iter().cloned().collect();
+        let mut bindings: HashMap<Var, Vec<Expr>> = HashMap::new();
         for cfg in cfgs {
             crate::engine::fixpoint::bound_names(cfg, &mut bound);
+            for block in cfg.blocks.values() {
+                for stmt in &block.stmts {
+                    if let Stmt::Let { var, rhs, .. } | Stmt::Assign { var, rhs, .. } = stmt {
+                        bindings.entry(var.clone()).or_default().push(rhs.clone());
+                    }
+                }
+            }
         }
         Methods {
             consts,
             bound,
+            bindings,
             scope: Some(scope),
         }
     }
@@ -465,8 +494,7 @@ fn expr_dispatches_events(e: &Expr, methods: &Methods<'_>, out: &mut Dispatches)
             crate::engine::listeners::Root::Unknown,
             None,
         )
-        && !(matches!(e, Expr::Call { .. })
-            && (methods.runs_method(fn_) || methods.language_method(fn_)))
+        && !(matches!(e, Expr::Call { .. }) && methods.settles(fn_))
     {
         out.add(&fired);
     }

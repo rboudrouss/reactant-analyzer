@@ -376,6 +376,14 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   … }` reads `"keydown"`, in its file and in a file importing it, so a listener
   registered under it hears that event only; an imported enum was no binding
   at all, and a write into one of its members went unseen (#419).
+- A call resolves to a program body, then to a member a package's registry
+  entry names off the object its hook returned, and only then to a name of
+  the DOM table: next's `router.replace()` / `router.push()` (through a
+  program wrapper such as dub's `useRouterStuff` too) is the router's store
+  write again, not a `Location`'s navigation, and react-hook-form's
+  `form.reset()` no form element's `reset()`. mantine's `AppShellPage` store
+  loop, lost to two dispatch rows, is claimed again; the walk and the scan of
+  what the program dispatches read the same order (#298, #428).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and

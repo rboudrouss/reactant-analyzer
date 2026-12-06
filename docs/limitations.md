@@ -797,7 +797,10 @@ carries an Error.
   `navigate()` / `reload()` / `updateCurrentEntry()` (the navigation events above), and
   `execCommand()` (`beforeinput`, `input`, `copy`, `cut`, `paste`); a write of a `Location`
   member that navigates (`href`, `hash`, `search`, `pathname`, …, `window.location = …`) is a
-  navigation too. A method is read by its name and its interface: a receiver the names show is the
+  navigation too. A call is read by its name last: one the call relation resolves to program bodies
+  runs them; one whose callee is a member a package's registry entry names, off the object that
+  package's hook returned (next's `router.replace()`, react-hook-form's `form.reset()`, SWR's
+  `mutate()`), is that package's documented member, no DOM method. A method is read by its name and its interface: a receiver the names show is the
   window, the document, its `location`, `history` or `navigation`, or `navigator` and what is
   read off it, runs only its own interface's method of that name (`window.open()` fires nothing in
   the document); any other receiver — a prop, a parameter, a value a package returns, a string

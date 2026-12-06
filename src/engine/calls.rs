@@ -161,9 +161,32 @@ pub struct Targets {
     /// strings at each; `Some(None)`, one evaluation's was no known string;
     /// `None`, none read one (#419, #428).
     name: Option<Option<std::sync::Arc<std::collections::BTreeSet<String>>>>,
+    /// `Some(true)`: at every evaluation that decided, the callee was a
+    /// member a package's registry entry names, off the object its hook
+    /// returned (#298): that package's documented member, no DOM method.
+    /// `None`: no evaluation decided.
+    registry: Option<bool>,
 }
 
 impl Targets {
+    /// Every evaluation's callee was a member a package's registry entry
+    /// names ([`Self::registry`](Targets#structfield.registry)).
+    pub fn registry_callee(&self) -> bool {
+        self.registry == Some(true)
+    }
+
+    /// Does the call resolve before a name of the DOM table may read it, in
+    /// this order: to program bodies or setters alone, which run and fire an
+    /// event only through a dispatch in them (#407); to a member a package's
+    /// registry entry names (#298); to a method of a receiver surely no DOM
+    /// object (#428)? Only a call none of them settles is read by its name
+    /// ([`crate::engine::listeners::fired_events`]).
+    pub fn settled_before_dom_table(&self) -> bool {
+        (!self.open && !self.module && !(self.bodies.is_empty() && self.setters.is_empty()))
+            || self.registry_callee()
+            || self.receiver_not_dom()
+    }
+
     /// What the call's receiver (for a bare call, the window) surely is at
     /// every evaluation.
     pub fn root(&self) -> crate::engine::listeners::Root {
@@ -213,6 +236,10 @@ impl Targets {
             (Some(a), Some(b)) => Some(a && b),
         };
         self.not_dom = match (self.not_dom, other.not_dom) {
+            (None, p) | (p, None) => p,
+            (Some(a), Some(b)) => Some(a && b),
+        };
+        self.registry = match (self.registry, other.registry) {
             (None, p) | (p, None) => p,
             (Some(a), Some(b)) => Some(a && b),
         };
@@ -272,6 +299,9 @@ pub struct Evaluation {
     /// ([`Targets::event_names`]): `Some(None)` a value no known string set
     /// holds; `None`: the call names no event.
     pub name: Option<Option<std::sync::Arc<std::collections::BTreeSet<String>>>>,
+    /// The callee is a member a package's registry entry names
+    /// ([`Targets::registry_callee`]).
+    pub registry: bool,
 }
 
 /// What a value handed at one position may reach: every setter and every
@@ -658,6 +688,7 @@ impl CallRelation {
             not_dom: Some(false),
             root: Some(crate::engine::listeners::Root::Unknown),
             name: None,
+            registry: Some(false),
         });
     }
 
@@ -803,6 +834,7 @@ impl CallRelation {
                 false => Some(eval.root.unwrap_or(crate::engine::listeners::Root::Unknown)),
             },
             name: eval.name.filter(|_| !eval.unreached),
+            registry: (!eval.unreached).then_some(eval.registry),
         });
     }
 

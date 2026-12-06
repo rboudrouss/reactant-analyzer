@@ -124,6 +124,12 @@ pub struct Members {
     /// [`AccessorNames::literal_may_inherit`]). A property of the site, kept
     /// from either side as `array` is.
     pub literal: bool,
+    /// What a package's hook returns whose members its registry entry names
+    /// (`useRouter()` of next, `useForm()` of react-hook-form, #298): a call
+    /// of one of those members runs that package's documented member, never
+    /// a DOM method. A property of the site, kept from either side as
+    /// `array` is.
+    pub registry: bool,
 }
 
 impl Members {
@@ -313,6 +319,7 @@ impl Members {
             array: self.array || other.array,
             plain: self.plain || other.plain,
             literal: self.literal || other.literal,
+            registry: self.registry || other.registry,
         }
     }
 
@@ -952,6 +959,17 @@ impl Heap {
     /// `None` is a key no constant names (`xs[i]`, `o[c ? "a" : "b"]`): it
     /// may select any member, so the read is every entry of every object, and
     /// open, since it may also select a member no entry says (#307).
+    /// Is `member` of every object `sites` may be a member a package's
+    /// registry entry names ([`Members::registry`])?
+    pub fn registry_member(&self, sites: &Sites, member: &str) -> bool {
+        !sites.open
+            && !sites.ids.is_empty()
+            && sites.ids.iter().all(|id| {
+                matches!(self.get(*id), Some(HeapValue::Obj(obj))
+                    if obj.registry && obj.named.contains_key(member))
+            })
+    }
+
     pub fn members(&self, sites: &Sites, member: Option<&str>) -> (Vec<&EnvVal<StateValue>>, bool) {
         let mut ids: Vec<_> = sites.ids.iter().copied().collect();
         ids.sort();

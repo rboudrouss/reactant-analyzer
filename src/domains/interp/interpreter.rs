@@ -1277,8 +1277,9 @@ fn bind_rhs<T: Transfer>(
             })
             .collect();
         // The contract names some members; the object holds others.
-        ctx.heap
-            .insert(*id, HeapValue::Obj(Members::at_least(fields)));
+        let mut members = Members::at_least(fields);
+        members.registry = true;
+        ctx.heap.insert(*id, HeapValue::Obj(members));
         env.bind_locs(var.to_string(), Some(Sites::closed([*id])));
     }
     // A slot read, or a rename of one, certifies the name (#197); any
@@ -1745,6 +1746,7 @@ fn call_evaluation<T: Transfer>(
         receiver_not_dom: false,
         root: None,
         name: None,
+        registry: false,
     }
 }
 
@@ -2119,6 +2121,12 @@ fn exec_callbacks_depth<T: Transfer>(
                 });
                 eval.root = Some(call_root(fn_, env, ctx));
                 eval.name = event_name(transfer, fn_, args, env, ctx);
+                eval.registry = match fn_.peel_ts() {
+                    Expr::FieldAccess { obj, field } => ctx
+                        .resolve_locs(obj, env)
+                        .is_some_and(|sites| ctx.heap.registry_member(&sites, field)),
+                    _ => false,
+                };
                 ctx.record(|r| r.record_call(*id, eval));
             }
             returned

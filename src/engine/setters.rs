@@ -3819,13 +3819,10 @@ impl<'a> SetterWalk<'a> {
         // every dispatch that reaches the listener runs this one too
         // ([`ListenerRun`]).
         //
-        // A call the relation resolves to program bodies (or setters) alone
-        // is no dispatch, whatever its name (a program object's `emit`): it
-        // runs those bodies, which the walk follows, and fires an event only
-        // through a dispatch in them, which it sees there (#407). Nor is a
-        // call whose receiver is surely no DOM object — a primitive, a
-        // namespace of the language (`"…".replace()`, `Object.assign()`):
-        // its method is the language's (#428, `Targets::receiver_not_dom`).
+        // A call the relation resolves first — to program bodies, a member a
+        // package's registry entry names (`router.replace()` of next), a
+        // method of a receiver surely no DOM object — is no DOM method,
+        // whatever its name (`Targets::settled_before_dom_table`).
         if let Expr::Call { id, fn_, args } | Expr::New { id, fn_, args, .. } = expr
             && let Some(fired) = crate::engine::listeners::fired_events(
                 fn_,
@@ -3834,10 +3831,10 @@ impl<'a> SetterWalk<'a> {
                 self.root(*id),
                 self.calls.targets(*id).and_then(|t| t.event_names()),
             )
-            && !self.calls.targets(*id).is_some_and(|t| {
-                (!t.open && !t.module && !(t.bodies.is_empty() && t.setters.is_empty()))
-                    || t.receiver_not_dom()
-            })
+            && !self
+                .calls
+                .targets(*id)
+                .is_some_and(|t| t.settled_before_dom_table())
         {
             let fired = self.fired_on(fn_, fired);
             self.dispatch(fired, fn_, false, depth, found, mode, prov, stmt_span);
