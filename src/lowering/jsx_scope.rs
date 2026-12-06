@@ -443,8 +443,13 @@ fn member_hook_root<'s>(callee: &'s Expression<'_>) -> Option<&'s str> {
 
 impl<'a> Visit<'a> for Scan<'_> {
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
-        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
-            self.assign(id.name.as_str());
+        let wrapped = super::expr_lower::type_wrapped_target(it).map(|e| e.get_inner_expression());
+        match (it, wrapped) {
+            (SimpleAssignmentTarget::AssignmentTargetIdentifier(id), _) => {
+                self.assign(id.name.as_str());
+            }
+            (_, Some(Expression::Identifier(id))) => self.assign(id.name.as_str()),
+            _ => {}
         }
         walk::walk_simple_assignment_target(self, it);
     }

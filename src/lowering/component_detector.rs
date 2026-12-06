@@ -291,6 +291,10 @@ mod tests {
                  ({ F } = o);\n\
                  let G = () => <i/>;\n\
                  for (G of gs) {}\n\
+                 let H = () => <i/>;\n\
+                 (H as any) = Other;\n\
+                 let I = () => <i/>;\n\
+                 I! = Other;\n\
                  const E = () => <i/>;"
             ),
             vec!["E"]
