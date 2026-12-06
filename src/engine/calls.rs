@@ -180,7 +180,7 @@ impl Targets {
     /// event only through a dispatch in them (#407); to a member a package's
     /// registry entry names (#298); to a method of a receiver surely no DOM
     /// object (#428)? Only a call none of them settles is read by its name
-    /// ([`crate::engine::listeners::fired_events`]).
+    /// (`fired_events` of the listeners module).
     pub fn settled_before_dom_table(&self) -> bool {
         (!self.open && !self.module && !(self.bodies.is_empty() && self.setters.is_empty()))
             || self.registry_callee()
