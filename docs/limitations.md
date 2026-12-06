@@ -338,7 +338,9 @@ that writes it (see *Cross-file limits*).
   possible. A spread of a value placed only in part (`...(c ? { f } : x)`, `x` any object) is
   both: what the placed objects hold, each member possibly anything as well
   [#363](https://github.com/rboudrouss/reactant-analyzer/issues/363) (a `null` side places
-  nothing, #340). A computed key resolves when a literal spells it (`{ [1]: a }`, `o["k"]`) or, in a
+  nothing, #340). So does a JSX spread: a prop a component reads off a props object an element
+  spread into (`<Leaf {...props} />`) is the spread object's member, or the element's own
+  [#470](https://github.com/rboudrouss/reactant-analyzer/issues/470). A computed key resolves when a literal spells it (`{ [1]: a }`, `o["k"]`) or, in a
   read or a destructuring, when its value is one string (`const { [k]: v } = o`); in an object
   literal it may be any member. Not modeled: an array entry past a spread (its index is ⊤)
   [#76](https://github.com/rboudrouss/reactant-analyzer/issues/76). A spread argument

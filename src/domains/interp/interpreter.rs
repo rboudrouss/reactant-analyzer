@@ -1000,18 +1000,19 @@ fn lift<D: AbstractDomain>(value: EnvVal<StateValue>) -> EnvVal<D> {
 
 /// What `member` of the objects at `sites` may be (`None`: any member), as
 /// values of the domain `D`, as React receives them from a spread of them
-/// ([`Heap::spread_members`]): one per entry, since React DOM converts each
-/// prop on its own — a prop's object handed to code the analysis does not
-/// see hands over what that object reaches, not what its sibling props do.
+/// ([`Heap::members`]): one per entry, since React DOM converts each prop on
+/// its own — a prop's object handed to code the analysis does not see hands
+/// over what that object reaches, not what its sibling props do.
 ///
-/// [`Heap::spread_members`]: crate::domains::stores::Heap::spread_members
+/// [`Heap::members`]: crate::domains::stores::Heap::members
 fn members_of<D: AbstractDomain>(
     sites: &Sites,
     member: Option<&str>,
     ctx: &AnalysisCtx<D>,
 ) -> Vec<EnvVal<D>> {
     ctx.heap
-        .spread_members(sites, member)
+        .members(sites, member)
+        .0
         .into_iter()
         .cloned()
         .map(lift)
