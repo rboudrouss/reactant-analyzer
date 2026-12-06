@@ -1,18 +1,18 @@
 {
-  "total": 5778,
-  "digest": "bd9b375685c1fd7e2d92b19b3c4cbf40f69c76a91488e09c22850f73901355b0",
+  "total": 5856,
+  "digest": "90a4f667147926e1d5080327ab6f515666e8f3399d2e49d995fb57d68e01a270",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
-    "cross-component-infinite-loop": 266,
-    "cross-setter-in-render": 1112,
+    "cross-component-infinite-loop": 322,
+    "cross-setter-in-render": 1167,
     "frozen-initial-state": 73,
-    "infinite-loop": 475,
+    "infinite-loop": 444,
     "lazy-init": 223,
     "missing-cleanup": 4,
     "missing-deps": 498,
     "redundant-set-state": 2,
-    "setter-in-render": 1630,
+    "setter-in-render": 1628,
     "stale-closure": 1,
     "state-lifted-too-high": 179,
     "state-mutation": 18,
@@ -21,26 +21,26 @@
     "wasted-subtree-render": 479
   },
   "by_repo": {
-    "ai-chatbot": 52,
+    "ai-chatbot": 51,
     "bulletproof-react": 25,
-    "chakra-ui": 366,
+    "chakra-ui": 365,
     "commerce": 5,
-    "dub": 1281,
-    "excalidraw": 138,
-    "mantine": 1747,
+    "dub": 1340,
+    "excalidraw": 141,
+    "mantine": 1698,
     "memos": 181,
-    "next-shadcn-dashboard-starter": 40,
+    "next-shadcn-dashboard-starter": 42,
     "novel": 9,
     "precedent": 1,
-    "shadcn-admin": 34,
-    "twenty": 1896,
+    "shadcn-admin": 32,
+    "twenty": 1963,
     "zustand": 3
   },
   "hidden": {
     "ai-chatbot": {
-      "infos": 267,
-      "hand_overs": 22,
-      "setters": 39
+      "infos": 266,
+      "hand_overs": 23,
+      "setters": 36
     },
     "bulletproof-react": {
       "infos": 368,
@@ -48,7 +48,7 @@
       "setters": 30
     },
     "chakra-ui": {
-      "infos": 10718,
+      "infos": 10691,
       "hand_overs": 4,
       "setters": 4
     },
@@ -58,29 +58,29 @@
       "setters": 2
     },
     "dub": {
-      "infos": 4381,
-      "hand_overs": 261,
-      "setters": 6770
+      "infos": 4338,
+      "hand_overs": 251,
+      "setters": 3567
     },
     "excalidraw": {
-      "infos": 371,
-      "hand_overs": 7,
-      "setters": 8
+      "infos": 396,
+      "hand_overs": 35,
+      "setters": 47
     },
     "mantine": {
-      "infos": 9008,
+      "infos": 9010,
       "hand_overs": 1,
       "setters": 1
     },
     "memos": {
-      "infos": 662,
-      "hand_overs": 119,
-      "setters": 229
+      "infos": 666,
+      "hand_overs": 121,
+      "setters": 353
     },
     "next-shadcn-dashboard-starter": {
-      "infos": 667,
-      "hand_overs": 20,
-      "setters": 46
+      "infos": 666,
+      "hand_overs": 21,
+      "setters": 41
     },
     "novel": {
       "infos": 107,
@@ -93,14 +93,14 @@
       "setters": 2
     },
     "shadcn-admin": {
-      "infos": 383,
-      "hand_overs": 17,
-      "setters": 32
+      "infos": 384,
+      "hand_overs": 18,
+      "setters": 36
     },
     "twenty": {
-      "infos": 10850,
-      "hand_overs": 84,
-      "setters": 4495
+      "infos": 10782,
+      "hand_overs": 87,
+      "setters": 2988
     },
     "zustand": {
       "infos": 14,
