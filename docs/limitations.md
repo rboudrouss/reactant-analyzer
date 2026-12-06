@@ -213,12 +213,14 @@ that writes it (see *Cross-file limits*).
   may call in turn [#425](https://github.com/rboudrouss/reactant-analyzer/issues/425). A closure one
   of those only creates or captures runs where it flows: called by its body, handed on, returned,
   or put on an element [#453](https://github.com/rboudrouss/reactant-analyzer/issues/453). An
-  element handed to code the analysis does not see is read as mounted, not opened: that code does
-  not read `element.props.onClick` and call it. So a host element's `on*` handler there is that
-  element's listener, and a component element's props are its own analysis's, which runs past the
-  inlining budget too [#460](https://github.com/rboudrouss/reactant-analyzer/issues/460). Missed: a
-  library that calls a child's handler prop itself outside an event (a `cloneElement` wrapper
-  that invokes `props.onClick` in an effect or while it renders).
+  element is read as mounted, never opened: no code given it reads `element.props`. So a host
+  element's `on*` handler is that element's listener, and a component element's props are its own
+  analysis's, which runs past the inlining budget too
+  [#460](https://github.com/rboudrouss/reactant-analyzer/issues/460). Missed: code that reads a
+  child element's props and calls a handler there while it renders or in an effect — a component
+  the analysis runs (`props.children.props.onClick()`), one it does not resolve (a member element,
+  a `cloneElement` wrapper with no JSX of its own), a package's, a callee it does not follow
+  [#465](https://github.com/rboudrouss/reactant-analyzer/issues/465).
 - **What a custom hook returns reaches the caller.** A setter, a slot value or a closure a hook
   returns in a literal (`return [v, setV]`, `return { v, setV, inc }`) is the caller's own alias
   of it once the hook is spliced (#185). Any other shape reaches the caller through the values
