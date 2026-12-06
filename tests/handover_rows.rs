@@ -476,6 +476,38 @@ fn the_summary_splits_the_hidden_hand_overs_by_whose_code_they_went_to() {
     );
 }
 
+/// A slot is one row, at its strongest site: the program's hand-over beats a
+/// package's whichever comes first in the source, by default as with the
+/// option, so that the option moves no row.
+#[test]
+fn a_slot_handed_both_ways_keeps_the_program_site_by_default() {
+    let site = |rows: Vec<serde_json::Value>| -> Vec<(u64, String, bool)> {
+        rows.iter()
+            .filter(|d| d["component"] == "BothSites" && d["setters"].is_array())
+            .map(|d| {
+                (
+                    d["line"].as_u64().unwrap(),
+                    d["severity"].as_str().unwrap().to_string(),
+                    d["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("code of the program the analysis does not follow"),
+                )
+            })
+            .collect()
+    };
+    let by_default = json("both_sites", &["--info"])["diagnostics"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(site(by_default), [(12, "info".to_string(), true)]);
+    let warned = json("both_sites", &["--info", WARN])["diagnostics"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(site(warned), [(12, "warning".to_string(), false)]);
+}
+
 /// `--fail-on warning` fails on a hand-over to program code only under the
 /// option.
 #[test]
