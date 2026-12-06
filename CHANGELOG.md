@@ -434,6 +434,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   longer runs every spread's or package component's handler (ai-chatbot
   `shell.tsx:106`, memos `AttachmentIcon.tsx:37`). A function handed to a
   package as a listener hears any event at any kind (#428).
+- A DOM method of a name dispatches only on a receiver that may have that
+  interface: `window.open()` and `navigator.clipboard.write()` dispatch
+  nothing, `window.print()` and `window.stop()` only the window's events,
+  `location.replace()` / `history.pushState()` / `document.write()` their
+  own interface's; a receiver the analysis does not know (a prop, a
+  parameter, a package's value) still runs every interface's method of
+  that name (#428).
 - A handler a spread brings to a host element (`<button {...props}>`) is a
   listener a dispatch reaches, as a written `onClick` is: the `on*` members
   of the spread object when the analysis places it, else everything the

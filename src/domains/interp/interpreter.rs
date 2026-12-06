@@ -2344,17 +2344,9 @@ fn call_root<D: AbstractDomain>(
             && ctx.query.module_binding(v).is_empty()
             && !ctx.query.package_import(v)
     };
-    let window = |e: &Expr| matches!(e.peel_ts(), Expr::Var(v) if matches!(v.as_str(), "window" | "self" | "globalThis") && free(v));
     match fn_.peel_ts() {
         Expr::Var(v) if free(v) => Root::Window,
-        Expr::FieldAccess { obj, .. } => match obj.peel_ts() {
-            o if window(o) => Root::Window,
-            Expr::Var(v) if v == "document" && free(v) => Root::Document,
-            Expr::FieldAccess { obj, field } if field == "document" && window(obj) => {
-                Root::Document
-            }
-            _ => Root::Bound,
-        },
+        Expr::FieldAccess { obj, .. } => Root::of_receiver(obj.peel_ts(), &free),
         _ => Root::Bound,
     }
 }

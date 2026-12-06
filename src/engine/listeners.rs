@@ -259,6 +259,8 @@ impl Kinds {
     pub(crate) const DOCUMENT: Kinds = Kinds(2);
     pub(crate) const WINDOW: Kinds = Kinds(4);
     pub(crate) const OTHER: Kinds = Kinds(8);
+    /// No kind: a receiver that is no event target.
+    pub(crate) const NONE: Kinds = Kinds(0);
     /// Every kind: a target the analysis does not know.
     pub(crate) const ALL: Kinds = Kinds(15);
 
@@ -656,14 +658,31 @@ fn navigation() -> Effect {
         .join(&Effect::at(Kinds::OTHER, Events::of(&["abort"])))
 }
 
-/// What a [`DOM_METHODS`] entry fires: its events, grouped by the kinds of
-/// target they fire at.
-type MethodEvents = &'static [(Kinds, &'static [&'static str])];
+/// What a [`DOM_METHODS`] entry fires: its events, grouped by the interface
+/// whose method of that name fires them and by the kinds of target they
+/// fire at.
+type MethodEvents = &'static [(Owner, Kinds, &'static [&'static str])];
+
+/// The interface a method of the table belongs to: the receivers that may
+/// run it ([`Root::owns`]). `Other`: an `XMLHttpRequest`, an
+/// `AbortController`, a `FileReader` or a `CloseWatcher`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Element,
+    Document,
+    Window,
+    Location,
+    History,
+    Navigation,
+    Other,
+}
 
 /// The other DOM methods that fire events before they return (#428), by
-/// name — the receiver's kind is not read, so a name gives the union of
-/// what every interface's method of that name fires — each with the events
-/// its steps fire synchronously, read in the Standards (`scratch/S51/spec/`).
+/// name and by the interface whose method it is ([`Owner`]) — a receiver the
+/// analysis does not know runs the union of what every interface's method of
+/// that name fires, one it knows only its own ([`Root::owns`]) — each with
+/// the events its steps fire synchronously, read in the Standards
+/// (`scratch/S51/spec/`).
 /// Every event a method's steps queue (a task, a media element task, a
 /// pending event list flushed when the rendering updates) is a user's or
 /// the browser's later, and is not listed.
@@ -755,132 +774,131 @@ type MethodEvents = &'static [(Kinds, &'static [&'static str])];
 /// document"); at the window or its `navigation` (`print()`: "fire an event
 /// named beforeprint at window"; the navigation events, [`navigation`]).
 const DOM_METHODS: &[(&str, MethodEvents)] = &[
-    ("reset", &[(Kinds::ELEMENT, &["reset"])]),
+    ("reset", &[(Owner::Element, Kinds::ELEMENT, &["reset"])]),
     (
         "submit",
         &[
-            (Kinds::ELEMENT, &["formdata", "beforetoggle"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
+            (
+                Owner::Element,
+                Kinds::ELEMENT,
+                &["formdata", "beforetoggle"],
+            ),
+            (Owner::Element, Kinds::ELEMENT, FOCUS_MOVE),
         ],
     ),
-    ("checkValidity", &[(Kinds::ELEMENT, &["invalid"])]),
+    (
+        "checkValidity",
+        &[(Owner::Element, Kinds::ELEMENT, &["invalid"])],
+    ),
     (
         "reportValidity",
-        &[(Kinds::ELEMENT, &["invalid"]), (Kinds::ELEMENT, FOCUS_MOVE)],
-    ),
-    (
-        "showPopover",
         &[
-            (Kinds::ELEMENT, &["beforetoggle"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
+            (Owner::Element, Kinds::ELEMENT, &["invalid"]),
+            (Owner::Element, Kinds::ELEMENT, FOCUS_MOVE),
         ],
     ),
-    (
-        "hidePopover",
-        &[
-            (Kinds::ELEMENT, &["beforetoggle"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
-        ],
-    ),
-    (
-        "togglePopover",
-        &[
-            (Kinds::ELEMENT, &["beforetoggle"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
-        ],
-    ),
-    (
-        "show",
-        &[
-            (Kinds::ELEMENT, &["beforetoggle"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
-        ],
-    ),
-    (
-        "showModal",
-        &[
-            (Kinds::ELEMENT, &["beforetoggle"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
-        ],
-    ),
+    ("showPopover", POPOVER),
+    ("hidePopover", POPOVER),
+    ("togglePopover", POPOVER),
+    ("show", POPOVER),
+    ("showModal", POPOVER),
     (
         "close",
         &[
-            (Kinds::ELEMENT, &["beforetoggle", "cancel"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
-            (Kinds::OTHER, &["cancel", "close"]),
-            (Kinds::DOCUMENT, &["readystatechange"]),
+            (Owner::Element, Kinds::ELEMENT, &["beforetoggle", "cancel"]),
+            (Owner::Element, Kinds::ELEMENT, FOCUS_MOVE),
+            (Owner::Other, Kinds::OTHER, &["cancel", "close"]),
+            (Owner::Document, Kinds::DOCUMENT, &["readystatechange"]),
         ],
     ),
     (
         "requestClose",
         &[
-            (Kinds::ELEMENT, &["beforetoggle", "cancel"]),
-            (Kinds::ELEMENT, FOCUS_MOVE),
-            (Kinds::OTHER, &["cancel", "close"]),
+            (Owner::Element, Kinds::ELEMENT, &["beforetoggle", "cancel"]),
+            (Owner::Element, Kinds::ELEMENT, FOCUS_MOVE),
+            (Owner::Other, Kinds::OTHER, &["cancel", "close"]),
         ],
     ),
     (
         "abort",
-        &[(Kinds::OTHER, &["abort", "readystatechange", "loadend"])],
+        &[(
+            Owner::Other,
+            Kinds::OTHER,
+            &["abort", "readystatechange", "loadend"],
+        )],
     ),
     (
         "open",
         &[
-            (Kinds::OTHER, &["readystatechange"]),
-            (Kinds::DOCUMENT, &["readystatechange"]),
+            (Owner::Other, Kinds::OTHER, &["readystatechange"]),
+            (Owner::Document, Kinds::DOCUMENT, &["readystatechange"]),
         ],
     ),
     (
         "send",
         &[(
+            Owner::Other,
             Kinds::OTHER,
             &["loadstart", "readystatechange", "load", "loadend"],
         )],
     ),
-    ("write", &[(Kinds::DOCUMENT, &["readystatechange"])]),
-    ("writeln", &[(Kinds::DOCUMENT, &["readystatechange"])]),
+    (
+        "write",
+        &[(Owner::Document, Kinds::DOCUMENT, &["readystatechange"])],
+    ),
+    (
+        "writeln",
+        &[(Owner::Document, Kinds::DOCUMENT, &["readystatechange"])],
+    ),
     (
         "stop",
         &[
-            (Kinds::WINDOW, &["navigateerror"]),
-            (Kinds::OTHER, &["abort"]),
+            (Owner::Window, Kinds::WINDOW, &["navigateerror"]),
+            (Owner::Window, Kinds::OTHER, &["abort"]),
         ],
     ),
-    ("print", &[(Kinds::WINDOW, &["beforeprint", "afterprint"])]),
     (
-        "pushState",
-        &[(
-            Kinds::WINDOW,
-            &["navigate", "currententrychange", "dispose"],
-        )],
+        "print",
+        &[(Owner::Window, Kinds::WINDOW, &["beforeprint", "afterprint"])],
     ),
-    (
-        "replaceState",
-        &[(
-            Kinds::WINDOW,
-            &["navigate", "currententrychange", "dispose"],
-        )],
-    ),
-    ("assign", &[]),
-    ("replace", &[]),
-    ("reload", &[]),
-    ("navigate", &[]),
+    ("pushState", HISTORY_UPDATE),
+    ("replaceState", HISTORY_UPDATE),
     (
         "updateCurrentEntry",
-        &[(Kinds::WINDOW, &["currententrychange"])],
+        &[(Owner::Navigation, Kinds::WINDOW, &["currententrychange"])],
     ),
     (
         "execCommand",
         &[(
+            Owner::Document,
             Kinds::ELEMENT,
             &["beforeinput", "input", "copy", "cut", "paste"],
         )],
     ),
 ];
 
-/// The [`DOM_METHODS`] entries that navigate ([`navigation`]).
-const NAVIGATING_METHODS: &[&str] = &["assign", "replace", "reload", "navigate"];
+/// A popover's or a dialog's showing or hiding method.
+const POPOVER: MethodEvents = &[
+    (Owner::Element, Kinds::ELEMENT, &["beforetoggle"]),
+    (Owner::Element, Kinds::ELEMENT, FOCUS_MOVE),
+];
+
+/// `pushState()`, `replaceState()`.
+const HISTORY_UPDATE: MethodEvents = &[(
+    Owner::History,
+    Kinds::WINDOW,
+    &["navigate", "currententrychange", "dispose"],
+)];
+
+/// The methods that navigate ([`navigation`]), with the interfaces whose
+/// method of that name does: `Location`'s `assign()`, `replace()`,
+/// `reload()`; `Navigation`'s `navigate()`, `reload()`.
+const NAVIGATING_METHODS: &[(&str, &[Owner])] = &[
+    ("assign", &[Owner::Location]),
+    ("replace", &[Owner::Location]),
+    ("reload", &[Owner::Location, Owner::Navigation]),
+    ("navigate", &[Owner::Navigation]),
+];
 
 /// The `Location` members whose setters navigate (`nav-history-apis.html`,
 /// "the Location object": each setter's steps end in "Location-object
@@ -939,22 +957,23 @@ pub(crate) fn fired_events(
         Expr::Var(name) if GLOBAL_DISPATCHERS.contains(&name.as_str()) => name.as_str(),
         Expr::FieldAccess { field, .. }
             if DISPATCHING_METHODS.contains(&field.as_str())
-                || DOM_METHODS.iter().any(|(m, _)| m == field) =>
+                || DOM_METHODS.iter().any(|(m, _)| m == field)
+                || NAVIGATING_METHODS.iter().any(|(m, _)| m == field) =>
         {
             field.as_str()
         }
         _ => return None,
     };
     let bare = matches!(fn_.peel_ts(), Expr::Var(_));
-    if NAVIGATING_METHODS.contains(&name) {
-        return Some(navigation());
+    if let Some((_, owners)) = NAVIGATING_METHODS.iter().find(|(m, _)| *m == name) {
+        return owners.iter().any(|o| root.owns(*o)).then(navigation);
     }
     if let Some((_, parts)) = DOM_METHODS.iter().find(|(m, _)| *m == name) {
-        let mut out = Effect::default();
-        for (at, events) in parts.iter() {
-            out = out.join(&Effect::at(*at, Events::of(events)));
-        }
-        return Some(out);
+        return parts
+            .iter()
+            .filter(|(owner, ..)| root.owns(*owner))
+            .map(|(_, at, events)| Effect::at(*at, Events::of(events)))
+            .reduce(|a, b| a.join(&b));
     }
     let element = |events: &[&str]| Effect::at(Kinds::ELEMENT, Events::of(events));
     let click = || element(&[ACTIVATION, SUBMISSION, FOCUS_MOVE].concat()).join(&navigation());
@@ -962,17 +981,22 @@ pub(crate) fn fired_events(
         true => Kinds::WINDOW.union(root.kinds()),
         false => root.kinds(),
     };
+    let on_element = root.owns(Owner::Element);
     Some(match name {
         // `window.focus()`: the focusing steps of the viewport, whose focus
         // update steps fire `focus` at the window ("if entry is a Document
         // object, fire … at the Document's relevant global object"), and
         // the blur of the element that held the focus.
-        "focus" if bare => {
+        "focus" if bare || root == Root::Window => {
             element(FOCUS_MOVE).join(&Effect::at(Kinds::WINDOW, Events::of(&["focus"])))
         }
+        "focus" | "blur" | "click" | "requestSubmit" if !on_element => return None,
         "focus" | "blur" => element(FOCUS_MOVE),
         "click" => click(),
         "requestSubmit" => element(&[SUBMISSION, FOCUS_MOVE].concat()),
+        "dispatchEvent" if receiver == Kinds::NONE => return None,
+        // A platform object the receiver surely is has no `emit`.
+        "emit" if !matches!(root, Root::Bound | Root::Unknown) => return None,
         "dispatchEvent" => match args.first().map(Expr::peel_ts) {
             Some(Expr::New { fn_, args, .. }) => match (fn_.peel_ts(), args.first()) {
                 (Expr::Var(c), Some(name)) if c.ends_with("Event") => {
@@ -1001,6 +1025,17 @@ pub enum Root {
     Window,
     /// The document: `document` or `window.document`, read free.
     Document,
+    /// The window's `Location`: `location`, `window.location` or
+    /// `document.location`, read free.
+    Location,
+    /// The window's `History`: `history` or `window.history`, read free.
+    History,
+    /// The window's `Navigation`: `navigation` or `window.navigation`, read
+    /// free.
+    Navigation,
+    /// `navigator` read free, or an object read off it
+    /// (`navigator.clipboard`): no interface of the table.
+    Navigator,
     /// Another receiver, or a bare name a binding of the program holds.
     Bound,
     /// No evaluation said: a reading of the syntax alone.
@@ -1008,12 +1043,66 @@ pub enum Root {
 }
 
 impl Root {
-    /// The kinds of target the receiver may be.
+    /// The kinds of target the receiver may be: none for a `Location` or a
+    /// `History`, which are no event targets.
     pub(crate) fn kinds(self) -> Kinds {
         match self {
-            Root::Window => Kinds::WINDOW,
+            Root::Window | Root::Navigation => Kinds::WINDOW,
             Root::Document => Kinds::DOCUMENT,
+            Root::Location | Root::History => Kinds::NONE,
+            Root::Navigator => Kinds::OTHER,
             Root::Bound | Root::Unknown => Kinds::ALL,
+        }
+    }
+
+    /// May the receiver run the method of `owner` of a name: is it an
+    /// object of that interface, or one the analysis does not know?
+    pub(crate) fn owns(self, owner: Owner) -> bool {
+        match self {
+            Root::Window => owner == Owner::Window,
+            Root::Document => owner == Owner::Document,
+            Root::Location => owner == Owner::Location,
+            Root::History => owner == Owner::History,
+            Root::Navigation => owner == Owner::Navigation,
+            Root::Navigator => false,
+            Root::Bound | Root::Unknown => true,
+        }
+    }
+
+    /// The receiver `obj` of a method call, as its names tell where `free`
+    /// says which names are the globals: the window, the document, their
+    /// `location`, `history`, `navigation`, or `navigator` and what is read
+    /// off it; [`Root::Bound`] otherwise.
+    pub(crate) fn of_receiver(obj: &Expr, free: &dyn Fn(&str) -> bool) -> Root {
+        let global = |e: &Expr, names: &[&str]| matches!(e.peel_ts(), Expr::Var(v) if names.contains(&v.as_str()) && free(v));
+        let window = |e: &Expr| global(e, &["window", "self", "globalThis"]);
+        let document = |e: &Expr| {
+            global(e, &["document"])
+                || matches!(e.peel_ts(), Expr::FieldAccess { obj, field } if field == "document" && window(obj))
+        };
+        let member = |e: &Expr, name: &str, of_document: bool| {
+            global(e, &[name])
+                || matches!(e.peel_ts(), Expr::FieldAccess { obj, field }
+                    if field == name && (window(obj) || of_document && document(obj)))
+        };
+        fn navigator(e: &Expr, global: &dyn Fn(&Expr) -> bool) -> bool {
+            global(e)
+                || matches!(e.peel_ts(), Expr::FieldAccess { obj, .. } if navigator(obj, global))
+        }
+        match obj {
+            o if window(o) => Root::Window,
+            o if document(o) => Root::Document,
+            o if member(o, "location", true) => Root::Location,
+            o if member(o, "history", false) => Root::History,
+            o if member(o, "navigation", false) => Root::Navigation,
+            o if navigator(o, &|e| {
+                global(e, &["navigator"])
+                    || matches!(e.peel_ts(), Expr::FieldAccess { obj, field } if field == "navigator" && window(obj))
+            }) =>
+            {
+                Root::Navigator
+            }
+            _ => Root::Bound,
         }
     }
 }
@@ -1309,6 +1398,76 @@ mod tests {
         assert!(at_window.reaches(&Ear::on(Kinds::WINDOW, ping.clone())));
         let unknown = fired_events(&call("el", "dispatchEvent"), &[ev], &no_consts).unwrap();
         assert!(unknown.reaches(&Ear::host(ping)));
+    }
+
+    /// A method of a name runs only on a receiver of an interface with that
+    /// method: the window's `open()` fires nothing in the document, a
+    /// `Location`'s `replace()` navigates, a receiver the analysis does not
+    /// know runs every interface's (#428).
+    #[test]
+    fn a_named_method_dispatches_on_the_receivers_of_its_interface() {
+        let path = |names: &[&str]| {
+            names
+                .iter()
+                .skip(1)
+                .fold(Expr::Var(names[0].into()), |obj, f| Expr::FieldAccess {
+                    obj: Box::new(obj),
+                    field: (*f).into(),
+                })
+        };
+        let free = |_: &str| true;
+        let root = |names: &[&str]| Root::of_receiver(&path(names), &free);
+        assert_eq!(root(&["window"]), Root::Window);
+        assert_eq!(root(&["window", "document"]), Root::Document);
+        assert_eq!(root(&["document", "location"]), Root::Location);
+        assert_eq!(root(&["window", "history"]), Root::History);
+        assert_eq!(root(&["navigation"]), Root::Navigation);
+        assert_eq!(root(&["navigator", "clipboard"]), Root::Navigator);
+        assert_eq!(root(&["router"]), Root::Bound);
+        assert_eq!(
+            Root::of_receiver(&path(&["location"]), &|n| n != "location"),
+            Root::Bound,
+            "a `location` the program binds"
+        );
+        let fires = |method: &str, at: Root| {
+            let callee = Expr::FieldAccess {
+                obj: Box::new(Expr::Var("x".into())),
+                field: method.into(),
+            };
+            super::fired_events(&callee, &[], &no_consts, at)
+        };
+        let anywhere = Ear::on(Kinds::ALL, Events::Any);
+        for (method, at) in [
+            ("open", Root::Window),
+            ("write", Root::Navigator),
+            ("replace", Root::History),
+            ("click", Root::Location),
+            ("pushState", Root::Location),
+            ("emit", Root::Window),
+            ("dispatchEvent", Root::Location),
+        ] {
+            assert_eq!(fires(method, at), None, "{method} on {at:?}");
+        }
+        for (method, at) in [
+            ("open", Root::Document),
+            ("open", Root::Bound),
+            ("replace", Root::Location),
+            ("replace", Root::Bound),
+            ("reload", Root::Navigation),
+            ("pushState", Root::History),
+            ("print", Root::Window),
+            ("stop", Root::Window),
+            ("click", Root::Bound),
+            ("dispatchEvent", Root::Navigation),
+        ] {
+            assert!(
+                fires(method, at).is_some_and(|e| e.reaches(&anywhere)),
+                "{method} on {at:?}"
+            );
+        }
+        // The document's `open()` fires at the document only.
+        let open = fires("open", Root::Document).unwrap();
+        assert!(!open.reaches(&Ear::on(Kinds::OTHER, Events::Any)));
     }
 
     #[test]

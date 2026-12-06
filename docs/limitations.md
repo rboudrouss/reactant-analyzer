@@ -792,7 +792,13 @@ carries an Error.
   `navigate()` / `reload()` / `updateCurrentEntry()` (the navigation events above), and
   `execCommand()` (`beforeinput`, `input`, `copy`, `cut`, `paste`); a write of a `Location`
   member that navigates (`href`, `hash`, `search`, `pathname`, …, `window.location = …`) is a
-  navigation too. Each of these events is fired at a target of one kind — an element (every
+  navigation too. A method is read by its name and its interface: a receiver the names show is the
+  window, the document, its `location`, `history` or `navigation`, or `navigator` and what is
+  read off it, runs only its own interface's method of that name (`window.open()` fires nothing in
+  the document); any other receiver — a prop, a parameter, a value a package returns, a string
+  the analysis cannot prove is one — may be any of them and runs every interface's. A write of a
+  navigating member on any receiver but those is still read as a navigation (`url.pathname = …`
+  on a `new URL()`). Each of these events is fired at a target of one kind — an element (every
   focus move, a form's, a control's, a popover's or a dialog's events, the editing commands'), the
   document (`document.open()` / `close()` / `write()`'s `readystatechange`), the window or an
   object reached from it (`print()`'s events; the navigation's `navigate`, `navigateerror`,
