@@ -337,6 +337,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- An object or array literal handed to a component the analysis runs
+  (`<Seen api={{ tick }} />`, `items={[{ pick }]}`, several JSX children, a
+  spread literal) is that component's input, as the same object bound to a
+  name is: what it holds was read as handed to unknown code, a
+  `setter-in-render` Warning on programs React settles (#472).
+- A component's prop that reaches it through a spread (`<Leaf {...props} />`)
+  was none of the spread object's members when the component read it
+  (`({ api }) => api.tick()`, `props.tick()`): a call of it while rendering
+  looped in React with nothing reported. It is the spread object's member
+  (#470).
 - A top-level binding the program assigns again (`let W = () => …; W = Loud`,
   `let W = memo(Quiet); W = Loud`, a utility or class reassigned before it is
   called or constructed) was read as the function it is initialised with: the
