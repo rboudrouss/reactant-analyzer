@@ -701,8 +701,9 @@ pub(crate) fn body_writes(comp: &AnalysisResult<StateValue>, body: &CFG) -> Vec<
 /// element's `ref` is no listener: React calls it at commit, its element's
 /// commit effect (#412), whose rows are an effect's and never marked. A row
 /// the table does not cover — a value handed to code the analysis does not
-/// see, what a literal holds (#439) — is never marked: its ⊤ is its own,
-/// which no dispatch row holds, and stays.
+/// see, what a literal handed to such code holds (#439) — is never marked:
+/// its ⊤ is its own, which no dispatch row holds, and stays. A literal
+/// handed to a component the analysis runs is that child's prop (#472).
 pub(crate) fn dispatch_claims(w: &SlotWriter) -> bool {
     w.phase == WriterPhase::Unknown && w.listener
 }
@@ -2631,6 +2632,18 @@ impl<'a> Passed<'a> {
     }
 }
 
+/// Who a handed value goes to, as a literal written there reads
+/// ([`SetterWalk::handed_row`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    /// Code whose use of the value the walk does not follow: what a literal
+    /// holds is that code's to call at any time (#254, #264).
+    Code,
+    /// A component the analysis runs: its body decides what each part of
+    /// the value does, written inline or bound to a name (#472).
+    Runs,
+}
+
 /// How the walk reaches a body ([`SetterWalk::enter`]).
 #[derive(Clone, Copy)]
 enum Reached<'a> {
@@ -3862,7 +3875,8 @@ impl<'a> SetterWalk<'a> {
         // the analysis does not see takes every prop as an unseen callee
         // takes an argument: it may call it at any time, a render included
         // (#325). The literal is no handler region there (`hook_region`), so
-        // it is walked here.
+        // it is walked here. A child the analysis runs takes an object or
+        // array literal as it takes a name bound to one (#472).
         if let Expr::NativeElem { props, .. } | Expr::CompApp { props, .. } = expr
             && let Expr::ObjectLit { id, fields, .. } = props.peel_ts()
         {
@@ -3941,7 +3955,12 @@ impl<'a> SetterWalk<'a> {
                     // an event it hears (#219, #422): the rows say so.
                     let listening = !unseen && self.dispatches.reach_on(&ear);
                     let outer = std::mem::replace(&mut self.listening, listening);
-                    self.relation_handed(
+                    let receiver = match native || unseen {
+                        true => Receiver::Code,
+                        false => Receiver::Runs,
+                    };
+                    self.relation_handed_to(
+                        receiver,
                         Some((*id, i)),
                         val,
                         class,
@@ -4181,6 +4200,7 @@ impl<'a> SetterWalk<'a> {
                 handed,
                 false,
                 true,
+                Receiver::Code,
                 via,
                 WalkClass::UNKNOWN,
                 None,
@@ -4293,6 +4313,33 @@ impl<'a> SetterWalk<'a> {
         prov: Option<BlockId>,
         stmt_span: Option<SourceRange>,
     ) {
+        self.relation_handed_to(
+            Receiver::Code,
+            anchor,
+            arg,
+            class,
+            placed,
+            depth,
+            found,
+            prov,
+            stmt_span,
+        );
+    }
+
+    /// [`Self::relation_handed`] to `receiver`.
+    #[allow(clippy::too_many_arguments)]
+    fn relation_handed_to(
+        &mut self,
+        receiver: Receiver,
+        anchor: Option<(crate::ir::types::ExprId, usize)>,
+        arg: &'a Expr,
+        class: WalkClass,
+        placed: Option<(BlockId, usize)>,
+        depth: usize,
+        found: &mut Found,
+        prov: Option<BlockId>,
+        stmt_span: Option<SourceRange>,
+    ) {
         let calls = self.calls;
         let Some(row) = anchor.and_then(|(a, pos)| calls.escapes(a, pos)) else {
             return;
@@ -4302,7 +4349,7 @@ impl<'a> SetterWalk<'a> {
         // what `arg` spells reaches, never is.
         let module = anchor.is_some_and(|(a, _)| crate::engine::ModuleScope::is_anchor(a));
         self.handed_row(
-            row, module, true, arg, class, placed, depth, found, prov, stmt_span,
+            row, module, true, receiver, arg, class, placed, depth, found, prov, stmt_span,
         );
     }
 
@@ -4594,7 +4641,17 @@ impl<'a> SetterWalk<'a> {
             };
             let module = crate::engine::ModuleScope::is_anchor(anchor);
             self.handed_row(
-                row, module, false, &l.value, mode, None, depth, found, prov, stmt_span,
+                row,
+                module,
+                false,
+                Receiver::Code,
+                &l.value,
+                mode,
+                None,
+                depth,
+                found,
+                prov,
+                stmt_span,
             );
             return;
         };
@@ -4669,11 +4726,31 @@ impl<'a> SetterWalk<'a> {
             false => WalkClass::Handler,
         };
         self.handed_row(
-            &own, false, true, val, listener, None, depth, found, prov, stmt_span,
+            &own,
+            false,
+            true,
+            Receiver::Code,
+            val,
+            listener,
+            None,
+            depth,
+            found,
+            prov,
+            stmt_span,
         );
         self.listening = false;
         self.handed_row(
-            &rest, false, true, val, class, None, depth, found, prov, stmt_span,
+            &rest,
+            false,
+            true,
+            Receiver::Code,
+            val,
+            class,
+            None,
+            depth,
+            found,
+            prov,
+            stmt_span,
         );
         self.listening = outer;
     }
@@ -4688,6 +4765,7 @@ impl<'a> SetterWalk<'a> {
         row: &crate::engine::calls::Escapes,
         module: bool,
         inline: bool,
+        receiver: Receiver,
         arg: &'a Expr,
         class: WalkClass,
         placed: Option<(BlockId, usize)>,
@@ -4697,17 +4775,18 @@ impl<'a> SetterWalk<'a> {
         stmt_span: Option<SourceRange>,
     ) {
         let calls = self.calls;
-        let literal = matches!(
-            arg.peel_ts(),
-            Expr::ObjectLit { .. } | Expr::ArrayLit { .. } | Expr::Spread(_)
-        );
-        // What a literal holds is ⊤ on its own, whoever it is handed to: no
-        // row it yields is a listener's, which a dispatch row would hold
-        // (#439, `dispatch_claims`).
+        let literal = receiver == Receiver::Code
+            && matches!(
+                arg.peel_ts(),
+                Expr::ObjectLit { .. } | Expr::ArrayLit { .. } | Expr::Spread(_)
+            );
+        // What a literal handed to code the walk does not follow holds is ⊤
+        // on its own: no row it yields is a listener's, which a dispatch row
+        // would hold (#439, `dispatch_claims`).
         if literal && self.listening {
             self.listening = false;
             self.handed_row(
-                row, module, inline, arg, class, placed, depth, found, prov, stmt_span,
+                row, module, inline, receiver, arg, class, placed, depth, found, prov, stmt_span,
             );
             self.listening = true;
             return;

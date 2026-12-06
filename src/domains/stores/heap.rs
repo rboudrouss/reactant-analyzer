@@ -948,17 +948,6 @@ impl Heap {
         self.cells.get(&id).map(|c| &*c.0)
     }
 
-    /// What `member` of a value pointing to `sites` may be: the entry of each
-    /// site that records it, in site order, and whether it may also be what
-    /// no entry says — the sites are open, or one of them is not an object
-    /// recording the member (#240). An object that does not name the member
-    /// may still hold it among its `others` (#76); a literal that surely
-    /// does not hold it reads `undefined` there, unless its prototype may
-    /// hold it (#340).
-    ///
-    /// `None` is a key no constant names (`xs[i]`, `o[c ? "a" : "b"]`): it
-    /// may select any member, so the read is every entry of every object, and
-    /// open, since it may also select a member no entry says (#307).
     /// Is `member` of every object `sites` may be a member a package's
     /// registry entry names ([`Members::registry`])?
     pub fn registry_member(&self, sites: &Sites, member: &str) -> bool {
@@ -970,47 +959,81 @@ impl Heap {
             })
     }
 
+    /// What `member` of a value pointing to `sites` may be: the entry of each
+    /// site that records it, in site order, and whether it may also be what
+    /// no entry says — the sites are open, or one of them is not an object
+    /// recording the member (#240). An object that does not name the member
+    /// may still hold it among its `others` (#76); a literal that surely
+    /// does not hold it reads `undefined` there, unless its prototype may
+    /// hold it (#340).
+    ///
+    /// `None` is a key no constant names (`xs[i]`, `o[c ? "a" : "b"]`): it
+    /// may select any member, so the read is every entry of every object, and
+    /// open, since it may also select a member no entry says (#307).
+    ///
+    /// A props object's spread key (`<C {...rest} />`) is no member: it
+    /// stands for the members of what it spreads, read in turn, where a
+    /// source that lacks the member leaves it to the others (#371, #470).
     pub fn members(&self, sites: &Sites, member: Option<&str>) -> (Vec<&EnvVal<StateValue>>, bool) {
         let mut ids: Vec<_> = sites.ids.iter().copied().collect();
         ids.sort();
+        let given = ids.len();
+        let mut seen: BTreeSet<ExprId> = ids.iter().copied().collect();
         // A read through a getter is what its runs returned (#321).
         let mut open = sites.open;
         let mut entries = Vec::new();
-        let Some(member) = member else {
-            for id in ids {
-                if let Some(HeapValue::Obj(obj)) = self.get(id) {
-                    entries.extend(obj.values());
-                    self.through(obj.accessors(Accessor::Get, None), &mut entries);
+        let mut at = 0;
+        while let Some(&id) = ids.get(at) {
+            let spread_source = at >= given;
+            at += 1;
+            let Some(HeapValue::Obj(obj)) = self.get(id) else {
+                open = true;
+                continue;
+            };
+            for (_, source) in obj.named.iter().filter(|(k, _)| is_spread_key(k)) {
+                match source.sites() {
+                    Some(s) => {
+                        open |= s.open;
+                        ids.extend(s.ids.iter().copied().filter(|i| seen.insert(*i)));
+                    }
+                    None => open = true,
                 }
             }
-            return (entries, true);
-        };
-        for id in ids {
-            let getters = match self.get(id) {
-                Some(HeapValue::Obj(obj)) => obj.accessors(Accessor::Get, Some(member)),
-                _ => BTreeSet::new(),
+            let Some(member) = member else {
+                entries.extend(
+                    obj.named
+                        .iter()
+                        .filter(|(k, _)| !is_spread_key(k))
+                        .map(|(_, v)| v)
+                        .chain(&obj.others),
+                );
+                self.through(obj.accessors(Accessor::Get, None), &mut entries);
+                open = true;
+                continue;
             };
-            match self.get(id) {
-                Some(HeapValue::Obj(obj)) if obj.named.contains_key(member) => {
+            let getters = obj.accessors(Accessor::Get, Some(member));
+            match obj {
+                obj if obj.named.contains_key(member) => {
                     entries.push(&obj.named[member]);
                     open |= obj.unseen || obj.persists;
                 }
-                Some(HeapValue::Obj(Members {
+                Members {
                     others: Some(others),
                     ..
-                })) => {
+                } => {
                     entries.push(others);
                     open = true;
                 }
-                Some(HeapValue::Obj(obj)) if !getters.is_empty() => {
+                obj if !getters.is_empty() => {
                     open |= obj.is_open() || obj.persists;
                 }
+                // A spread copies own members only.
+                obj if spread_source && obj.lacks_for_sure() => {}
                 // A literal that does not hold the member reads its
                 // prototype's, `Object.prototype`'s: `undefined` unless that
                 // one may hold it (#340).
-                Some(HeapValue::Obj(obj))
-                    if obj.lacks_for_sure()
-                        && !self.defined.literal_may_inherit(AccessKey::Named(member)) =>
+                obj if obj.lacks_for_sure()
+                    && !self.defined.literal_may_inherit(AccessKey::Named(member)) =>
                 {
                     entries.push(&UNDEFINED);
                 }
@@ -1035,46 +1058,6 @@ impl Heap {
             unbounded |= !bounded;
         }
         unbounded
-    }
-
-    /// What a spread of the objects at `sites` hands over as `member` (`None`:
-    /// every member), as [`Heap::members`] reads it, except that a member a
-    /// props object holds under a spread key (`<C {...rest} />`, the
-    /// spread's source) is no member: it stands for the members of what it
-    /// spreads, read in turn (#371).
-    pub fn spread_members(&self, sites: &Sites, member: Option<&str>) -> Vec<&EnvVal<StateValue>> {
-        let mut stack: Vec<ExprId> = sites.ids.iter().copied().collect();
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(HeapValue::Obj(obj)) = self.get(id) else {
-                continue;
-            };
-            let spreads: Vec<&EnvVal<StateValue>> = obj
-                .named
-                .iter()
-                .filter(|(k, _)| k.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX))
-                .map(|(_, v)| v)
-                .collect();
-            let (values, _) = self.members(&Sites::closed([id]), member);
-            out.extend(
-                values
-                    .into_iter()
-                    .filter(|v| !spreads.iter().any(|s| std::ptr::eq(*s, *v))),
-            );
-            for source in spreads {
-                stack.extend(
-                    source
-                        .sites()
-                        .into_iter()
-                        .flat_map(|s| s.ids.iter().copied()),
-                );
-            }
-        }
-        out
     }
 
     /// The allocation sites `member` of a value pointing to `sites` may be
@@ -1305,6 +1288,10 @@ impl Heap {
                     .all(|var| !theirs.join_binding_from(var, &self.assigned))
             }
     }
+}
+
+fn is_spread_key(key: &str) -> bool {
+    key.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX)
 }
 
 /// One cell of `self` below the cell of `other` at the same site
@@ -1737,10 +1724,37 @@ mod tests {
                 .flat_map(|v| v.sites().into_iter().flat_map(|s| s.ids.iter().copied()))
                 .collect()
         };
-        let all = h.spread_members(&Sites::closed([ExprId(2)]), None);
+        let all = h.members(&Sites::closed([ExprId(2)]), None).0;
         assert_eq!(sites(all), BTreeSet::from([ExprId(8), ExprId(9)]));
-        let click = h.spread_members(&Sites::closed([ExprId(2)]), Some("onClick"));
+        let click = h.members(&Sites::closed([ExprId(2)]), Some("onClick")).0;
         assert_eq!(sites(click), BTreeSet::from([ExprId(8)]));
+    }
+
+    #[test]
+    fn a_member_read_of_a_props_object_reads_its_spread_sources() {
+        // #470: `<D {...api} title={t} />`, `D` reading `props.onClick`.
+        let to = |id: u64| EnvVal::located(Some(Sites::closed([ExprId(id)])), StateValue::top());
+        let mut h = Heap::new();
+        let mut source = Members::exactly(HashMap::from([("onClick".to_string(), to(8))]));
+        source.literal = true;
+        h.insert(ExprId(1), HeapValue::Obj(source));
+        h.insert(
+            ExprId(2),
+            HeapValue::Obj(Members::at_least(HashMap::from([
+                ("title".to_string(), to(9)),
+                ("...5".to_string(), to(1)),
+            ]))),
+        );
+        let props = Sites::closed([ExprId(2)]);
+        let (click, open) = h.members(&props, Some("onClick"));
+        assert_eq!(click.len(), 1);
+        assert_eq!(click[0].sites(), Some(&Sites::closed([ExprId(8)])));
+        assert!(open, "the props object may hold what no entry says");
+        // A source that surely lacks the member leaves the props object's own.
+        let (title, open) = h.members(&props, Some("title"));
+        assert_eq!(title.len(), 1);
+        assert_eq!(title[0].sites(), Some(&Sites::closed([ExprId(9)])));
+        assert!(!open);
     }
 
     /// Cells of every shape the join and the order read: a closure with

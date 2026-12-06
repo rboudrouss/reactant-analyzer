@@ -94,8 +94,8 @@ fn a_function_child_that_settles_is_not_claimed() {
 
 #[test]
 fn several_children_are_an_array_of_them() {
-    // Read as the same array written as a named prop: what the literal holds
-    // is the child's to call at any time (#254), and the child calls one.
+    // Read as the same array written as a named prop: the child's input,
+    // whose body calls one (#472).
     let two = "<Form>{() => null}{() => <Loud onCheckedChange={setC} />}</Form>";
     let named = "<Form children={[() => null, () => <Loud onCheckedChange={setC} />]} />";
     let calls = "props.children[1](1)";

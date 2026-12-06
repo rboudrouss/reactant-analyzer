@@ -1,6 +1,7 @@
 //! #439: a row is dropped as a listener's write only when a dispatch row
-//! would hold it. What a literal holds is ⊤ on its own: a dispatching call
-//! anywhere in the program leaves its hand-over row as it is.
+//! would hold it. What a literal handed to code the analysis does not follow
+//! holds is ⊤ on its own: a dispatching call anywhere in the program leaves
+//! its hand-over row as it is.
 
 use std::process::Command;
 
