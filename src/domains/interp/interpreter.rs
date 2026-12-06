@@ -52,7 +52,7 @@ pub(crate) fn exec_stmt_with_callbacks<T: Transfer>(
 /// Execute a FnLit body CFG and return its abstract return value.
 ///
 /// Production callers: `useState` lazy-initializer seeding (fixpoint) —
-/// callback traversal goes through [`exec_body_depth`] to carry depth.
+/// callback traversal goes through [`run_body`] to carry depth.
 pub(crate) fn exec_body<T: Transfer>(
     transfer: &T,
     cfg: &CFG,
@@ -60,18 +60,6 @@ pub(crate) fn exec_body<T: Transfer>(
     ctx: &mut AnalysisCtx<T::Domain>,
 ) -> T::Domain {
     run_cfg(transfer, cfg, entry_env.clone(), ctx, 0).ret
-}
-
-/// Depth-propagating variant of [`exec_body`]. Used inside callbacks/bodies so
-/// the inlining depth is preserved across body boundaries.
-pub(crate) fn exec_body_depth<T: Transfer>(
-    transfer: &T,
-    body: &Arc<CFG>,
-    entry_env: &AbstractEnv<T::Domain>,
-    ctx: &mut AnalysisCtx<T::Domain>,
-    depth: usize,
-) -> T::Domain {
-    run_body(transfer, body, entry_env.clone(), ctx, depth).ret
 }
 
 /// What the solver reads off a body's CFG, whatever env it runs in: the
@@ -1439,6 +1427,8 @@ pub(crate) fn alloc_literal<T: Transfer>(
         Expr::MemoVal(label) | Expr::CallbackVal(label) => {
             return ctx.memo.sites(*label).cloned();
         }
+        // A slot's value points where the values stored into it do (#471).
+        Expr::StateVal(label) => return ctx.heap.slot_sites(ctx.component.hook_site(*label)),
         // A member read places what [`resolve_locs`] places, off a literal
         // receiver as well (`[x ?? {}][0]`, `{ a: {} }.a`, #307).
         Expr::FieldAccess { obj, field } => {
@@ -1795,33 +1785,42 @@ fn write_one_slot<T: Transfer>(
     // The pass's store, joined with the slot's value at the start of the
     // pass: a re-run from ⊥ would otherwise hand the updater ⊥, and a ⊥
     // write vanishes in the join with any other write of the slot.
+    // What the slot holds, and where it points (#471): an updater and a
+    // reducer are handed both.
     let current = if owner == ctx.component {
         let own = ctx.state.get(label);
-        match ctx.start {
+        let value = match ctx.start {
             Some(start) => own.join(&start.get(label)),
             None => own,
-        }
+        };
+        EnvVal::located(ctx.heap.slot_sites(owner.hook_site(label)), value)
     } else {
-        T::Domain::top()
+        EnvVal::Val(T::Domain::top())
     };
-    let next = match ctx.query.reducer(owner, label) {
+    let (next, sites) = match ctx.query.reducer(owner, label) {
         Some(Reducer::Body { params, body }) => {
-            let action = args
-                .first()
-                .map_or_else(T::Domain::top, |a| transfer.eval_expr(a, env, ctx));
+            let action = args.first().map_or_else(
+                || EnvVal::Val(T::Domain::top()),
+                |a| {
+                    let sites = alloc_literal(transfer, a, env, ctx);
+                    EnvVal::located(sites, transfer.eval_expr(a, env, ctx))
+                },
+            );
             let mut scope = AbstractEnv::new();
             for (param, val) in params.iter().zip([current, action]) {
-                scope.extend(param.clone(), val);
+                scope.bind_locs(param.clone(), val.sites().cloned());
+                scope.extend(param.clone(), val.as_val());
             }
             // The reducer is the slot owner's hook entry's, whoever
             // dispatches (#390).
             let at = crate::engine::calls::StmtAt::of_component(owner, None);
             let outer = std::mem::replace(&mut ctx.stmt, at);
-            let next = exec_body_depth(transfer, &body, &scope, ctx, depth + 1);
+            let run = run_body(transfer, &body, scope, ctx, depth + 1);
+            let sites = returned_sites(transfer, &body, &run.exits, ctx);
             ctx.stmt = outer;
-            next
+            (run.ret, sites)
         }
-        Some(Reducer::Opaque) => T::Domain::top(),
+        Some(Reducer::Opaque) => (T::Domain::top(), None),
         None => match args.first() {
             // React calls an updater plainly, with the slot's value.
             Some(Expr::FnLit {
@@ -1830,9 +1829,11 @@ fn write_one_slot<T: Transfer>(
                 body_cfg,
             }) => {
                 let mut sub_env = env.clone();
-                let given = [EnvVal::Val(current)];
+                let given = [current];
                 bind_params(&mut sub_env, params, Args::exactly(&given));
-                run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1).ret
+                let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
+                let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
+                (run.ret, sites)
             }
             // Any other function React calls too, and what it returns no run
             // here bounds (#455).
@@ -1843,14 +1844,14 @@ fn write_one_slot<T: Transfer>(
                     .as_state_value()
                     .is_none_or(|v| ctx.heap.may_be_function(&v, sites.as_ref()));
                 match called {
-                    true => T::Domain::top(),
-                    false => value,
+                    true => (T::Domain::top(), None),
+                    false => (value, sites),
                 }
             }
-            None => T::Domain::top(),
+            None => (T::Domain::top(), None),
         },
     };
-    ctx.write_slot(owner, label, next.clone());
+    ctx.write_slot(owner, label, next.clone(), sites);
     next
 }
 
@@ -1865,7 +1866,7 @@ fn write_one_slot<T: Transfer>(
 /// dropping either would be a missed write.
 ///
 /// Invariant: never recurse INTO a `FnLit` body here bodies run only via
-/// `exec_body_depth`; otherwise `run_cfg → exec_full_stmt → exec_callbacks_depth`
+/// `run_body`; otherwise `run_cfg → exec_full_stmt → exec_callbacks_depth`
 /// would double-execute. Nesting is handled naturally by that recursion.
 ///
 /// Returns the value of `expr` when it is a call of a local function some
@@ -2473,7 +2474,7 @@ fn exec_unseen_new<T: Transfer>(
             ctx.heap.write_after(*site, |obj| obj.open = true);
         }
         for (owner, label) in ctx.heap.escape(&sites) {
-            ctx.write_slot(owner, label, T::Domain::top());
+            ctx.write_slot(owner, label, T::Domain::top(), None);
         }
     }
     ctx.returns.record(id, this.as_ref());
@@ -2530,7 +2531,7 @@ fn hand_at_access<D: AbstractDomain>(
     let mut setters = direct;
     setters.extend(escaped_setters);
     for (owner, label) in setters {
-        ctx.write_slot(owner, label, D::top());
+        ctx.write_slot(owner, label, D::top(), None);
     }
 }
 
@@ -2716,7 +2717,7 @@ fn escape_located<D: AbstractDomain>(
         setters.extend(ctx.heap.escape(sites));
     }
     for (owner, label) in setters {
-        ctx.write_slot(owner, label, D::top());
+        ctx.write_slot(owner, label, D::top(), None);
     }
 }
 
@@ -2883,6 +2884,53 @@ pub(crate) fn seed_ref<T: Transfer>(
     let current = "current".to_string();
     ctx.heap
         .write_after(id, |obj| obj.write(Some(&current), &val));
+}
+
+/// The initial value of state slot `label`, `init` as its hook entry keeps
+/// it, stored into the slot (#471): React keeps what `useState` is given —
+/// what it returns when it is a function, a lazy initializer — and hands it
+/// back at every read. Read in the render's exit env, as a ref's initial
+/// value is: a closure it holds captures the render's names. `useReducer`
+/// may compute its state from `init` with a third argument the entry does
+/// not keep (`reducer`): such a slot may also hold what nothing places.
+pub(crate) fn seed_slot<T: Transfer>(
+    transfer: &T,
+    label: crate::ir::types::HookLabel,
+    init: &Expr,
+    reducer: bool,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) {
+    let sites = alloc_literal(transfer, init, env, ctx);
+    let value = transfer
+        .eval_expr(init, env, ctx)
+        .as_state_value()
+        .unwrap_or_else(StateValue::top);
+    let called = !reducer && ctx.heap.may_be_function(&value, sites.as_ref());
+    let given = EnvVal::located(sites, value);
+    let mut held = match called {
+        false => given,
+        true => {
+            let mut ran = Ran::default();
+            let none = Args::exactly(&[]);
+            let returned = match exec_fn_value(transfer, init, none, env, ctx, 0, &mut ran) {
+                Some(r) => EnvVal::located(
+                    r.sites().cloned(),
+                    r.as_val().as_state_value().unwrap_or_else(StateValue::top),
+                ),
+                None => EnvVal::Val(StateValue::top()),
+            };
+            match init.peel_ts() {
+                Expr::FnLit { .. } => returned,
+                _ => given.join(&returned),
+            }
+        }
+    };
+    if reducer {
+        held = held.join(&EnvVal::Val(StateValue::top()));
+    }
+    let site = ctx.component.hook_site(label);
+    ctx.heap.hold_in_slot(site, &held);
 }
 
 /// Run, for their effects, the functions code the analysis does not see may

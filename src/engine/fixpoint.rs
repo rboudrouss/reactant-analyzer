@@ -905,6 +905,29 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                     );
                 }
             }
+            // So is a state slot's initial value its slot's (#471). The
+            // render ran a lazy initializer already, which recorded its
+            // calls and ran its children: this run only places its result.
+            let (calls, children) = (ref_ctx.calls.take(), ref_ctx.inter.take());
+            for hook in &hooks {
+                if let HookEntry::State {
+                    label,
+                    init,
+                    reducer,
+                    ..
+                } = hook
+                {
+                    crate::domains::interp::seed_slot(
+                        transfer,
+                        *label,
+                        init,
+                        reducer.is_some(),
+                        &env_exit,
+                        &mut ref_ctx,
+                    );
+                }
+            }
+            (ref_ctx.calls, ref_ctx.inter) = (calls, children);
         }
 
         drop(profile);
@@ -1012,6 +1035,12 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         let external_updates = inter
             .map(|i| i.shared_state.borrow().slice(comp_id))
             .unwrap_or_else(StateStore::bottom);
+        // A child's write lands in its own heap: the slot may hold what it
+        // stored, which this heap does not place (#471).
+        for label in external_updates.labels() {
+            let unplaced = crate::domains::stores::EnvVal::Val(StateValue::top());
+            heap.hold_in_slot(comp_id.hook_site(label), &unplaced);
+        }
         let new_state = new_state_incycle
             .join(&state_from_handlers)
             .join(&external_updates);

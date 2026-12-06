@@ -557,7 +557,7 @@ fn havoc_setter_props(
         collect_escaping_setters(v, env, ctx, &mut setters, &mut HashSet::new());
     }
     for (comp, label) in setters {
-        ctx.write_slot(comp, label, StateValue::top());
+        ctx.write_slot(comp, label, StateValue::top(), None);
     }
 }
 
@@ -1053,7 +1053,22 @@ fn eval_member(
         }
         None => (Vec::new(), true),
     };
-    let placed = vals.into_iter().reduce(|a: StateValue, b| a.join(&b));
+    let obj_val = eval_state_value(obj, env, ctx);
+    // An object a versioned value points to was built at the render that
+    // stored it, and is handed back at every later one (#471): a member that
+    // was a new reference there moves only at the receiver's own setter
+    // events, as below.
+    let placed = vals
+        .into_iter()
+        .reduce(|a: StateValue, b| a.join(&b))
+        .map(|mut p| {
+            if let Some(held) = obj_val.versioned_reference()
+                && p.reference == Stability::PerRender
+            {
+                p.reference = held;
+            }
+            p
+        });
     if let Some(placed) = placed.as_ref().filter(|_| !open) {
         return placed.clone();
     }
@@ -1069,7 +1084,6 @@ fn eval_member(
     // the read may run it, a call the analysis cannot see, whose result may
     // be new at any read; off a plain object React builds, only one its
     // chain may hold (#336).
-    let obj_val = eval_state_value(obj, env, ctx);
     let key = access_key(
         &StateValueTransfer,
         obj,

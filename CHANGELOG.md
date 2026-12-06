@@ -412,6 +412,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A closure held in a state slot (`useState({ tick })`, a lazy initializer's
+  result, `useReducer`'s initial state, a value a later `setS(…)` or
+  `dispatch(…)` stores) called through a read of the slot ran nothing: a
+  render, an effect or a child calling it looped in React with nothing
+  reported. A slot now points where every value stored into it does, so the
+  call runs the closure where it is made (#471).
 - What a `useMemo` body with an empty deps list hands to code the analysis
   does not follow (`useMemo(() => make(setN), [])`) gave no row: the memo
   runs once, but that code keeps the setter and may call it at any later
