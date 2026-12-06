@@ -599,17 +599,22 @@ fn made_object(f: &FunctionIR, facts: &crate::ir::ModuleFacts) -> Option<crate::
                     }
                     let free = crate::ir::free_vars::compute_free_vars(body_cfg);
                     let mut captures = Vec::new();
+                    let mut module = Vec::new();
                     for v in free {
                         if own(&v) {
                             captures.push(v);
                         } else if top_level(&v) {
-                            return None;
+                            module.push(v);
                         }
                     }
                     captures.sort();
                     // A captured name holds what the function built: no
-                    // method writes one.
-                    if assigns_any(body_cfg, &captures) {
+                    // method writes one. A binding of the file the method
+                    // reads is that file's (the fixpoint renames it where
+                    // the method runs in another file's component), which
+                    // no method assigns either: the write would be the
+                    // module's, which the method's run does not hold.
+                    if assigns_any(body_cfg, &captures) || assigns_any(body_cfg, &module) {
                         return None;
                     }
                     Some(crate::ir::MadeMethod {
@@ -626,6 +631,7 @@ fn made_object(f: &FunctionIR, facts: &crate::ir::ModuleFacts) -> Option<crate::
         literals.push(crate::ir::MadeLiteral { id, members });
     }
     Some(crate::ir::MadeObject {
+        file: f.file.clone(),
         literals,
         span: crate::ir::graft_spans(&f.body_cfg, &[]),
     })

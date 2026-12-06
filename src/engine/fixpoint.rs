@@ -369,6 +369,28 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // binds its own names; a free name a splice renamed is seeded with the
     // `const` its body's file binds it to (#354), and is one of the
     // component's module `const`s from here on.
+    //
+    // A module object a program function made (#422) is one of the literals
+    // its returns build, allocated once at module load, in the heap every
+    // analysis starts from: each holds its members as written — a method the
+    // function literal it is, any other member ⊤ — and lacks every other
+    // one, as a literal does (#340). A method is a closure of no component,
+    // its captures the making function's names, which hold any value; the
+    // other names it reads are its file's, renamed as a splice's are.
+    let mut initial_heap = initial_heap;
+    let made_consts: HashMap<Var, ModuleConstInit> = module_consts
+        .iter()
+        .chain(spliced.consts())
+        .filter(|(_, init)| matches!(init, ModuleConstInit::Made(_)))
+        .map(|(name, init)| (name.clone(), init.clone()))
+        .collect();
+    let (made_sites, made_files) = seed_made_objects(
+        &made_consts,
+        &mut initial_heap,
+        &mut splice_salt,
+        &mut spliced,
+        &comp_file,
+    );
     let renamed_anchors: Vec<(Var, crate::ir::types::ExprId)> = spliced
         .anchors()
         .map(|(name, anchor)| (name.clone(), anchor))
@@ -388,14 +410,6 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         }
     };
     let mut initial_env = initial_env;
-    // A module object a program function made (#422) is one of the literals
-    // its returns build, allocated once at module load, in the heap every
-    // analysis starts from: each holds its members as written — a method the
-    // function literal it is, any other member ⊤ — and lacks every other
-    // one, as a literal does (#340). A method is a closure of no component,
-    // its captures the making function's names, which hold any value.
-    let mut initial_heap = initial_heap;
-    let made_sites = seed_made_objects(&module_consts, &mut initial_heap, &mut splice_salt);
     // A module object constant the program cannot have changed (#419) is
     // its literal's objects, in the heap every analysis starts from: each
     // holds its members as written, and lacks every other one, as a literal
@@ -660,9 +674,11 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             .map(|r| r.from.as_path())
             .chain(inline_regions.entry_files.values().map(|f| f.as_path()));
         let classes = class_files.iter().map(std::path::PathBuf::as_path);
+        let made = made_files.iter().map(std::path::PathBuf::as_path);
         let files = std::iter::once(comp_file.as_path())
             .chain(spliced)
-            .chain(classes);
+            .chain(classes)
+            .chain(made);
         let mut names = program.modules.names(files.clone(), &declared);
         let packages = program.modules.packages(files, &declared);
         // A free name a splice renamed is the binding of its body's file
@@ -1807,6 +1823,13 @@ impl SpliceIds {
         self.next_call += call_span(cfg, hooks);
         (salt, off)
     }
+
+    /// A salt for one alpha-renaming of a body whose ids are already placed.
+    fn salt_one(&mut self) -> u32 {
+        let salt = self.salt;
+        self.salt += 1;
+        salt
+    }
 }
 
 /// The allocation-id width of a body together with the hook table grafted
@@ -2775,13 +2798,25 @@ fn declared_names(cfg: &CFG, out: &mut HashSet<Var>) {
 /// component's call hands to the state the methods capture, called by
 /// another's — is handed to code the analysis does not see there, which
 /// may run it at any time in the analysis that handed it.
+///
+/// A method reads the bindings of the file that made the object: where that
+/// is another file than the component's, a free name either file binds to a
+/// module `const` is renamed and recorded in `spliced` as a spliced body's is
+/// (#354), and the file is returned with the sites, so that its bindings are
+/// module bindings of the analysis.
 fn seed_made_objects(
     consts: &HashMap<Var, ModuleConstInit>,
     heap: &mut Heap,
     salt: &mut SpliceIds,
-) -> HashMap<Var, crate::domains::stores::Sites> {
+    spliced: &mut SplicedNames,
+    comp_file: &std::path::Path,
+) -> (
+    HashMap<Var, crate::domains::stores::Sites>,
+    Vec<std::path::PathBuf>,
+) {
     use crate::domains::stores::{EnvVal, Members, Sites};
     let mut out = HashMap::new();
+    let mut files = Vec::new();
     let mut names: Vec<&Var> = consts.keys().collect();
     names.sort();
     for name in names {
@@ -2790,20 +2825,42 @@ fn seed_made_objects(
         };
         let off = salt.graft(obj.span);
         let shift = |id: crate::ir::types::ExprId| crate::ir::types::ExprId(id.0 + off.ids);
+        let isolated = match obj.file.as_path() == comp_file {
+            true => HashSet::new(),
+            false => {
+                files.push(obj.file.clone());
+                spliced.isolated(&obj.file)
+            }
+        };
         for lit in &obj.literals {
             let mut named = HashMap::new();
             for (key, method) in &lit.members {
                 let entry = match method {
                     Some(m) => {
+                        let rename = match isolated.is_empty() {
+                            true => HashMap::new(),
+                            false => crate::ir::callee_rename_map(
+                                &m.body_cfg,
+                                &[],
+                                &m.params,
+                                salt.salt_one(),
+                                &isolated,
+                            ),
+                        };
+                        let mut own = crate::ir::bound_vars(&m.body_cfg, &m.params);
+                        own.extend(m.captures.iter().cloned());
+                        spliced.record(&obj.file, &rename, &own);
+                        let renamed = |v: &Var| rename.get(v).cloned().unwrap_or_else(|| v.clone());
                         let mut captured: AbstractEnv<StateValue> = AbstractEnv::new();
                         for v in &m.captures {
-                            captured.extend(v.clone(), StateValue::top());
+                            captured.extend(renamed(v), StateValue::top());
                         }
-                        let body =
-                            std::sync::Arc::new(crate::ir::remap_cfg((*m.body_cfg).clone(), off));
+                        let params: Vec<Var> = m.params.iter().map(renamed).collect();
+                        let body = crate::ir::rename_vars_cfg((*m.body_cfg).clone(), &rename);
+                        let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
                         heap.alloc_fn(
                             shift(m.id),
-                            &m.params,
+                            &params,
                             &body,
                             &captured,
                             ComponentId::MODULE_OBJECTS,
@@ -2826,7 +2883,7 @@ fn seed_made_objects(
             Sites::closed(obj.literals.iter().map(|l| shift(l.id))),
         );
     }
-    out
+    (out, files)
 }
 
 /// Every name a body binds — a `let`, an assignment, a parameter — nested

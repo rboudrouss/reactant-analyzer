@@ -357,6 +357,14 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   navigating write is spelled as a write (`location.hash = …`), not a call.
   mantine's `@mantine/core/src`: 306 → 295 rows, its dispatch rows 18 → 7
   (#428).
+- A module object a program factory made (`const notifications =
+  createStore()`) whose methods read other bindings of their file (a module
+  array, a helper) is that object too, read in the files that import it: its
+  methods read their file's bindings, renamed where the importing file binds
+  the same name, as a body spliced from another file does. `notifications.show()`
+  runs `show`'s body instead of reading as a dialog's `show()`: a loop through a
+  dispatch in it was silent, and a field's `onFocus` was claimed. A method that
+  assigns a binding of its file still leaves the object unread (#422, #428).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and

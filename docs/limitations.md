@@ -845,12 +845,13 @@ carries an Error.
   analysis does not run, stays one. A module object a program function made is run: `const X =
   f(…)`, `f` a function of the same file every return of which is an object literal (no spread,
   accessor or computed key), is that literal, its methods the literal's functions closing over
-  `f`'s own names, which hold any value, so `X.m(…)` runs `m`'s body and a dispatch there is seen
+  `f`'s own names, which hold any value, and reading the other bindings of `f`'s file as that
+  file binds them, wherever `X` is imported, so `X.m(…)` runs `m`'s body and a dispatch there is seen
   where `X.m` is called [#422](https://github.com/rboudrouss/reactant-analyzer/issues/422). This
   holds only where the program cannot have changed the object, read by the names it is used
   under: no write rooted at `X` or at an import of it, `X` never read as a value nor the receiver
-  of a call of anything but one of its methods, no method reading `this` or writing what it
-  captures, `f`'s own code building what the methods capture from builtins alone (no function
+  of a call of anything but one of its methods, no method reading `this` or assigning what it
+  captures or a binding of its file, `f`'s own code building what the methods capture from builtins alone (no function
   but the methods, no call), nothing writing `f`, and no namespace of `X`'s file handed on.
   Anywhere else — an object a function of another file makes, a return through a local name
   (`const o = {…}; return o`), a member written as a name (`return { emit }`) — `X.m` stays a

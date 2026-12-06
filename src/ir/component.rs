@@ -69,6 +69,9 @@ pub enum ModuleConstInit {
 /// analysis records at a method's calls is that analysis's alone.
 #[derive(Debug, Clone)]
 pub struct MadeObject {
+    /// The file of the function that made it, whose bindings the methods'
+    /// free names are.
+    pub file: std::path::PathBuf,
     /// One object per return literal, in the function's block order.
     pub literals: Vec<MadeLiteral>,
     /// The allocation-id and call-id widths of the function's body.
