@@ -1744,6 +1744,7 @@ fn call_evaluation<T: Transfer>(
         beside_builtin: false,
         receiver_not_dom: false,
         root: None,
+        name: None,
     }
 }
 
@@ -2111,11 +2112,13 @@ fn exec_callbacks_depth<T: Transfer>(
                         args,
                         &crate::engine::listeners::no_consts,
                         crate::engine::listeners::Root::Unknown,
+                        None,
                     )
                     .is_some()
                         && receiver_not_dom(transfer, obj, env, ctx)
                 });
                 eval.root = Some(call_root(fn_, env, ctx));
+                eval.name = event_name(transfer, fn_, args, env, ctx);
                 ctx.record(|r| r.record_call(*id, eval));
             }
             returned
@@ -2327,6 +2330,39 @@ fn receiver_not_dom<T: Transfer>(
         .and_then(|v| v.typeof_name());
     let builtin = |g: &str| env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g);
     language_receiver(obj, &builtin) || kind.is_some_and(|t| primitive_receiver(t, &builtin))
+}
+
+/// The value of the event name a call registers a listener for or
+/// dispatches (#419, #428): an event registrar's first argument, or the
+/// first argument of the event a `dispatchEvent` constructs, each as the
+/// strings it surely is one of (`Some(None)`: any value, a dispatched value
+/// included); `None` for a call that names no event.
+#[allow(clippy::type_complexity)]
+fn event_name<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    args: &[Expr],
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> Option<Option<Arc<std::collections::BTreeSet<String>>>> {
+    let dispatch = match fn_.peel_ts() {
+        Expr::Var(f) | Expr::FieldAccess { field: f, .. } => f == "dispatchEvent",
+        _ => false,
+    };
+    let name = match dispatch {
+        true => match args.first().map(Expr::peel_ts) {
+            Some(Expr::New { args, .. }) => args.first(),
+            _ => return Some(None),
+        },
+        false if crate::engine::registrations::match_registrar(fn_).is_some() => args.first(),
+        false => return None,
+    };
+    Some(name.and_then(|e| {
+        transfer
+            .eval_expr(e, env, ctx)
+            .as_state_value()
+            .and_then(|v| v.known_strings().cloned())
+    }))
 }
 
 /// What the receiver of a call with callee `fn_` is, for a bare call the

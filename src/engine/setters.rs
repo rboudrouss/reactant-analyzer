@@ -3683,10 +3683,14 @@ impl<'a> SetterWalk<'a> {
             let member = self.tables.result_member_timing(fn_);
             let registers = listener || self.registers_listener(fn_);
             // What the listener an event registrar is handed hears, and
-            // whether a dispatch of the program may fire it.
-            let hears = match registers {
-                true => Events::named(args.first(), &|v| self.const_string(v)),
-                false => Events::Any,
+            // whether a dispatch of the program may fire it: the value the
+            // call relation read its name as, at every evaluation (#419),
+            // else what its spelling says.
+            let valued = self.calls.targets(*id).and_then(|t| t.event_names());
+            let hears = match (registers, valued) {
+                (true, Some(names)) => Events::of_values(names),
+                (true, None) => Events::named(args.first(), &|v| self.const_string(v)),
+                (false, _) => Events::Any,
             };
             // The target it is registered on: the window or the document
             // when the call's names say so, any kind otherwise (#428).
@@ -3782,6 +3786,7 @@ impl<'a> SetterWalk<'a> {
                 args,
                 &|v| self.const_string(v),
                 self.root(*id),
+                self.calls.targets(*id).and_then(|t| t.event_names()),
             )
             && !self.calls.targets(*id).is_some_and(|t| {
                 (!t.open && !t.module && !(t.bodies.is_empty() && t.setters.is_empty()))

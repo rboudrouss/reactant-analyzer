@@ -96,6 +96,16 @@ impl Events {
         }
     }
 
+    /// What a listener registered for one of the events `names` hears: the
+    /// value of its name argument, one of a known set of strings (#419).
+    pub(crate) fn of_values(names: &std::collections::BTreeSet<String>) -> Events {
+        names
+            .iter()
+            .map(|n| Events::listening_to(n))
+            .reduce(|a, b| a.join(&b))
+            .unwrap_or(Events::Of(Vec::new()))
+    }
+
     /// What a listener registered for the event `name` hears, any event
     /// when the name is not known ([`Self::named`]).
     pub(crate) fn of_name(name: Option<&str>) -> Events {
@@ -947,11 +957,15 @@ const DISPATCHING_METHODS: &[&str] = &[
 /// elements, the methods of [`DOM_METHODS`] where their entry says, a
 /// `dispatchEvent` at its receiver ([`Root`]: the window or the document
 /// when the call's names say so, any kind otherwise), an `emit` anywhere.
+///
+/// `valued`: the strings the call relation read the dispatched event's name
+/// as, at every evaluation (#419), which say more than its spelling does.
 pub(crate) fn fired_events(
     fn_: &Expr,
     args: &[Expr],
     consts: Consts<'_>,
     root: Root,
+    valued: Option<&std::collections::BTreeSet<String>>,
 ) -> Option<Effect> {
     let name = match fn_.peel_ts() {
         Expr::Var(name) if GLOBAL_DISPATCHERS.contains(&name.as_str()) => name.as_str(),
@@ -1000,7 +1014,11 @@ pub(crate) fn fired_events(
         "dispatchEvent" => match args.first().map(Expr::peel_ts) {
             Some(Expr::New { fn_, args, .. }) => match (fn_.peel_ts(), args.first()) {
                 (Expr::Var(c), Some(name)) if c.ends_with("Event") => {
-                    match Events::named(Some(name), consts) {
+                    let named = match valued {
+                        Some(names) => Events::of_values(names),
+                        None => Events::named(Some(name), consts),
+                    };
+                    match named {
                         Events::Of(names) if names.iter().any(|n| n == "click") => {
                             click().join(&Effect::at(receiver, Events::Of(names)))
                         }
@@ -1316,7 +1334,7 @@ mod tests {
 
     /// [`super::fired_events`] read from the syntax alone.
     fn fired_events(fn_: &Expr, args: &[Expr], consts: Consts<'_>) -> Option<Effect> {
-        super::fired_events(fn_, args, consts, Root::Unknown)
+        super::fired_events(fn_, args, consts, Root::Unknown, None)
     }
 
     impl Effect {
@@ -1392,6 +1410,7 @@ mod tests {
             std::slice::from_ref(&ev),
             &no_consts,
             Root::Window,
+            None,
         )
         .unwrap();
         assert!(!at_window.reaches(&Ear::host(ping.clone())));
@@ -1434,7 +1453,7 @@ mod tests {
                 obj: Box::new(Expr::Var("x".into())),
                 field: method.into(),
             };
-            super::fired_events(&callee, &[], &no_consts, at)
+            super::fired_events(&callee, &[], &no_consts, at, None)
         };
         let anywhere = Ear::on(Kinds::ALL, Events::Any);
         for (method, at) in [

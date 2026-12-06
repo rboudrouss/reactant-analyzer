@@ -760,13 +760,16 @@ carries an Error.
   not computed, since code the analysis does not see (a package rendering `children`, a route
   table, MDX) may place any component above another. The event is: a listener hears what it is registered for (an
   `on*` prop the native events React DOM 19.3.1 runs it for — `onChange` hears `change`, `input`
-  and a checkbox's `click` —, an `addEventListener` the literal it names or the string of a
-  module-level `const` of the same file no local binding shadows, any event for any other name:
-  an imported constant, a member of a constant object or `enum` — a package hook's listener any
-  event), and a dispatch fires the focus
+  and a checkbox's `click` —, an `addEventListener` the strings its name argument surely is one
+  of where it is evaluated: a literal, a module `const` of a string in its file or imported, a
+  member of a module object constant the program cannot change, a hook's parameter its inlined
+  call site passes such a value, any event for any other name — a `let`, a parameter of a body
+  the analysis does not inline, a value computed at run time, an element of an array — a package
+  hook's listener any event), and a dispatch fires the focus
   events and the blurred control's `change` for `focus()` and `blur()` (a focus move scrolls
   nothing synchronously: CSSOM View's scroll events are pending until the event loop updates the
-  rendering), the one event a `dispatchEvent(new XEvent("x"))` names, and for `click()` or a
+  rendering), the one event a `dispatchEvent(new XEvent(name))` names, read as its listener's
+  name is, and for `click()` or a
   dispatched `click` the `click` and what the activation behaviour of any element kind fires
   before it returns, the target's kind not being read (HTML Standard: `click()` fires one
   synthetic `click`, DOM's dispatch runs the activation target's behaviour after the listeners):

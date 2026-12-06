@@ -339,6 +339,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   unknown, as before, when the program may change it: a write rooted at the
   name or an import of it, an object of the literal read as a value or used
   as a call's receiver, its module's namespace handed on (#419).
+- An event name is read as a value: a listener hears, and a
+  `dispatchEvent(new XEvent(name))` fires, the strings its name argument
+  surely is where the call is evaluated — an imported string constant, a
+  member of a module object constant (`EVENT.KEYDOWN`), a hook parameter its
+  inlined call site passes such a value (twenty's
+  `useListenToBrowserEvent({ eventName: SEND_EVENT_NAME })`). Such a listener
+  no longer runs where a program's click, focus move or navigation fires
+  some other event. A `let`, a parameter of a body not inlined, an array's
+  element or a computed name still hears any event. twenty-website: 257 → 244
+  rows, its dispatch rows 31 → 13 (#419, #428).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and

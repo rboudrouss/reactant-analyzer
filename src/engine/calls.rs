@@ -156,6 +156,11 @@ pub struct Targets {
     /// What the call's receiver is at every evaluation that decided, as the
     /// names where it is evaluated tell (#428); `None`: none decided.
     root: Option<crate::engine::listeners::Root>,
+    /// The event name the call registers a listener for or dispatches, at
+    /// every evaluation that read one: `Some(Some(names))`, one of those
+    /// strings at each; `Some(None)`, one evaluation's was no known string;
+    /// `None`, none read one (#419, #428).
+    name: Option<Option<std::sync::Arc<std::collections::BTreeSet<String>>>>,
 }
 
 impl Targets {
@@ -163,6 +168,12 @@ impl Targets {
     /// every evaluation.
     pub fn root(&self) -> crate::engine::listeners::Root {
         self.root.unwrap_or(crate::engine::listeners::Root::Unknown)
+    }
+
+    /// The event names the call registers or dispatches when every
+    /// evaluation read its name as one of a known set of strings.
+    pub fn event_names(&self) -> Option<&std::collections::BTreeSet<String>> {
+        self.name.as_ref()?.as_deref()
     }
 
     /// Every evaluation's receiver was surely no DOM object
@@ -210,6 +221,13 @@ impl Targets {
             (Some(a), Some(b)) if a == b => Some(a),
             _ => Some(crate::engine::listeners::Root::Unknown),
         };
+        self.name = match (self.name.take(), other.name) {
+            (None, n) | (n, None) => n,
+            (Some(Some(a)), Some(Some(b))) => {
+                Some(Some(std::sync::Arc::new(a.union(&b).cloned().collect())))
+            }
+            _ => Some(None),
+        };
         self.package = match (self.package, other.package) {
             (None, p) | (p, None) => p,
             (Some(a), Some(b)) => Some(a && b),
@@ -250,6 +268,10 @@ pub struct Evaluation {
     pub receiver_not_dom: bool,
     /// What the receiver is ([`Targets::root`]); `None`: not read.
     pub root: Option<crate::engine::listeners::Root>,
+    /// The event name the call registers or dispatches
+    /// ([`Targets::event_names`]): `Some(None)` a value no known string set
+    /// holds; `None`: the call names no event.
+    pub name: Option<Option<std::sync::Arc<std::collections::BTreeSet<String>>>>,
 }
 
 /// What a value handed at one position may reach: every setter and every
@@ -635,6 +657,7 @@ impl CallRelation {
             beside_builtin: false,
             not_dom: Some(false),
             root: Some(crate::engine::listeners::Root::Unknown),
+            name: None,
         });
     }
 
@@ -779,6 +802,7 @@ impl CallRelation {
                 true => None,
                 false => Some(eval.root.unwrap_or(crate::engine::listeners::Root::Unknown)),
             },
+            name: eval.name.filter(|_| !eval.unreached),
         });
     }
 

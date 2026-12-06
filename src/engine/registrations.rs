@@ -463,6 +463,7 @@ fn expr_dispatches_events(e: &Expr, methods: &Methods<'_>, out: &mut Dispatches)
             args,
             &crate::engine::listeners::no_consts,
             crate::engine::listeners::Root::Unknown,
+            None,
         )
         && !(matches!(e, Expr::Call { .. })
             && (methods.runs_method(fn_) || methods.language_method(fn_)))
