@@ -3,7 +3,7 @@
 //! Off by default; off, every entry point is one load of a cached bool. On,
 //! the run keeps a stack of phases and charges each its exclusive time,
 //! counts the body runs by nesting depth and by the fixpoint pass that
-//! started them, and records each component analysis (root, child, probe,
+//! started them, the solver's block runs and re-runs, and records each component analysis (root, child, probe,
 //! intra) with the size of the heap it was handed, and named counters
 //! ([`count`]: heap cells joined, member reads that may run an accessor). It
 //! also prints each file's accessor fact. At exit it prints the
@@ -76,6 +76,9 @@ struct Profile {
     analyses: HashMap<(ComponentId, &'static str), Analyses>,
     sites: HashMap<(ComponentId, ComponentId, u32, u32), u64>,
     counts: HashMap<&'static str, u64>,
+    /// The blocks the solvers are running, innermost last: whether each is a
+    /// re-run of its block.
+    blocks: Vec<bool>,
 }
 
 thread_local! {
@@ -213,6 +216,7 @@ enum GuardKind {
     Off,
     Phase,
     Analysis,
+    Block,
 }
 
 const OFF: Guard = Guard(GuardKind::Off);
@@ -224,6 +228,9 @@ impl Drop for Guard {
             GuardKind::Phase => with(|p| {
                 p.switch();
                 p.stack.pop();
+            }),
+            GuardKind::Block => with(|p| {
+                p.blocks.pop();
             }),
             GuardKind::Analysis => with(|p| {
                 p.switch();
@@ -306,6 +313,9 @@ pub fn body_run(depth: usize) -> Guard {
     }
     with(|p| {
         p.runs += 1;
+        if p.blocks.iter().any(|rerun| *rerun) {
+            *p.counts.entry("solve:body-runs-in-a-rerun").or_default() += 1;
+        }
         p.runs_by_depth[depth.min(5)] += 1;
         let origin = p.stack.last().map_or("other", |f| f.origin);
         *p.runs_by_origin.entry(origin).or_default() += 1;
@@ -318,6 +328,23 @@ pub fn body_run(depth: usize) -> Guard {
         0 => OFF,
         _ => phase("closure-runs"),
     }
+}
+
+/// One run of a block by the solver, until the guard drops; `rerun` when the
+/// same solve ran the block before. A body run under a re-run, at any depth,
+/// counts as `solve:body-runs-in-a-rerun`.
+pub fn block(rerun: bool) -> Guard {
+    if !on() {
+        return OFF;
+    }
+    with(|p| {
+        *p.counts.entry("solve:block-runs").or_default() += 1;
+        if rerun {
+            *p.counts.entry("solve:block-reruns").or_default() += 1;
+        }
+        p.blocks.push(rerun);
+    });
+    Guard(GuardKind::Block)
 }
 
 /// The check of the rule `name`: one phase per rule.
