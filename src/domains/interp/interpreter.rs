@@ -264,6 +264,7 @@ fn solve<T: Transfer>(
         declared,
         ..
     } = plan;
+    let mut ran_blocks: HashSet<BlockId> = HashSet::new();
     let rank = |b: BlockId| plan.rank(b);
     let mut cond_bounds: HashMap<BlockId, Stability> = HashMap::new();
     // The join of the change bounds of `branches`, those not yet run
@@ -289,6 +290,7 @@ fn solve<T: Transfer>(
     pending.insert((rank(cfg.entry), cfg.entry));
 
     while let Some((_, b)) = pending.pop_first() {
+        let _profile = crate::profile::on().then(|| crate::profile::block(!ran_blocks.insert(b)));
         let mut env = entries[&b].clone();
         let mut ruled_out = None;
         // The change bound of the conditions this block's writes run under.
