@@ -427,6 +427,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   every listener of the program, and a closure's `window.dispatchEvent()`
   fires at the window only. On the mantine form package: 91 → 56 rows, the
   72 `Object.assign()` rows gone, the same rows as before #428 (#428).
+- A listener hears its events per kind of target: a host element's `on*`
+  prop or spread hears what fires at an element and, at the document, only
+  `onSelect`'s `selectionchange`. A `window.open()` or an unknown `open()`,
+  which may be `document.open()`'s `readystatechange` at the document, no
+  longer runs every spread's or package component's handler (ai-chatbot
+  `shell.tsx:106`, memos `AttachmentIcon.tsx:37`). A function handed to a
+  package as a listener hears any event at any kind (#428).
 - A handler a spread brings to a host element (`<button {...props}>`) is a
   listener a dispatch reaches, as a written `onClick` is: the `on*` members
   of the spread object when the analysis places it, else everything the

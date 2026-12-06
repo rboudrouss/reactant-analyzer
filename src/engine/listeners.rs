@@ -270,10 +270,6 @@ impl Kinds {
         Kinds(self.0 | other.0)
     }
 
-    fn meets(self, other: Kinds) -> bool {
-        self.0 & other.0 != 0
-    }
-
     /// The kinds of the objects an event fired at a target of kind `k`
     /// passes through, the target included: a listener registered on one of
     /// them may hear it (capture or bubble), one on any other never does.
@@ -327,13 +323,43 @@ impl Effect {
         self.0[k as usize].as_ref()
     }
 
-    /// May an event of this effect reach a listener hearing `hears`
-    /// registered on a target of one of the kinds `on`: an event fired at a
-    /// target whose path passes through `on`.
-    pub(crate) fn reaches(&self, hears: &Events, on: Kinds) -> bool {
-        Kind::ALL
-            .into_iter()
-            .any(|k| Kinds::path(k).meets(on) && self.events_at(k).is_some_and(|e| e.meets(hears)))
+    /// May an event of this effect reach a listener with the ear `ear`: an
+    /// event fired at a target of kind `k` whose path passes through a kind
+    /// `j` where the listener hears that event.
+    pub(crate) fn reaches(&self, ear: &Ear) -> bool {
+        Kind::ALL.into_iter().any(|k| {
+            self.events_at(k).is_some_and(|fired| {
+                Kind::ALL.into_iter().any(|j| {
+                    Kinds::path(k).has(j) && ear.0.events_at(j).is_some_and(|h| fired.meets(h))
+                })
+            })
+        })
+    }
+}
+
+/// What a listener hears, by the kind of target it is registered on (#428).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Ear(Effect);
+
+impl Ear {
+    /// A listener of `hears` registered on a target of one of the kinds `on`.
+    pub(crate) fn on(on: Kinds, hears: Events) -> Ear {
+        Ear(Effect::at(on, hears))
+    }
+
+    /// A host element's `on*` prop hearing `hears`: React DOM listens at
+    /// the root container, an element (`listenToAllSupportedEvents`,
+    /// react-dom 19.3.1), so the prop hears its events only from an element;
+    /// `selectionchange`, for `onSelect`, React listens to on the root's
+    /// document ("listenToNativeEvent('selectionchange', false,
+    /// ownerDocument)"), and that event only.
+    pub(crate) fn host(hears: Events) -> Ear {
+        let selection = Events::of(&["selectionchange"]);
+        let mut ear = Ear::on(Kinds::ELEMENT, hears.clone());
+        if hears.meets(&selection) {
+            ear.0.0[Kind::Document as usize] = Some(selection);
+        }
+        ear
     }
 }
 
@@ -377,15 +403,13 @@ impl Dispatches {
     /// `hears` hears, whatever its target? With `hears` [`Events::Any`]:
     /// does any body dispatch.
     pub(crate) fn reach(&self, hears: &Events) -> bool {
-        self.reach_on(hears, Kinds::ALL)
+        self.reach_on(&Ear::on(Kinds::ALL, hears.clone()))
     }
 
-    /// May some dispatch of the program fire an event a listener hearing
-    /// `hears`, registered on a target of one of the kinds `on`, hears?
-    pub(crate) fn reach_on(&self, hears: &Events, on: Kinds) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|fired| fired.reaches(hears, on))
+    /// May some dispatch of the program fire an event a listener with the
+    /// ear `ear` hears?
+    pub(crate) fn reach_on(&self, ear: &Ear) -> bool {
+        self.0.as_ref().is_some_and(|fired| fired.reaches(ear))
     }
 }
 
@@ -967,19 +991,6 @@ pub(crate) fn fired_events(
     })
 }
 
-/// The kinds of target a host element's `on*` prop hearing `hears` is
-/// registered on: React DOM listens at the root container, an element
-/// (`listenToAllSupportedEvents`, react-dom 19.3.1), so it hears an event
-/// only from an element; `selectionchange` it listens to on the root's
-/// document ("listenToNativeEvent('selectionchange', false,
-/// ownerDocument)"), for `onSelect`.
-pub(crate) fn host_listener_kinds(hears: &Events) -> Kinds {
-    match hears.meets(&Events::of(&["selectionchange"])) {
-        true => Kinds::ELEMENT.union(Kinds::DOCUMENT),
-        false => Kinds::ELEMENT,
-    }
-}
-
 /// What the receiver of a call is, for a bare call the window, as far as
 /// the names where the call is evaluated tell (#428): the call relation
 /// keeps it ([`crate::engine::calls::Targets::root`]).
@@ -1112,12 +1123,10 @@ pub(crate) struct Listener {
     /// is the listener (`useDropzone({ onDrop })`); `None` when the whole
     /// value is.
     pub member: Option<ExprId>,
-    /// The events it hears.
-    pub hears: Events,
-    /// The kinds of target it is registered on: an event reaches it only
-    /// from a target whose path passes through one of them
-    /// ([`Effect::reaches`]).
-    pub on: Kinds,
+    /// The events it hears, by the kind of target it is registered on: an
+    /// event reaches it only from a target whose path passes through one
+    /// where it hears that event ([`Effect::reaches`]).
+    pub ear: Ear,
     /// A host element's `on*` prop: the element's props allocation site, and
     /// whether it is a leaf — no child but literal text, no spread, no
     /// `children` prop — which contains no other node ([`Fired::narrowed`]).
@@ -1154,9 +1163,9 @@ impl Fired {
             (Some((elsewhere, targets)), Some((site, true))) if !targets.contains(&site) => {
                 let mut events = self.events.clone();
                 events.0[Kind::Element as usize] = Some(elsewhere.clone());
-                events.reaches(&l.hears, l.on)
+                events.reaches(&l.ear)
             }
-            _ => self.events.reaches(&l.hears, l.on),
+            _ => self.events.reaches(&l.ear),
         }
     }
 }
@@ -1224,7 +1233,7 @@ mod tests {
     impl Effect {
         /// May it reach a listener of `hears` on any target?
         fn meets(&self, hears: &Events) -> bool {
-            self.reaches(hears, Kinds::ALL)
+            self.reaches(&Ear::on(Kinds::ALL, hears.clone()))
         }
     }
 
@@ -1246,32 +1255,40 @@ mod tests {
             let effect = Effect::at(fired_at, hears.clone());
             for (listener, expected) in on.iter().zip(heard) {
                 assert_eq!(
-                    effect.reaches(&hears, *listener),
+                    effect.reaches(&Ear::on(*listener, hears.clone())),
                     expected,
                     "{fired_at:?} → {listener:?}"
                 );
             }
         }
         // A host element's prop hears no navigation, no signal's `abort`,
-        // no `print()`; a click reaches it.
+        // no `print()`, no document's `readystatechange`; a click reaches it.
         let call = |obj: &str, field: &str| Expr::FieldAccess {
             obj: Box::new(Expr::Var(obj.into())),
             field: field.into(),
         };
-        let host = host_listener_kinds(&Events::Any);
+        let host = Ear::host(Events::Any);
+        let anywhere = Ear::on(Kinds::ALL, Events::Any);
         for (obj, method) in [
             ("history", "pushState"),
             ("location", "replace"),
             ("controller", "abort"),
             ("xhr", "send"),
             ("window", "print"),
+            ("window", "open"),
+            ("document", "write"),
         ] {
             let effect = fired_events(&call(obj, method), &[], &no_consts).unwrap();
-            assert!(!effect.reaches(&Events::Any, host), "{obj}.{method}");
-            assert!(effect.reaches(&Events::Any, Kinds::ALL), "{obj}.{method}");
+            assert!(!effect.reaches(&host), "{obj}.{method}");
+            assert!(effect.reaches(&anywhere), "{obj}.{method}");
         }
         let click = fired_events(&call("el", "click"), &[], &no_consts).unwrap();
-        assert!(click.reaches(&Events::of_prop("onClick"), host));
+        assert!(click.reaches(&Ear::host(Events::of_prop("onClick"))));
+        // `onSelect` hears the document's `selectionchange`, and only it.
+        let selection = Effect::at(Kinds::DOCUMENT, Events::of(&["selectionchange"]));
+        assert!(selection.reaches(&Ear::host(Events::of_prop("onSelect"))));
+        assert!(selection.reaches(&host));
+        assert!(!selection.reaches(&Ear::host(Events::of_prop("onClick"))));
         // A `dispatchEvent` fires at its receiver.
         let ev = Expr::New {
             id: ExprId(1),
@@ -1280,6 +1297,7 @@ mod tests {
             ctor: None,
             on_this: false,
         };
+        let ping = Events::of(&["ping"]);
         let at_window = super::fired_events(
             &call("window", "dispatchEvent"),
             std::slice::from_ref(&ev),
@@ -1287,10 +1305,10 @@ mod tests {
             Root::Window,
         )
         .unwrap();
-        assert!(!at_window.reaches(&Events::of(&["ping"]), host));
-        assert!(at_window.reaches(&Events::of(&["ping"]), Kinds::WINDOW));
+        assert!(!at_window.reaches(&Ear::host(ping.clone())));
+        assert!(at_window.reaches(&Ear::on(Kinds::WINDOW, ping.clone())));
         let unknown = fired_events(&call("el", "dispatchEvent"), &[ev], &no_consts).unwrap();
-        assert!(unknown.reaches(&Events::of(&["ping"]), host));
+        assert!(unknown.reaches(&Ear::host(ping)));
     }
 
     #[test]

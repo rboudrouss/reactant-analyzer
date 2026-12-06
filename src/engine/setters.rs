@@ -19,7 +19,9 @@ use crate::{
         AnalysisResult,
         calls::{CallRelation, Slot, StmtAt},
         dominance::on_all_paths,
-        listeners::{Dispatches, Effect, Events, Fired, Kinds, Listener, Listeners, NO_DISPATCH},
+        listeners::{
+            Dispatches, Ear, Effect, Events, Fired, Kinds, Listener, Listeners, NO_DISPATCH,
+        },
         store::STORE_SLOT,
         timing::ArgTiming,
         written::{self, SiteEnvs, Written},
@@ -3156,8 +3158,8 @@ impl<'a> SetterWalk<'a> {
             let shadowed = !reg.method_only
                 && matches!(fn_.peel_ts(), Expr::Var(n) if self.shadowed.contains(n.as_str()));
             if !shadowed {
-                let on = self.root(id).kinds();
-                return match reg.timing.in_program(self.dispatches.reach_on(hears, on)) {
+                let ear = Ear::on(self.root(id).kinds(), hears.clone());
+                return match reg.timing.in_program(self.dispatches.reach_on(&ear)) {
                     Timing::Deferred => WalkClass::Deferred,
                     Timing::Handler => WalkClass::Handler,
                     Timing::Unknown => WalkClass::UNKNOWN,
@@ -3688,8 +3690,8 @@ impl<'a> SetterWalk<'a> {
             };
             // The target it is registered on: the window or the document
             // when the call's names say so, any kind otherwise (#428).
-            let on = self.root(*id).kinds();
-            let reached = registers && self.dispatches.reach_on(&hears, on);
+            let ear = Ear::on(self.root(*id).kinds(), hears.clone());
+            let reached = registers && self.dispatches.reach_on(&ear);
             let reified =
                 listener && self.effect_body && at_root && mode == WalkClass::Sync && !reached;
             // A teardown takes the callback back, it does not call it
@@ -3703,7 +3705,7 @@ impl<'a> SetterWalk<'a> {
                 // What an event registrar is handed is a listener a dispatch
                 // runs (#407), reified or not.
                 if registers {
-                    self.hear((*id, i), arg, None, hears.clone(), on);
+                    self.hear((*id, i), arg, None, ear.clone());
                 }
                 if reified && i == 1 {
                     continue;
@@ -3722,7 +3724,7 @@ impl<'a> SetterWalk<'a> {
                     continue;
                 }
                 let class = if listener && i == 1 {
-                    self.listener_class(&hears, on)
+                    self.listener_class(&ear)
                 } else {
                     self.arg_class(*id, fn_, mode, &hears)
                 };
@@ -3857,12 +3859,12 @@ impl<'a> SetterWalk<'a> {
                 // A host element's listener hears an event fired at an
                 // element (#428); a seen child may hand its prop to a
                 // listener on any target.
-                let on = match native {
-                    true => crate::engine::listeners::host_listener_kinds(&hears),
-                    false => Kinds::ALL,
+                let ear = match native {
+                    true => Ear::host(hears),
+                    false => Ear::on(Kinds::ALL, hears),
                 };
                 if event_prop || spread {
-                    self.hear((*id, i), val, None, hears.clone(), on);
+                    self.hear((*id, i), val, None, ear.clone());
                     if let Some(l) = self.heard.positions.last_mut() {
                         l.element = Some((*id, leaf));
                     }
@@ -3871,7 +3873,7 @@ impl<'a> SetterWalk<'a> {
                     true => WalkClass::Unknown(Handover::package_if(
                         self.calls.unseen_package_element(*id),
                     )),
-                    false => self.listener_class(&hears, on),
+                    false => self.listener_class(&ear),
                 };
                 if on_events && crate::ir::expr::package_event_prop(name) {
                     self.package_prop((*id, i), val, class, depth, found, prov, stmt_span);
@@ -3889,7 +3891,7 @@ impl<'a> SetterWalk<'a> {
                 if !reified {
                     // ⊤ here only because a dispatch of the program may fire
                     // an event it hears (#219, #422): the rows say so.
-                    let listening = !unseen && self.dispatches.reach_on(&hears, on);
+                    let listening = !unseen && self.dispatches.reach_on(&ear);
                     let outer = std::mem::replace(&mut self.listening, listening);
                     self.relation_handed(
                         Some((*id, i)),
@@ -4352,22 +4354,20 @@ impl<'a> SetterWalk<'a> {
 
     /// Record the listener position `anchor` holding `value` (`member`: the
     /// one literal of an options object there that is the listener), which
-    /// hears `hears` on a target of one of the kinds `on` (#407, #428).
+    /// hears what `ear` says, by the kind of target (#407, #428).
     fn hear(
         &mut self,
         anchor: (crate::ir::types::ExprId, usize),
         value: &Expr,
         member: Option<crate::ir::types::ExprId>,
-        hears: Events,
-        on: Kinds,
+        ear: Ear,
     ) {
         self.heard.positions.push(Listener {
             owner: self.tables.component,
             anchor,
             value: value.clone(),
             member,
-            hears,
-            on,
+            ear,
             element: None,
         });
     }
@@ -4604,13 +4604,13 @@ impl<'a> SetterWalk<'a> {
         // A listener of the program's dispatches unless the run assumes none
         // reaches it.
         let user_only = calls.package_props_on_user_events(anchor.0);
-        // A package element's prop React DOM calls from an element's
-        // listener, inside the package's tree (#428).
-        let on = crate::engine::listeners::host_listener_kinds(&Events::Any);
+        // The package may call it from any listener it registers, on any
+        // target, for any event (#428).
+        let ear = Ear::on(Kinds::ALL, Events::Any);
         if !user_only {
-            self.hear(anchor, val, None, Events::Any, on);
+            self.hear(anchor, val, None, ear.clone());
         }
-        let reached = !user_only && self.dispatches.reach_on(&Events::Any, on);
+        let reached = !user_only && self.dispatches.reach_on(&ear);
         // ⊤ only because the program dispatches events (#219), as a host
         // element's listener: the rows say so. It hears any event.
         let outer = std::mem::replace(&mut self.listening, reached);
@@ -4782,7 +4782,7 @@ impl<'a> SetterWalk<'a> {
             // only because the program dispatches, its rows say so (#402).
             let listener = timing == Some(ArgTiming::Listener);
             if listener {
-                self.hear(anchor, arg, None, Events::Any, Kinds::ALL);
+                self.hear(anchor, arg, None, Ear::on(Kinds::ALL, Events::Any));
             }
             let outer = self.listening;
             self.listening |= listener && self.dispatches.reach(&Events::Any);
@@ -4818,7 +4818,7 @@ impl<'a> SetterWalk<'a> {
                 let class = self.timing_class(timing, handover);
                 let listener = timing == Some(ArgTiming::Listener);
                 if listener {
-                    self.hear(anchor, arg, Some(*id), Events::Any, Kinds::ALL);
+                    self.hear(anchor, arg, Some(*id), Ear::on(Kinds::ALL, Events::Any));
                 }
                 let outer = self.listening;
                 self.listening |= listener && self.dispatches.reach(&Events::Any);
@@ -4898,7 +4898,7 @@ impl<'a> SetterWalk<'a> {
         match timing {
             Some(ArgTiming::Deferred) => WalkClass::Deferred,
             // A package's DOM listener hears any event.
-            Some(ArgTiming::Listener) => self.listener_class(&Events::Any, Kinds::ALL),
+            Some(ArgTiming::Listener) => self.listener_class(&Ear::on(Kinds::ALL, Events::Any)),
             Some(ArgTiming::Members(_)) | None => WalkClass::Unknown(handover),
         }
     }
@@ -4923,14 +4923,13 @@ impl<'a> SetterWalk<'a> {
             .map_or(crate::engine::listeners::Root::Unknown, |t| t.root())
     }
 
-    /// The class of a listener hearing `hears` on a target of one of the
-    /// kinds `on`: `Handler`, or ⊤ in a program some dispatch of which may
-    /// fire one of those events at a target whose path passes through `on`,
-    /// where it may run synchronously in the dispatching body
+    /// The class of a listener with the ear `ear`: `Handler`, or ⊤ in a
+    /// program some dispatch of which may fire an event it hears where it
+    /// hears it, so that it may run synchronously in the dispatching body
     /// ([`Timing::in_program`](crate::engine::registrations::Timing::in_program),
-    /// #219, #422).
-    fn listener_class(&self, hears: &Events, on: Kinds) -> WalkClass {
-        if self.dispatches.reach_on(hears, on) {
+    /// #219, #422, #428).
+    fn listener_class(&self, ear: &Ear) -> WalkClass {
+        if self.dispatches.reach_on(ear) {
             WalkClass::UNKNOWN
         } else {
             WalkClass::Handler

@@ -801,9 +801,11 @@ carries an Error.
   events) — and reaches only the listeners on the objects of its path, which DOM's dispatch builds
   from the target up: an element's ancestors, the document and the window; the document's window;
   nothing past a window or another target. So a host element's `on*` prop, which React DOM runs
-  from its root container, hears only what is fired at an element (and `onSelect` the document's
-  `selectionchange`); a `window.` or `document.` listener, what reaches that object; a listener on
-  a receiver the analysis does not know (a ref, a parameter, a signal), every kind. A
+  from its root container, hears only what is fired at an element (and, at the document, only
+  `onSelect`'s `selectionchange`); a `window.` or `document.` listener, what reaches that object; a
+  listener on a receiver the analysis does not know (a ref, a parameter, a signal), every kind; a
+  function handed to a package's component or hook as a listener, any event at any kind, since the
+  package may register it on any target. A
   `dispatchEvent` fires at its receiver; `window`, `self`, `globalThis` and `document` are those
   objects only where nothing the call can see binds the name
   ([#428](https://github.com/rboudrouss/reactant-analyzer/issues/428)). Two readings stay coarser:
