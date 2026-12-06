@@ -328,6 +328,75 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   mantine (mantine 1,897 → 1,881, excalidraw 145 → 141, memos 183 → 179),
   dub 1,482 → 1,307 (loop rows 419 → 244), twenty 2,150 → 2,092 (loop rows
   298 → 240), one run each against the base's CI artifact (#421).
+- `+` with a string on either side is a string whatever the other operand is,
+  and so is a template literal with substitutions: `typeof` of it is
+  `"string"`, where it was any value (#419).
+- A module `const` initialised by an object literal gives its members: a
+  static member chain off it reads what the literal holds there (a primitive,
+  a nested object, a string for a template with substitutions), off a
+  string or numeric key, in its file and in any file importing it, through
+  barrels; a primitive `const` is its value in importing files too. It reads
+  unknown, as before, when the program may change it: a write rooted at the
+  name or an import of it, an object of the literal read as a value or used
+  as a call's receiver, its module's namespace handed on (#419).
+- An event name is read as a value: a listener hears, and a
+  `dispatchEvent(new XEvent(name))` fires, the strings its name argument
+  surely is where the call is evaluated — an imported string constant, a
+  member of a module object constant (`EVENT.KEYDOWN`), a hook parameter its
+  inlined call site passes such a value (twenty's
+  `useListenToBrowserEvent({ eventName: SEND_EVENT_NAME })`). Such a listener
+  no longer runs where a program's click, focus move or navigation fires
+  some other event. A `let`, a parameter of a body not inlined, an array's
+  element or a computed name still hears any event. twenty-website: 257 → 244
+  rows, its dispatch rows 31 → 13 (#419, #428).
+- A `setter-in-render` / `cross-setter-in-render` row of a dispatching call
+  is one row per call, through every component it is reported through
+  (`components`), listing every setter its listeners write there (`setters`);
+  its message no longer names the reporting component. It was one row per
+  component: mantine's `use-combobox.ts` `item.click()` was 79 rows. A
+  navigating write is spelled as a write (`location.hash = …`), not a call.
+  mantine's `@mantine/core/src`: 306 → 295 rows, its dispatch rows 18 → 7
+  (#428).
+- A module object a program factory made (`const notifications =
+  createStore()`) whose methods read other bindings of their file (a module
+  array, a helper) is that object too, read in the files that import it: its
+  methods read their file's bindings, renamed where the importing file binds
+  the same name, as a body spliced from another file does. `notifications.show()`
+  runs `show`'s body instead of reading as a dialog's `show()`: a loop through a
+  dispatch in it was silent, and a field's `onFocus` was claimed. A method that
+  assigns a binding of its file still leaves the object unread (#422, #428).
+- A module object constant whose member is written as the name of a function
+  of the program that reads no `this` (mantine's `notifications = { show:
+  showNotification, … }`, `modals`) holds that function: a call through it
+  runs the function's body, in its file's bindings, instead of reading as a
+  dialog's `show()` or an `XMLHttpRequest`'s `open()`, and such a call no
+  longer makes the constant unknown (#419, #422, #428).
+- A string `enum` is a module binding and an object constant of its
+  members: `EVENT.KEYDOWN` of excalidraw's `enum EVENT { KEYDOWN = "keydown",
+  … }` reads `"keydown"`, in its file and in a file importing it, so a listener
+  registered under it hears that event only; an imported enum was no binding
+  at all, and a write into one of its members went unseen (#419).
+- A call resolves to a program body, then to a member a package's registry
+  entry names off the object its hook returned, and only then to a name of
+  the DOM table: next's `router.replace()` / `router.push()` (through a
+  program wrapper such as dub's `useRouterStuff` too) is the router's store
+  write again, not a `Location`'s navigation, and react-hook-form's
+  `form.reset()` no form element's `reset()`. mantine's `AppShellPage` store
+  loop, lost to two dispatch rows, is claimed again; the walk and the scan of
+  what the program dispatches read the same order (#298, #428).
+- The scan of what may change a module object follows scope: a parameter or
+  a local named like the constant (`(notifications) => notifications.filter(…)`
+  in mantine's notifications store) is that local. mantine's `notifications`
+  object was read as changed by its own callbacks' parameter, so
+  `notifications.show()` was a dialog's `show()`: those dispatch rows go
+  (#419, #422).
+- React's `useId()` is a string, as React builds it: its `.replace()` is the
+  string method, no longer a `Location`'s navigation firing events during
+  the render (`useId(…).replace()` in twenty's charts) (#27, #428).
+- An inlined body (a utility, a custom hook, a styled interpolation) that
+  binds no `arguments` and no rest parameter is no longer said to hand its
+  extra arguments to code the analysis does not see: they are evaluated and
+  nothing receives them (#419).
 
 ### Removed
 
@@ -424,6 +493,49 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   called on every render with a value the parent's state may already hold:
   React drops that update and settles. It is a Warning, worded as a possible
   re-render; a write of a new reference at every call stays an Error (#447).
+- A DOM method that fires an event before it returns — `form.reset()`,
+  `form.submit()`, `checkValidity()` / `reportValidity()`, the popover and
+  dialog methods, an `AbortController`'s `abort()`, an `XMLHttpRequest`'s
+  `open()` / `send()` / `abort()`, `print()`, `stop()`, `history.pushState()`,
+  a `Location`'s methods and navigating setters, the Navigation API's
+  `navigate()`, `execCommand()` — runs the listeners of its own events where
+  it is called, as a `click()` does: an effect that resets a form whose
+  `onReset` writes state, or aborts a controller whose signal's `abort`
+  listener does, was silent though React loops (#428). A method of a
+  string, a number, a boolean or `Object` / `JSON` / `Math` / `Reflect`
+  (`"…".replace()`, `Object.assign()`) is none of them.
+- A dispatch reaches a listener only along its event's path: an event fired
+  at the window, its `navigation`, an `AbortSignal`, an `XMLHttpRequest` or a
+  `CloseWatcher` never reaches a host element's `on*` prop, nor one fired at
+  the window a `document` listener. `history.pushState()`, a `Location`
+  write, `controller.abort()` or `print()` no longer run a component's
+  `onClick` / `onAbort` / spread handlers, and a `window.dispatchEvent` no
+  longer runs a `document` listener in the walk (#428).
+- A global a closure's body reads free (`Object`, `window`) is the global
+  there too, as around the closure: `Object.assign()` in a function a hook
+  returns (`@mantine/form`'s `getInputProps`) no longer dispatches events to
+  every listener of the program, and a closure's `window.dispatchEvent()`
+  fires at the window only. On the mantine form package: 91 → 56 rows, the
+  72 `Object.assign()` rows gone, the same rows as before #428 (#428).
+- A listener hears its events per kind of target: a host element's `on*`
+  prop or spread hears what fires at an element and, at the document, only
+  `onSelect`'s `selectionchange`. A `window.open()` or an unknown `open()`,
+  which may be `document.open()`'s `readystatechange` at the document, no
+  longer runs every spread's or package component's handler (ai-chatbot
+  `shell.tsx:106`, memos `AttachmentIcon.tsx:37`). A function handed to a
+  package as a listener hears any event at any kind (#428).
+- A DOM method of a name dispatches only on a receiver that may have that
+  interface: `window.open()` and `navigator.clipboard.write()` dispatch
+  nothing, `window.print()` and `window.stop()` only the window's events,
+  `location.replace()` / `history.pushState()` / `document.write()` their
+  own interface's; a receiver the analysis does not know (a prop, a
+  parameter, a package's value) still runs every interface's method of
+  that name (#428).
+- A handler a spread brings to a host element (`<button {...props}>`) is a
+  listener a dispatch reaches, as a written `onClick` is: the `on*` members
+  of the spread object when the analysis places it, else everything the
+  spread value holds. An effect that clicks such a button whose handler
+  writes state was silent though React loops (#430).
 - False Errors: a sync callback whose receiver may be empty
   (`(xs ?? []).forEach(() => setV(…))`), an unreadable deps argument on a
   mount-only effect, a memo over a fresh dependency, `frozen-initial-state`
@@ -978,6 +1090,39 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   Oracle: 3 new cases (two loops the graph now claims alone, their settling
   neighbour `tn`); the 11 small repos and mantine unchanged, and no new claim
   on dub or twenty (#421).
+- A registered listener (an `addEventListener` callback, a host element's
+  `on*` prop, a package hook's listener) runs where it is registered only
+  when some dispatch of the program may fire an event it hears: a program
+  whose dispatches are `focus()` calls no longer runs its `keydown`,
+  `resize` or `storage` listeners at registration, which run on a user's or
+  the browser's event only. A `click()`, a `requestSubmit()`, a dispatched
+  value and a listener whose event name is not known still mean any event.
+  Shown rows: chakra-ui 379 → 377, shadcn-admin 34 → 32, the 9 other small
+  repos, mantine, dub and twenty unchanged (each of these fires some `click()`
+  or `requestSubmit()`, #427) (#422).
+- A module `const` a program function of the same file made, every return of
+  which is an object literal (`const channel = createChannel()`), is that
+  literal: `channel.emit(x)` runs the literal's `emit`, so it is no dispatch
+  of any event, and a `dispatchEvent` in its body is seen where `emit` is
+  called. Where the program may have changed the object (a member written, the
+  object handed on, a call of anything but one of its methods, a return that
+  is no literal, a method reading `this`), the method stays one of a module
+  object the analysis does not run, as before. Shown rows: dub 1,307 → 1,306
+  (`storageEventChannel.emit()` is no dispatch: 203 setter claims leave, one
+  Warning appears at the effect that calls it), twenty and the 12 other repos
+  unchanged (#422).
+- A `click()`, a dispatched `click` and a `requestSubmit()` fire what the HTML
+  Standard lets them fire before they return, not any event: the `click` and
+  the activation behaviour of any element (a checkbox's `input` and `change`,
+  a form submission's `invalid`, `submit` and `formdata`, a `reset`, a
+  `command`, a popover's or dialog's `beforetoggle` and `cancel`, a
+  navigation's `navigate`, `popstate` and navigation API events, focus
+  moves). A program's `keydown`, `resize`, `scroll` or `storage` listener no
+  longer runs where it is registered because the program clicks a button or
+  submits a form. Shown rows: dub 1,306 → 1,297 (loop pairs 848 → 798),
+  ai-chatbot 54 → 49, next-shadcn 41 → 39, memos 179 → 178; twenty, mantine
+  and the 8 other small repos unchanged (twenty and mantine still dispatch
+  events whose names the analysis does not know) (#427).
 - A function handed as a prop to a child component the analysis does not see
   (a package's component, an element value it does not resolve, a name several
   files define, a component rendering itself, a context provider's `value`)

@@ -140,6 +140,18 @@ fn mover<'e>(e: &'e Expr, bound: Bound<'e, '_>, depth: usize) -> bool {
     }
 }
 
+/// Is the callee `fn_` a member a package's registry entry names, read off
+/// the object its hook returned, as the names `bound` holds tell
+/// (`router.replace` for `const router = useRouter()` of next, #298)?
+pub(crate) fn registry_member<'e>(fn_: &'e Expr, bound: Bound<'e, '_>) -> bool {
+    match fn_.peel_ts() {
+        Expr::FieldAccess { obj, field } => shape_member(obj, field, bound, 8).is_some(),
+        Expr::IndexAccess { arr, idx } => matches!(idx.peel_ts(), Expr::Lit(Prim::Int(i))
+            if shape_member(arr, &i.to_string(), bound, 8).is_some()),
+        _ => false,
+    }
+}
+
 /// The summary of member `field` of the shaped hook result `e` names.
 fn shape_member<'e>(
     e: &'e Expr,

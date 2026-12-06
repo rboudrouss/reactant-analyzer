@@ -92,6 +92,32 @@ fn per_component_restores_one_row_per_component() {
     assert_eq!(out.matches("infinite-loop").count(), 3, "{out}");
 }
 
+/// A dispatching call is one row however many components it is reported
+/// through: `tests/fixtures/shared_dispatch_repeat` inlines one hook whose
+/// handed-over `click()` reaches a parent's listener into two components.
+#[test]
+fn a_dispatching_call_is_one_row_through_every_component() {
+    let out = reactant(&[
+        "check",
+        "tests/fixtures/shared_dispatch_repeat",
+        "--all-roots",
+        "--info",
+        "--format",
+        "json",
+    ]);
+    let doc: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("valid JSON");
+    let rows: Vec<&serde_json::Value> = doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["dispatch"].is_string())
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0]["components"], serde_json::json!(["Alpha", "Beta"]));
+    assert_eq!(rows[0]["setters"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn findings_still_fail_the_build() {
     let out = reactant(&["check", FIXTURE, "--all-roots", "--fail-on", "warning"]);

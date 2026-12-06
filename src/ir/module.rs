@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::assumptions::{Assumption, Assumptions};
 
@@ -74,10 +75,55 @@ pub struct ModuleFacts {
     /// rooted at one, or at another such alias. The package's element or
     /// callee, as the chain written in place is.
     pub package_aliases: Vec<String>,
-    /// The globals of the builtin table's inert calls (`Array`, #391) the
-    /// module binds anywhere or writes into: there the name may not be the
-    /// language's.
+    /// The tracked globals (`Array`, `Object`, #391, #428) the module binds
+    /// anywhere or writes into: there the name may not be the language's.
     pub globals_shadowed: Vec<String>,
+    /// The uses of the file's own top-level names and of its program
+    /// imports that may let the program change a module object
+    /// ([`ModuleTable::const_uses`], #422).
+    pub const_uses: Vec<ConstUse>,
+    /// `import * as ns from "./x"`: the local, and the file.
+    pub namespace_imports: Vec<(String, PathBuf)>,
+    /// Files whose namespace object the file hands on as a value: an
+    /// `import("./x")`, an `export * as ns from "./x"`.
+    pub opened_modules: Vec<PathBuf>,
+    /// The module `const`s the file initialises with a call of one of its
+    /// own top-level names (`const channel = createChannel()`): the
+    /// `const`, and the name called (#422).
+    pub made_consts: Vec<(String, String)>,
+}
+
+/// A [`ConstUse`] resolved to the binding it names ([`ModuleTable::const_uses`]).
+#[derive(Debug, Clone)]
+pub struct ResolvedUse<'u> {
+    /// The file and the name that declare the binding.
+    pub key: (PathBuf, String),
+    /// The member path off the binding.
+    pub path: &'u [String],
+    /// The use.
+    pub of: &'u ConstUse,
+}
+
+/// How a use of a name may change a module object (#419, #422).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstUseKind {
+    /// The name (a member chain off it) is written to.
+    Write,
+    /// The chain is read as a value: what it holds escapes there.
+    Value,
+    /// The chain is the receiver of a call through one of its members.
+    Receiver,
+}
+
+/// One use of a name that may stand for a module object (#419, #422): the
+/// static member path off it that is used, and for a call's receiver the
+/// member called (`None`: a key no literal names, or a tag or a `new`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstUse {
+    pub root: String,
+    pub path: Vec<String>,
+    pub kind: ConstUseKind,
+    pub member: Option<String>,
 }
 
 /// A write into a package import, as [`ModuleFacts::member_install`] names
@@ -572,6 +618,120 @@ impl ModuleTable {
                     })
             })
             .collect()
+    }
+
+    /// Every use the files record ([`ModuleFacts::const_uses`]) of a name
+    /// that may stand for a top-level binding of an analysed file, resolved
+    /// to the file and name that declare it — through an import and any
+    /// barrel, or a namespace import's member —, with the member path off
+    /// it; and the files whose namespace object is handed on as a value (a
+    /// namespace import read whole, an `import()`, an `export * as`), every
+    /// binding of which may be changed there. A use no analysed file
+    /// declares is left out.
+    pub fn const_uses(&self) -> (Vec<ResolvedUse<'_>>, Vec<PathBuf>) {
+        let graph = self.re_export_graph();
+        let declares = |file: &Path, name: &str| {
+            self.facts(file)
+                .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+        };
+        let mut out = Vec::new();
+        let mut opened: Vec<PathBuf> = Vec::new();
+        for (file, facts) in &self.files {
+            opened.extend(facts.opened_modules.iter().cloned());
+            for u in &facts.const_uses {
+                let imported = facts
+                    .imported
+                    .iter()
+                    .find(|(local, _, _)| *local == u.root)
+                    .map(|(_, origin, exported)| (origin, exported));
+                let namespace = facts
+                    .namespace_imports
+                    .iter()
+                    .find(|(local, _)| *local == u.root)
+                    .map(|(_, f)| f);
+                let target = if let Some((origin, exported)) = imported {
+                    graph
+                        .origin(origin, exported, &declares)
+                        .map(|key| (key, u.path.as_slice()))
+                } else if let Some(ns) = namespace {
+                    match u.path.split_first() {
+                        None if u.kind != ConstUseKind::Receiver => {
+                            opened.push(ns.clone());
+                            None
+                        }
+                        Some((first, rest)) => {
+                            graph.origin(ns, first, &declares).map(|key| (key, rest))
+                        }
+                        None => None,
+                    }
+                } else if facts.bindings.contains(&u.root) {
+                    Some(((file.clone(), u.root.clone()), u.path.as_slice()))
+                } else {
+                    None
+                };
+                if let Some((key, path)) = target {
+                    out.push(ResolvedUse { key, path, of: u });
+                }
+            }
+        }
+        (out, opened)
+    }
+
+    /// The module object constants (`trees`, by file and name) the program
+    /// may change (#419): a write rooted at the name or at an import of it,
+    /// in any file; an object of the literal — the constant itself, or a
+    /// nested object — read as a value or used as a call's receiver; a
+    /// namespace object of the constant's file handed on as a value (a
+    /// namespace import read whole, an `import()`, an `export * as`). A
+    /// primitive member read as a value, or the receiver of a call of one of
+    /// its methods, is a copy: nothing of the literal escapes there. Nor does
+    /// an object of the literal that is the receiver of a call of a member
+    /// written as a name `callable` says is a function of the program that
+    /// reads no `this` (`notifications.show(…)` for `show: showNotification`).
+    pub fn const_exposures(
+        &self,
+        trees: &HashMap<(PathBuf, String), Arc<crate::ir::ConstTree>>,
+        callable: &dyn Fn(&Path, &str) -> bool,
+    ) -> HashSet<(PathBuf, String)> {
+        use crate::ir::ConstTree;
+        let graph = self.re_export_graph();
+        let declares = |file: &Path, name: &str| {
+            self.facts(file)
+                .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+        };
+        let mut out = HashSet::new();
+        let (uses, opened) = self.const_uses();
+        for u in uses {
+            let Some(tree) = trees.get(&u.key) else {
+                continue;
+            };
+            let escapes = match (u.of.kind, tree.at(u.path)) {
+                (ConstUseKind::Write, _) => true,
+                (ConstUseKind::Receiver, Some(ConstTree::Object { members, .. })) => {
+                    let called =
+                        u.of.member.as_deref().and_then(|m| {
+                            members.iter().rev().find(|(k, _)| k == m).map(|(_, v)| v)
+                        });
+                    !matches!(called, Some(ConstTree::Name { file, name }) if callable(file, name))
+                }
+                (ConstUseKind::Value, node) => matches!(node, Some(ConstTree::Object { .. })),
+                (ConstUseKind::Receiver, _) => false,
+            };
+            if escapes {
+                out.insert(u.key);
+            }
+        }
+        for f in opened {
+            for (file, name) in trees.keys() {
+                let reexported = graph
+                    .origin(&f, name, &declares)
+                    .is_some_and(|(of, on)| of == *file && on == *name);
+                if *file == f || reexported {
+                    out.insert((file.clone(), name.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// The re-export relation of every file that has one.

@@ -124,6 +124,12 @@ pub struct Members {
     /// [`AccessorNames::literal_may_inherit`]). A property of the site, kept
     /// from either side as `array` is.
     pub literal: bool,
+    /// What a package's hook returns whose members its registry entry names
+    /// (`useRouter()` of next, `useForm()` of react-hook-form, #298): a call
+    /// of one of those members runs that package's documented member, never
+    /// a DOM method. A property of the site, kept from either side as
+    /// `array` is.
+    pub registry: bool,
 }
 
 impl Members {
@@ -313,6 +319,7 @@ impl Members {
             array: self.array || other.array,
             plain: self.plain || other.plain,
             literal: self.literal || other.literal,
+            registry: self.registry || other.registry,
         }
     }
 
@@ -853,7 +860,9 @@ impl Heap {
     }
 
     /// Allocate a `HeapValue::Fn` at site `id`, snapshotting the closure's
-    /// captured `StateValue`s (the body's free vars resolved in `env`).
+    /// captured `StateValue`s: the body's free vars `env` binds. A free name
+    /// it does not bind (a global, `Object`, `window`) is no capture: the
+    /// body reads it free, as the code around the closure does (#428).
     ///
     /// The single place a FnLit becomes a heap closure — shared by every
     /// statement arm (`Let`/`Assign`/`MemberWrite`) and by prop evaluation.
@@ -868,6 +877,7 @@ impl Heap {
         let free = compute_free_vars(body_cfg);
         let captured = free
             .iter()
+            .filter(|v| env.contains(v))
             .filter_map(|v| env.lookup(v).as_state_value().map(|sv| (v.clone(), sv)))
             .collect();
         let captured_locs = free
@@ -936,6 +946,17 @@ impl Heap {
 
     pub fn get(&self, id: ExprId) -> Option<&HeapValue> {
         self.cells.get(&id).map(|c| &*c.0)
+    }
+
+    /// Is `member` of every object `sites` may be a member a package's
+    /// registry entry names ([`Members::registry`])?
+    pub fn registry_member(&self, sites: &Sites, member: &str) -> bool {
+        !sites.open
+            && !sites.ids.is_empty()
+            && sites.ids.iter().all(|id| {
+                matches!(self.get(*id), Some(HeapValue::Obj(obj))
+                    if obj.registry && obj.named.contains_key(member))
+            })
     }
 
     /// What `member` of a value pointing to `sites` may be: the entry of each

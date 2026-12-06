@@ -1278,8 +1278,9 @@ fn bind_rhs<T: Transfer>(
             })
             .collect();
         // The contract names some members; the object holds others.
-        ctx.heap
-            .insert(*id, HeapValue::Obj(Members::at_least(fields)));
+        let mut members = Members::at_least(fields);
+        members.registry = true;
+        ctx.heap.insert(*id, HeapValue::Obj(members));
         env.bind_locs(var.to_string(), Some(Sites::closed([*id])));
     }
     // A slot read, or a rename of one, certifies the name (#197); any
@@ -1743,6 +1744,10 @@ fn call_evaluation<T: Transfer>(
         module: false,
         package: false,
         beside_builtin: false,
+        receiver_not_dom: false,
+        root: None,
+        name: None,
+        registry: false,
     }
 }
 
@@ -1881,7 +1886,14 @@ fn exec_callbacks_depth<T: Transfer>(
     }
     match expr {
         Expr::Call { id, fn_, args } => {
-            let class = classify_callee(fn_, env, ctx.query.dispatches());
+            // A listener runs where it is registered when some dispatch of
+            // the program may fire its event (#219, #422): the name the
+            // call's first argument holds, any event when it is not known.
+            let reached = || {
+                let event = args.first().and_then(|a| member_key(a, env));
+                ctx.query.dispatches(event.as_deref())
+            };
+            let class = classify_callee(fn_, env, reached);
             // Descend the receiver: handles chains like `a.then(x).then(y)`.
             exec_callbacks_depth(transfer, fn_, env, ctx, depth);
             // A callee that can only be `null` or `undefined` throws once
@@ -2097,6 +2109,25 @@ fn exec_callbacks_depth<T: Transfer>(
                 eval.module = module;
                 eval.package = package;
                 eval.beside_builtin = named.program;
+                eval.receiver_not_dom = fn_.method_receiver().is_some_and(|obj| {
+                    crate::engine::listeners::fired_events(
+                        fn_,
+                        args,
+                        &crate::engine::listeners::no_consts,
+                        crate::engine::listeners::Root::Unknown,
+                        None,
+                    )
+                    .is_some()
+                        && receiver_not_dom(transfer, obj, env, ctx)
+                });
+                eval.root = Some(call_root(fn_, env, ctx));
+                eval.name = event_name(transfer, fn_, args, env, ctx);
+                eval.registry = match fn_.peel_ts() {
+                    Expr::FieldAccess { obj, field } => ctx
+                        .resolve_locs(obj, env)
+                        .is_some_and(|sites| ctx.heap.registry_member(&sites, field)),
+                    _ => false,
+                };
                 ctx.record(|r| r.record_call(*id, eval));
             }
             returned
@@ -2211,8 +2242,31 @@ fn exec_callbacks_depth<T: Transfer>(
             run_conversions(transfer, expr, env, ctx, depth);
             if let Expr::ObjectLit { id, fields, .. } = props.peel_ts() {
                 for (i, (name, val)) in fields.iter().enumerate() {
-                    if crate::lowering::hook_extractor::invoked_prop(true, name) {
-                        escape_at(transfer, val, env, ctx, Some((*id, i)));
+                    if !crate::lowering::hook_extractor::invoked_prop(true, name) {
+                        continue;
+                    }
+                    // A spread hands React its operand's own members, and
+                    // React calls the `on*` ones (#430): those of the
+                    // objects the heap places, when it places every member
+                    // the operand may hold; else the whole value.
+                    match name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX) {
+                        true => match spread_handlers(transfer, val, env, ctx) {
+                            Some(handlers) => {
+                                for member in handlers {
+                                    let read = Expr::FieldAccess {
+                                        obj: Box::new(val.clone()),
+                                        field: member,
+                                    };
+                                    escape_at(transfer, &read, env, ctx, Some((*id, i)));
+                                }
+                            }
+                            None => {
+                                escape_at(transfer, val, env, ctx, Some((*id, i)));
+                            }
+                        },
+                        false => {
+                            escape_at(transfer, val, env, ctx, Some((*id, i)));
+                        }
                     }
                 }
             }
@@ -2228,6 +2282,117 @@ fn exec_callbacks_depth<T: Transfer>(
             run_conversions(transfer, other, env, ctx, depth);
             None
         }
+    }
+}
+
+/// The `on*` members a spread of `operand` on a host element hands React
+/// (#430), when the heap places every member the operand may hold: each of
+/// its sites is an object whose members are exactly the named ones (not
+/// open, no member under an unknown name, not held by code the analysis
+/// does not see, no synthetic key — a spread, a computed key, an accessor).
+/// `None` when it does not: then the whole value is handed.
+fn spread_handlers<T: Transfer>(
+    transfer: &T,
+    operand: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> Option<Vec<String>> {
+    let sites = alloc_literal(transfer, operand, env, ctx)?;
+    if sites.open || sites.ids.is_empty() {
+        return None;
+    }
+    let mut handlers: Vec<String> = Vec::new();
+    for id in &sites.ids {
+        let Some(HeapValue::Obj(obj)) = ctx.heap.get(*id) else {
+            return None;
+        };
+        if obj.open || obj.unseen || obj.others.is_some() {
+            return None;
+        }
+        for name in obj.named.keys() {
+            if crate::ir::expr::is_synthetic_key(name) {
+                return None;
+            }
+            if crate::lowering::hook_extractor::is_event_prop(name) && !handlers.contains(name) {
+                handlers.push(name.clone());
+            }
+        }
+    }
+    handlers.sort();
+    Some(handlers)
+}
+
+/// The receiver `obj` of a method call is surely no DOM object, so its
+/// method is the language's and dispatches no event (#428): as spelled
+/// ([`crate::engine::listeners::language_receiver`]), or as a value surely a
+/// string, a number or a boolean.
+fn receiver_not_dom<T: Transfer>(
+    transfer: &T,
+    obj: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    use crate::engine::listeners::{language_receiver, primitive_receiver};
+    let kind = transfer
+        .eval_expr(obj, env, ctx)
+        .as_state_value()
+        .and_then(|v| v.typeof_name());
+    let builtin = |g: &str| env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g);
+    language_receiver(obj, &builtin) || kind.is_some_and(|t| primitive_receiver(t, &builtin))
+}
+
+/// The value of the event name a call registers a listener for or
+/// dispatches (#419, #428): an event registrar's first argument, or the
+/// first argument of the event a `dispatchEvent` constructs, each as the
+/// strings it surely is one of (`Some(None)`: any value, a dispatched value
+/// included); `None` for a call that names no event.
+#[allow(clippy::type_complexity)]
+fn event_name<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    args: &[Expr],
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> Option<Option<Arc<std::collections::BTreeSet<String>>>> {
+    let dispatch = match fn_.peel_ts() {
+        Expr::Var(f) | Expr::FieldAccess { field: f, .. } => f == "dispatchEvent",
+        _ => false,
+    };
+    let name = match dispatch {
+        true => match args.first().map(Expr::peel_ts) {
+            Some(Expr::New { args, .. }) => args.first(),
+            _ => return Some(None),
+        },
+        false if crate::engine::registrations::match_registrar(fn_).is_some() => args.first(),
+        false => return None,
+    };
+    Some(name.and_then(|e| {
+        transfer
+            .eval_expr(e, env, ctx)
+            .as_state_value()
+            .and_then(|v| v.known_strings().cloned())
+    }))
+}
+
+/// What the receiver of a call with callee `fn_` is, for a bare call the
+/// window, as the names where it is evaluated tell (#428): a name is the
+/// global only when nothing the call can see binds it — no binding of the
+/// env, no module binding of the program's files, no package import.
+fn call_root<D: AbstractDomain>(
+    fn_: &Expr,
+    env: &AbstractEnv<D>,
+    ctx: &AnalysisCtx<D>,
+) -> crate::engine::listeners::Root {
+    use crate::engine::listeners::Root;
+    let free = |v: &str| {
+        env.lookup_env_val(v).is_none()
+            && ctx.query.module_binding(v).is_empty()
+            && !ctx.query.package_import(v)
+    };
+    match fn_.peel_ts() {
+        Expr::Var(v) if free(v) => Root::Window,
+        Expr::FieldAccess { obj, .. } => Root::of_receiver(obj.peel_ts(), &free),
+        _ => Root::Bound,
     }
 }
 

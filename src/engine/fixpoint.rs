@@ -37,6 +37,20 @@ use crate::{
     registry::SummaryRegistry,
 };
 
+/// The value of a primitive literal, as the domain evaluates it.
+fn prim_value(p: &crate::ir::expr::Prim) -> StateValue {
+    use crate::ir::expr::Prim;
+    match p {
+        Prim::Int(n) => StateValue::number(crate::domains::Interval::point(f64::from(*n))),
+        Prim::Float(f) => StateValue::number(crate::domains::Interval::point(*f)),
+        Prim::Bool(true) => StateValue::boolean(crate::domains::BoolVal::True),
+        Prim::Bool(false) => StateValue::boolean(crate::domains::BoolVal::False),
+        Prim::String(s) => StateValue::str_singleton(s.to_string()),
+        Prim::Null => StateValue::null(),
+        _ => StateValue::undefined(),
+    }
+}
+
 pub struct Config {
     pub widen_threshold: usize,
     /// Known library hooks (TanStack, React Router, etc.) without source.
@@ -79,9 +93,10 @@ impl Default for Config {
 /// is analysed: facts a component's own bodies cannot settle, and the
 /// results they would be joined over do not exist yet.
 pub struct ProgramFacts {
-    /// Some body fires event listeners itself (`dispatchEvent`), so no
-    /// listener is event-only (#219).
-    pub dispatches: bool,
+    /// The events the program's bodies fire themselves (`dispatchEvent`,
+    /// `focus()`, #219): a listener one of them may reach is no event-only
+    /// listener (#422).
+    pub(crate) dispatches: crate::engine::listeners::Dispatches,
     /// The names some body writes outside itself
     /// ([`written_names`](crate::engine::render_deps::written_names)): a
     /// module binding among them is a cell that moves with no slot (#224).
@@ -114,8 +129,12 @@ impl ProgramFacts {
         facts.accessors = accessors;
         facts.modules = std::sync::Arc::new(modules);
         facts.relations_after_all = true;
-        facts.dispatches =
-            crate::engine::registrations::program_dispatches_events(components, hooks, utilities);
+        facts.dispatches = crate::engine::registrations::program_dispatches_events(
+            components,
+            hooks,
+            utilities,
+            &facts.modules,
+        );
         for c in components.all_components() {
             facts.written.extend(written_in(
                 std::slice::from_ref(&c.param),
@@ -136,9 +155,14 @@ impl ProgramFacts {
     /// files, so no accessor an object it does not place may hold.
     fn of_utilities(utilities: &FunctionRegistry) -> Self {
         ProgramFacts {
-            dispatches: utilities
-                .all_functions()
-                .any(|f| crate::engine::registrations::dispatches_events(&f.body_cfg)),
+            dispatches: {
+                let mut out = crate::engine::listeners::Dispatches::default();
+                let none = crate::engine::registrations::Methods::none();
+                for f in utilities.all_functions() {
+                    crate::engine::registrations::dispatches_events(&f.body_cfg, &none, &mut out);
+                }
+                out
+            },
             written: utilities
                 .all_functions()
                 .flat_map(|f| crate::engine::render_deps::written_roots(&f.params, &f.body_cfg))
@@ -345,6 +369,45 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // binds its own names; a free name a splice renamed is seeded with the
     // `const` its body's file binds it to (#354), and is one of the
     // component's module `const`s from here on.
+    //
+    // A module object a program function made (#422) is one of the literals
+    // its returns build, allocated once at module load, in the heap every
+    // analysis starts from: each holds its members as written — a method the
+    // function literal it is, any other member ⊤ — and lacks every other
+    // one, as a literal does (#340). A method is a closure of no component,
+    // its captures the making function's names, which hold any value; the
+    // other names it reads are its file's, renamed as a splice's are. A
+    // module object constant the program cannot have changed (#419) is its
+    // literal's objects, the same way, only where the component's bodies name
+    // it: a literal's objects are cells of every heap of the analysis.
+    let mut initial_heap = initial_heap;
+    let objects: HashMap<Var, ModuleConstInit> = module_consts
+        .iter()
+        .chain(spliced.consts())
+        .filter(|(_, init)| matches!(init, ModuleConstInit::Made(_) | ModuleConstInit::Object(_)))
+        .map(|(name, init)| (name.clone(), init.clone()))
+        .collect();
+    let named: HashSet<Var> = match objects
+        .values()
+        .any(|i| matches!(i, ModuleConstInit::Object(_)))
+    {
+        true => std::iter::once(&render_cfg)
+            .chain(hooks.iter().filter_map(|h| h.body_cfg()))
+            .flat_map(compute_free_vars)
+            .collect(),
+        false => HashSet::new(),
+    };
+    let mut seeding = ModuleFunctions {
+        heap: &mut initial_heap,
+        salt: &mut splice_salt,
+        spliced: &mut spliced,
+        comp_file: &comp_file,
+        files: Vec::new(),
+    };
+    let made_sites = seed_made_objects(&objects, &mut seeding);
+    let const_objects =
+        seed_const_objects(&objects, &named, &config.function_registry, &mut seeding);
+    let made_files = seeding.files;
     let renamed_anchors: Vec<(Var, crate::ir::types::ExprId)> = spliced
         .anchors()
         .map(|(name, anchor)| (name.clone(), anchor))
@@ -381,16 +444,29 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 }
                 // A context object is a module-scoped reference like any
                 // literal — the role it also records is read by the rules layer.
-                ModuleConstInit::Ref | ModuleConstInit::Context(_) => {
-                    StateValue::reference(Stability::Stable)
-                }
+                ModuleConstInit::Ref
+                | ModuleConstInit::Context(_)
+                | ModuleConstInit::Made(_)
+                | ModuleConstInit::Object(_) => StateValue::reference(Stability::Stable),
             };
+            let sites = made_sites.get(name).cloned().or_else(|| {
+                const_objects
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, id)| crate::domains::stores::Sites::closed([*id]))
+            });
             // Bindings already present in `initial_env` (props from a parent
             // analysis) win there; `module_env` keeps every const.
             if !initial_env.contains(name) {
                 initial_env.extend(name.clone(), val.clone());
+                if sites.is_some() {
+                    initial_env.bind_locs(name.clone(), sites.clone());
+                }
             }
             env.extend(name.clone(), val);
+            if sites.is_some() {
+                env.bind_locs(name.clone(), sites);
+            }
         }
         env
     };
@@ -482,12 +558,25 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // body is an effect's, whose returned cleanup React calls too (#171);
     // what the fixpoint knows beyond the body's syntax (callback bodies,
     // reducers) and how loops widen are the same for all of them.
-    // A listener may run synchronously wherever the program dispatches
-    // events (#219): this component's own bodies, inlined hooks and utilities
-    // included, or any other body of the program. Every pass then runs a
-    // registered listener where it is registered (#250).
-    let dispatches = program.dispatches
-        || crate::engine::registrations::body_dispatches_events(&render_cfg, &hooks);
+    // A listener may run synchronously wherever the program dispatches an
+    // event it hears (#219, #422): from this component's own bodies, inlined
+    // hooks and utilities included, or any other body of the program. Every
+    // pass then runs such a registered listener where it is registered
+    // (#250).
+    let mut dispatches = program.dispatches.clone();
+    let methods = crate::engine::registrations::body_methods(
+        Some(&*module_consts),
+        &program.modules,
+        &render_cfg,
+        &hooks,
+        std::slice::from_ref(&comp_param),
+    );
+    crate::engine::registrations::body_dispatches_events(
+        &render_cfg,
+        &hooks,
+        &methods,
+        &mut dispatches,
+    );
     // The hooks expansion left: their arguments escape at their call (#254).
     let hook_args: HashMap<HookLabel, Vec<Expr>> = hooks
         .iter()
@@ -543,9 +632,11 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             .map(|r| r.from.as_path())
             .chain(inline_regions.entry_files.values().map(|f| f.as_path()));
         let classes = class_files.iter().map(std::path::PathBuf::as_path);
+        let made = made_files.iter().map(std::path::PathBuf::as_path);
         let files = std::iter::once(comp_file.as_path())
             .chain(spliced)
-            .chain(classes);
+            .chain(classes)
+            .chain(made);
         let mut names = program.modules.names(files.clone(), &declared);
         let packages = program.modules.packages(files, &declared);
         // A free name a splice renamed is the binding of its body's file
@@ -561,7 +652,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         callbacks: &callback_bodies,
         hooks: &hooks,
         reducers: &reducers,
-        dispatches,
+        dispatches: &dispatches,
         hook_args: &hook_args,
         hands_back: &hands_back,
         hook_reads: &hook_reads,
@@ -1090,9 +1181,15 @@ fn compute_program_relations(
     crate::profile::count("listeners:dispatching-results", again.len() as u64);
     if !again.is_empty() {
         let _profile = crate::profile::pass("relations:listeners");
-        let owners: HashMap<ComponentId, (&AnalysisResult<StateValue>, bool)> = results
+        let owners: HashMap<
+            ComponentId,
+            (
+                &AnalysisResult<StateValue>,
+                &crate::engine::listeners::Dispatches,
+            ),
+        > = results
             .iter()
-            .map(|(id, result, inputs, _)| (*id, (&**result, inputs.dispatches)))
+            .map(|(id, result, inputs, _)| (*id, (&**result, &inputs.dispatches)))
             .collect();
         listeners.runs = crate::engine::setters::run_listeners(&listeners, &owners);
     }
@@ -1107,13 +1204,13 @@ fn compute_program_relations(
 }
 
 /// What [`compute_relations`] needs beyond the converged result: the splice
-/// regions, the component's own reducers and whether the program dispatches
-/// events. Kept on a result whose relations are not computed yet.
+/// regions, the component's own reducers and the events the program
+/// dispatches. Kept on a result whose relations are not computed yet.
 #[derive(Debug, Clone)]
 pub(crate) struct RelationInputs {
     inline_regions: crate::engine::setters::InlineRegions,
     reducers: HashMap<HookLabel, crate::engine::reducers::Reducer>,
-    dispatches: bool,
+    dispatches: crate::engine::listeners::Dispatches,
 }
 
 /// The relations the rules read off a converged result: the writer rows, the
@@ -1140,7 +1237,6 @@ fn compute_relations(
         reducers,
         dispatches,
     } = inputs;
-    let dispatches = *dispatches;
     let comp_id = result.component;
     let profile = crate::profile::pass("relations:writers");
     let reducers = crate::engine::Reducers::registered(comp_id, reducers.clone(), program_reducers);
@@ -1651,6 +1747,20 @@ impl SpliceIds {
         crate::ir::types::ExprId(crate::ir::expr::CALL_SITES + n)
     }
 
+    /// The offsets of one graft of a body `span` wide
+    /// ([`crate::ir::graft_spans`]) that renames nothing and carries no hook
+    /// table: a module object a program function made (#422).
+    fn graft(&mut self, span: (u64, u64)) -> crate::ir::Offsets {
+        let off = crate::ir::Offsets {
+            ids: self.next_alloc,
+            calls: self.next_call,
+            ..Default::default()
+        };
+        self.next_alloc += span.0;
+        self.next_call += span.1;
+        off
+    }
+
     /// The salt and the offsets for one graft of `cfg` and its `hooks` —
     /// its allocation sites and its call sites, its labels shifted by
     /// `labels` — advancing every supply past it.
@@ -1670,6 +1780,13 @@ impl SpliceIds {
         self.next_alloc += alloc_span(cfg, hooks);
         self.next_call += call_span(cfg, hooks);
         (salt, off)
+    }
+
+    /// A salt for one alpha-renaming of a body whose ids are already placed.
+    fn salt_one(&mut self) -> u32 {
+        let salt = self.salt;
+        self.salt += 1;
+        salt
     }
 }
 
@@ -2142,14 +2259,16 @@ fn is_marker(expr: &Expr, label: HookLabel) -> bool {
 }
 
 /// Map a `StateValue` returned by `HookSummary::summarize` to the coarse `SummaryValue`
-/// enum that lives in `ir` (no circular dep).  Only three distinctions matter for rules:
-/// stable reference, unstable reference, or unknown (⊤).
+/// enum that lives in `ir` (no circular dep): a stable reference, an unstable
+/// reference, a string, or unknown (⊤).
 fn state_value_to_summary_value(v: StateValue) -> SummaryValue {
     use crate::domains::impls::Stability;
     if v == StateValue::reference(Stability::Stable) {
         SummaryValue::StableRef
     } else if v.is_unstable_reference_only() {
         SummaryValue::UnstableRef
+    } else if v == StateValue::str_top() {
+        SummaryValue::Str
     } else {
         SummaryValue::Top
     }
@@ -2625,9 +2744,203 @@ fn declared_names(cfg: &CFG, out: &mut HashSet<Var>) {
     }
 }
 
+/// Put every module object of `consts` ([`ModuleConstInit::Made`], #422) in
+/// `heap`, grafted into the analysis's range by `salt` as a utility's body
+/// is spliced: each literal at its site, its methods as closures of
+/// [`ComponentId::MODULE_OBJECTS`] whose captures hold ⊤. Returns the sites
+/// each `const` may point to. The graft is the analysis's own: what it
+/// records at a method's calls joins no other analysis's rows, as a spliced
+/// body's do not; what crosses analyses through the object — a closure one
+/// component's call hands to the state the methods capture, called by
+/// another's — is handed to code the analysis does not see there, which
+/// may run it at any time in the analysis that handed it.
+///
+/// A method reads the bindings of the file that made the object
+/// ([`ModuleFunctions::seed`]).
+fn seed_made_objects(
+    consts: &HashMap<Var, ModuleConstInit>,
+    seeding: &mut ModuleFunctions,
+) -> HashMap<Var, crate::domains::stores::Sites> {
+    use crate::domains::stores::{EnvVal, Members, Sites};
+    let mut out = HashMap::new();
+    let mut names: Vec<&Var> = consts.keys().collect();
+    names.sort();
+    for name in names {
+        let Some(ModuleConstInit::Made(obj)) = consts.get(name) else {
+            continue;
+        };
+        let off = seeding.salt.graft(obj.span);
+        let shift = |id: crate::ir::types::ExprId| crate::ir::types::ExprId(id.0 + off.ids);
+        for lit in &obj.literals {
+            let mut named = HashMap::new();
+            for (key, method) in &lit.members {
+                let entry = match method {
+                    Some(m) => {
+                        seeding.seed(
+                            &obj.file,
+                            shift(m.id),
+                            &m.params,
+                            &m.body_cfg,
+                            &m.captures,
+                            off,
+                        );
+                        EnvVal::located(
+                            Some(Sites::closed([shift(m.id)])),
+                            StateValue::reference(Stability::Stable),
+                        )
+                    }
+                    None => EnvVal::Val(StateValue::top()),
+                };
+                named.insert(key.clone(), entry);
+            }
+            let mut members = Members::exactly(named);
+            members.literal = true;
+            seeding
+                .heap
+                .insert(shift(lit.id), crate::domains::HeapValue::Obj(members));
+        }
+        out.insert(
+            name.clone(),
+            Sites::closed(obj.literals.iter().map(|l| shift(l.id))),
+        );
+    }
+    out
+}
+
+/// Put the objects of every module object constant of `consts` the
+/// component's bodies name (`named`, #419) in the heap, each holding its
+/// members as written and lacking every other one, as a literal does (#340):
+/// a member written as the name of a function of the program that reads no
+/// `this` is that function, a closure as a made object's method is
+/// ([`ModuleFunctions::seed`]); any other name ⊤. Returns each constant with
+/// the site of its object.
+fn seed_const_objects(
+    consts: &HashMap<Var, ModuleConstInit>,
+    named: &HashSet<Var>,
+    registry: &FunctionRegistry,
+    seeding: &mut ModuleFunctions,
+) -> Vec<(Var, crate::ir::types::ExprId)> {
+    use crate::domains::EnvVal;
+    use crate::ir::ConstTree;
+    let mut out = Vec::new();
+    let mut names: Vec<&Var> = consts.keys().filter(|n| named.contains(*n)).collect();
+    names.sort();
+    for name in names {
+        let Some(ModuleConstInit::Object(tree)) = consts.get(name) else {
+            continue;
+        };
+        let ConstTree::Object { id, .. } = tree.as_ref() else {
+            continue;
+        };
+        out.push((name.clone(), *id));
+        for node in tree.objects() {
+            let ConstTree::Object { id, members } = node else {
+                continue;
+            };
+            if seeding.heap.get(*id).is_some() {
+                continue;
+            }
+            let mut held = HashMap::new();
+            for (key, member) in members.iter() {
+                let entry = match member {
+                    ConstTree::Prim(p) => EnvVal::Val(prim_value(p)),
+                    ConstTree::Object { id, .. } => EnvVal::located(
+                        Some(crate::domains::stores::Sites::closed([*id])),
+                        StateValue::reference(Stability::Stable),
+                    ),
+                    ConstTree::String => EnvVal::Val(StateValue::str_top()),
+                    ConstTree::Name { file, name } => match registry
+                        .resolve(file, name)
+                        .filter(|f| !crate::resolver::reads_this(&f.body_cfg))
+                    {
+                        Some(f) => {
+                            let off = seeding.salt.graft(crate::ir::graft_spans(&f.body_cfg, &[]));
+                            let site = seeding.salt.alloc_one();
+                            seeding.seed(&f.file, site, &f.params, &f.body_cfg, &[], off);
+                            EnvVal::located(
+                                Some(crate::domains::stores::Sites::closed([site])),
+                                StateValue::reference(Stability::Stable),
+                            )
+                        }
+                        None => EnvVal::Val(StateValue::top()),
+                    },
+                    ConstTree::Opaque => EnvVal::Val(StateValue::top()),
+                };
+                held.insert(key.clone(), entry);
+            }
+            let mut obj = crate::domains::stores::Members::exactly(held);
+            obj.literal = true;
+            seeding
+                .heap
+                .insert(*id, crate::domains::HeapValue::Obj(obj));
+        }
+    }
+    out
+}
+
+/// What seeding the functions of module objects needs, and the files whose
+/// bindings they read ([`seed_made_objects`], [`seed_const_objects`]).
+struct ModuleFunctions<'s, 'm> {
+    heap: &'s mut Heap,
+    salt: &'s mut SpliceIds,
+    spliced: &'s mut SplicedNames<'m>,
+    comp_file: &'s std::path::Path,
+    /// The files other than the component's whose bindings a seeded function
+    /// reads: module bindings of the analysis.
+    files: Vec<std::path::PathBuf>,
+}
+
+impl ModuleFunctions<'_, '_> {
+    /// Put the function of `file` with `params` and body `body` in the heap
+    /// at `site`, a closure of [`ComponentId::MODULE_OBJECTS`] closing over
+    /// `captures`, which hold ⊤, its body grafted at `off`. It reads the
+    /// other bindings of its file: where that is another file than the
+    /// component's, a free name either file binds to a module `const` is
+    /// renamed and recorded in `spliced` as a spliced body's is (#354), and
+    /// the file is one of [`Self::files`].
+    fn seed(
+        &mut self,
+        file: &std::path::Path,
+        site: crate::ir::types::ExprId,
+        params: &[Var],
+        body: &CFG,
+        captures: &[Var],
+        off: crate::ir::Offsets,
+    ) {
+        let isolated = match file == self.comp_file {
+            true => HashSet::new(),
+            false => {
+                if !self.files.iter().any(|f| f == file) {
+                    self.files.push(file.to_path_buf());
+                }
+                self.spliced.isolated(file)
+            }
+        };
+        let rename = match isolated.is_empty() {
+            true => HashMap::new(),
+            false => {
+                crate::ir::callee_rename_map(body, &[], params, self.salt.salt_one(), &isolated)
+            }
+        };
+        let mut own = crate::ir::bound_vars(body, params);
+        own.extend(captures.iter().cloned());
+        self.spliced.record(file, &rename, &own);
+        let renamed = |v: &Var| rename.get(v).cloned().unwrap_or_else(|| v.clone());
+        let mut captured: AbstractEnv<StateValue> = AbstractEnv::new();
+        for v in captures {
+            captured.extend(renamed(v), StateValue::top());
+        }
+        let params: Vec<Var> = params.iter().map(renamed).collect();
+        let body = crate::ir::rename_vars_cfg(body.clone(), &rename);
+        let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
+        self.heap
+            .alloc_fn(site, &params, &body, &captured, ComponentId::MODULE_OBJECTS);
+    }
+}
+
 /// Every name a body binds — a `let`, an assignment, a parameter — nested
 /// bodies included.
-fn bound_names(cfg: &CFG, out: &mut HashSet<crate::ir::types::Var>) {
+pub(crate) fn bound_names(cfg: &CFG, out: &mut HashSet<crate::ir::types::Var>) {
     fn expr(e: &Expr, out: &mut HashSet<crate::ir::types::Var>) {
         if let Expr::FnLit {
             params, body_cfg, ..

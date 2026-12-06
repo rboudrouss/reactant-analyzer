@@ -400,6 +400,12 @@ pub fn lower_files_with(
         lowered.file_count += 1;
     }
 
+    resolve_made_objects(&lowered, &mut consts, &file_imports);
+    let callable = |file: &Path, name: &str| {
+        program_function(&lowered.utilities, &file_imports, file, name)
+            .is_some_and(|f| !reads_this(&f.body_cfg))
+    };
+    let consts = resolve_module_objects(&lowered.module_table, consts, &callable);
     resolve_imported_contexts(&mut lowered, consts, &file_imports);
     resolve_imported_utilities(&mut lowered, &file_imports);
     lowered.hooks.extend(crate::lowering::lower_hook_values(
@@ -410,6 +416,301 @@ pub fn lower_files_with(
         &lowered.module_table.re_export_graph(),
     ));
     lowered
+}
+
+/// The module `const`s a program function made ([`ModuleConstInit::Made`],
+/// #422), in their file's table and, one level, in the tables of the files
+/// that import them as contexts are (#49): `const X = f(…)` where `f` is the
+/// file's own utility, nothing writes `f`, every return of `f` is an object
+/// literal ([`made_object`]) and no use of `X` in any file can change the
+/// object ([`made_exposed`]). Every other such `const` stays out of the
+/// table: ⊤, as before.
+fn resolve_made_objects(
+    lowered: &LoweredProgram,
+    consts: &mut HashMap<PathBuf, HashMap<String, ModuleConstInit>>,
+    file_imports: &[(PathBuf, HashMap<String, ResolvedImport>)],
+) {
+    let table = &lowered.module_table;
+    let (uses, opened) = table.const_uses();
+    let graph = table.re_export_graph();
+    let declares = |file: &Path, name: &str| {
+        table
+            .facts(file)
+            .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+    };
+    // The files whose every binding a namespace object handed on may change.
+    let opened_key = |key: &(PathBuf, String)| {
+        opened.iter().any(|f| {
+            *f == key.0
+                || graph
+                    .origin(f, &key.1, &declares)
+                    .is_some_and(|origin| origin == *key)
+        })
+    };
+    let written = |key: &(PathBuf, String)| {
+        uses.iter()
+            .any(|u| u.key == *key && u.of.kind == crate::ir::module::ConstUseKind::Write)
+    };
+    let mut paths: Vec<&PathBuf> = table.paths().collect();
+    paths.sort();
+    let mut made: HashMap<(PathBuf, String), Arc<crate::ir::MadeObject>> = HashMap::new();
+    for file in paths {
+        let Some(facts) = table.facts(file) else {
+            continue;
+        };
+        for (name, factory) in &facts.made_consts {
+            let key = (file.clone(), name.clone());
+            let factory_key = (file.clone(), factory.clone());
+            let Some(f) = lowered
+                .utilities
+                .iter()
+                .find(|u| u.file == *file && u.name == *factory)
+            else {
+                continue;
+            };
+            if written(&factory_key) || opened_key(&factory_key) || opened_key(&key) {
+                continue;
+            }
+            let Some(obj) = made_object(f, facts) else {
+                continue;
+            };
+            if !made_exposed(&key, &obj, &uses) {
+                made.insert(key, Arc::new(obj));
+            }
+        }
+    }
+    for ((file, name), obj) in &made {
+        consts
+            .entry(file.clone())
+            .or_default()
+            .insert(name.clone(), ModuleConstInit::Made(Arc::clone(obj)));
+    }
+    for (file, imports) in file_imports {
+        for (local, origin) in imports {
+            if let Some(obj) = made.get(&(origin.file.clone(), origin.imported.clone())) {
+                consts
+                    .entry(file.clone())
+                    .or_default()
+                    .insert(local.clone(), ModuleConstInit::Made(Arc::clone(obj)));
+            }
+        }
+    }
+}
+
+/// The object the utility `f` returns, when every return of it is an
+/// object literal whose keys are names (no spread, no accessor, no computed
+/// key, no `__proto__`), at least one return is, and no function member
+/// reads `this` or a top-level name of `facts`' file but through the
+/// function's own names (which may hold anything: the analysis does not run
+/// the module's load). Numbered as `f`'s body is: each analysis grafts it.
+/// The function of the program the name `name` denotes in `file`: one the
+/// file defines, else the one an import of the file names, fail closed as a
+/// call's callee resolves (ADR-027 §3).
+pub(crate) fn program_function<'f>(
+    utilities: &'f [FunctionIR],
+    file_imports: &[(PathBuf, HashMap<String, ResolvedImport>)],
+    file: &Path,
+    name: &str,
+) -> Option<&'f FunctionIR> {
+    let defined = |f: &Path, n: &str| utilities.iter().find(|u| u.file == f && u.name == n);
+    defined(file, name).or_else(|| {
+        let origin = file_imports
+            .iter()
+            .find(|(f, _)| f == file)
+            .and_then(|(_, imports)| imports.get(name))?;
+        defined(&origin.file, &origin.imported)
+    })
+}
+
+/// Does a call of the body `body` read its `this`: the body itself, or an
+/// arrow nested in it?
+pub(crate) fn reads_this(body: &crate::ir::CFG) -> bool {
+    let mut read = std::collections::HashSet::new();
+    body.for_each_expr(&mut |e| crate::ir::free_vars::collect_used_vars(e, &mut read));
+    read.contains(crate::ir::expr::THIS)
+}
+
+fn made_object(f: &FunctionIR, facts: &crate::ir::ModuleFacts) -> Option<crate::ir::MadeObject> {
+    use crate::ir::{Expr, cfg::Terminator};
+    let mut returns = Vec::new();
+    let mut order: Vec<_> = f.body_cfg.blocks.keys().copied().collect();
+    order.sort();
+    for b in order {
+        if let Terminator::Return(e, _) = &f.body_cfg.blocks[&b].term {
+            match e.peel_ts() {
+                lit @ Expr::ObjectLit { .. } => returns.push(lit.clone()),
+                _ => return None,
+            }
+        }
+    }
+    if returns.is_empty() {
+        return None;
+    }
+    // The function's own code builds what its methods capture from
+    // builtins alone: no function literal but the methods, no call, a
+    // `new` only of a global's name. So a captured name holds no program
+    // function but what a method's argument put in it, through a call or a
+    // write on a value the analysis does not place, which hands it over
+    // there.
+    let top_level = |v: &str| {
+        facts.bindings.iter().any(|b| b == v) || facts.imported.iter().any(|(l, _, _)| l == v)
+    };
+    fn builds_from_builtins(e: &Expr, top_level: &dyn Fn(&str) -> bool) -> bool {
+        match e {
+            Expr::FnLit { .. } | Expr::Call { .. } => false,
+            Expr::New { fn_, args, .. } => {
+                matches!(fn_.peel_ts(), Expr::Var(c) if !top_level(c))
+                    && args.iter().all(|a| builds_from_builtins(a, top_level))
+            }
+            other => {
+                let mut ok = true;
+                other.for_each_child(&mut |c| ok = ok && builds_from_builtins(c, top_level));
+                ok
+            }
+        }
+    }
+    for block in f.body_cfg.blocks.values() {
+        let mut ok = true;
+        for stmt in &block.stmts {
+            stmt.for_each_expr(&mut |e| ok = ok && builds_from_builtins(e, &top_level));
+        }
+        match &block.term {
+            Terminator::Return(e, _) => {
+                if let Expr::ObjectLit { fields, .. } = e.peel_ts() {
+                    ok = ok
+                        && fields.iter().all(|(_, v)| {
+                            matches!(v.peel_ts(), Expr::FnLit { .. })
+                                || builds_from_builtins(v, &top_level)
+                        });
+                }
+            }
+            Terminator::Branch { cond, .. } => {
+                ok = ok && builds_from_builtins(cond, &top_level);
+            }
+            _ => {}
+        }
+        if !ok {
+            return None;
+        }
+    }
+    // The function's own names: its parameters, and what its body declares
+    // at its own level (an assignment there may be a top-level name's).
+    let own = |v: &str| {
+        f.params.iter().any(|p| p == v)
+            || f.body_cfg.blocks.values().any(|b| {
+                b.stmts
+                    .iter()
+                    .any(|s| matches!(s, crate::ir::Stmt::Let { var, .. } if var == v))
+            })
+    };
+    let mut literals = Vec::new();
+    for lit in returns {
+        let Expr::ObjectLit { id, fields } = lit else {
+            return None;
+        };
+        let mut members = Vec::new();
+        for (key, val) in fields {
+            if crate::ir::expr::is_synthetic_key(&key) || key == "__proto__" {
+                return None;
+            }
+            let method = match val.peel_ts() {
+                Expr::FnLit {
+                    id,
+                    params,
+                    body_cfg,
+                } => {
+                    // `this`, which a method's preamble binds to the
+                    // call's receiver, an arrow nested in it reads too.
+                    if reads_this(body_cfg) {
+                        return None;
+                    }
+                    let free = crate::ir::free_vars::compute_free_vars(body_cfg);
+                    let mut captures = Vec::new();
+                    let mut module = Vec::new();
+                    for v in free {
+                        if own(&v) {
+                            captures.push(v);
+                        } else if top_level(&v) {
+                            module.push(v);
+                        }
+                    }
+                    captures.sort();
+                    // A captured name holds what the function built: no
+                    // method writes one. A binding of the file the method
+                    // reads is that file's (the fixpoint renames it where
+                    // the method runs in another file's component), which
+                    // no method assigns either: the write would be the
+                    // module's, which the method's run does not hold.
+                    if assigns_any(body_cfg, &captures) || assigns_any(body_cfg, &module) {
+                        return None;
+                    }
+                    Some(crate::ir::MadeMethod {
+                        id: *id,
+                        params: params.clone(),
+                        body_cfg: Arc::clone(body_cfg),
+                        captures,
+                    })
+                }
+                _ => None,
+            };
+            members.push((key, method));
+        }
+        literals.push(crate::ir::MadeLiteral { id, members });
+    }
+    Some(crate::ir::MadeObject {
+        file: f.file.clone(),
+        literals,
+        span: crate::ir::graft_spans(&f.body_cfg, &[]),
+    })
+}
+
+/// Does `cfg`, nested functions included, assign one of `names`?
+fn assigns_any(cfg: &crate::ir::CFG, names: &[crate::ir::Var]) -> bool {
+    fn expr(e: &crate::ir::Expr, names: &[crate::ir::Var]) -> bool {
+        match e {
+            crate::ir::Expr::FnLit { body_cfg, .. } => assigns_any(body_cfg, names),
+            other => {
+                let mut hit = false;
+                other.for_each_child(&mut |c| hit = hit || expr(c, names));
+                hit
+            }
+        }
+    }
+    cfg.blocks.values().any(|b| {
+        b.stmts.iter().any(|s| {
+            let mut hit = matches!(s, crate::ir::Stmt::Assign { var, .. } if names.contains(var));
+            s.for_each_expr(&mut |e| hit = hit || expr(e, names));
+            hit
+        })
+    }) || {
+        let mut hit = false;
+        cfg.for_each_expr(&mut |e| hit = hit || expr(e, names));
+        hit
+    }
+}
+
+/// Can a use of the module `const` `key`, holding `obj`, change the object?
+/// A write rooted at it; the `const` read as a value; a call through it of
+/// anything but one of its methods (a method of `Object.prototype` may
+/// define or replace a member). A member read, a method read as a value, a
+/// call through a member's value, is no change of the object: a method
+/// reads no `this` ([`made_object`]) and a member that is no method is
+/// read ⊤.
+fn made_exposed(
+    key: &(PathBuf, String),
+    obj: &crate::ir::MadeObject,
+    uses: &[crate::ir::module::ResolvedUse<'_>],
+) -> bool {
+    use crate::ir::module::ConstUseKind;
+    uses.iter()
+        .filter(|u| u.key == *key)
+        .any(|u| match u.of.kind {
+            ConstUseKind::Write => true,
+            ConstUseKind::Value => u.path.is_empty(),
+            ConstUseKind::Receiver => {
+                u.path.is_empty() && !u.of.member.as_deref().is_some_and(|m| obj.method(m))
+            }
+        })
 }
 
 /// Record the import edges that point at lowered utilities (ADR-027 §3), so
@@ -462,6 +763,99 @@ fn import_edges(
 ///
 /// One level only: if the origin file re-exports the context from a third file,
 /// the chain is not followed (the re-export limit, #49).
+/// The module object constants the program cannot have changed, numbered,
+/// and what each file imports of them and of the primitive constants (#419).
+///
+/// A `const` binds its object for good, so with no write rooted at the name
+/// or an import of it and no object of the literal escaping as a value
+/// ([`ModuleTable::const_exposures`]), every read through the binding, in
+/// any file, sees what the literal holds: its members as written. Any other
+/// object constant is demoted to [`ModuleConstInit::Ref`], the reading
+/// before. A primitive constant cannot change. An import of either, through
+/// any barrel, binds the same constant in the importing file. Each object
+/// of a kept literal is numbered once, in [`ComponentId::MODULE`]'s range
+/// above its anchors, so every analysis holds the same cells.
+///
+/// [`ComponentId::MODULE`]: crate::ir::ComponentId::MODULE
+fn resolve_module_objects(
+    table: &ModuleTable,
+    mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>>,
+    callable: &dyn Fn(&std::path::Path, &str) -> bool,
+) -> HashMap<PathBuf, HashMap<String, ModuleConstInit>> {
+    use crate::ir::ConstTree;
+    let trees: HashMap<(PathBuf, String), Arc<ConstTree>> = consts
+        .iter()
+        .flat_map(|(file, m)| {
+            m.iter().filter_map(move |(name, init)| match init {
+                ModuleConstInit::Object(t) => Some(((file.clone(), name.clone()), Arc::clone(t))),
+                _ => None,
+            })
+        })
+        .collect();
+    let exposed = table.const_exposures(&trees, callable);
+    let mut keys: Vec<&(PathBuf, String)> = trees.keys().collect();
+    keys.sort();
+    let mut next = crate::ir::ComponentId::MODULE.site_base() + (1 << 31);
+    fn number(tree: &ConstTree, next: &mut u64) -> ConstTree {
+        match tree {
+            ConstTree::Object { members, .. } => {
+                let id = crate::ir::types::ExprId(*next);
+                *next += 1;
+                let members = members
+                    .iter()
+                    .map(|(k, m)| (k.clone(), number(m, next)))
+                    .collect();
+                ConstTree::Object {
+                    id,
+                    members: Arc::new(members),
+                }
+            }
+            other => other.clone(),
+        }
+    }
+    for (file, name) in keys {
+        let init = match exposed.contains(&(file.clone(), name.clone())) {
+            true => ModuleConstInit::Ref,
+            false => ModuleConstInit::Object(Arc::new(number(
+                &trees[&(file.clone(), name.clone())],
+                &mut next,
+            ))),
+        };
+        if let Some(m) = consts.get_mut(file) {
+            m.insert(name.clone(), init);
+        }
+    }
+    // What each file imports of them.
+    let graph = table.re_export_graph();
+    let declares = |file: &std::path::Path, name: &str| {
+        table
+            .facts(file)
+            .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+    };
+    let mut extra: Vec<(PathBuf, String, ModuleConstInit)> = Vec::new();
+    for file in table.paths() {
+        let Some(facts) = table.facts(file) else {
+            continue;
+        };
+        for (local, origin, exported) in &facts.imported {
+            let Some((of, on)) = graph.origin(origin, exported, &declares) else {
+                continue;
+            };
+            if let Some(init @ (ModuleConstInit::Object(_) | ModuleConstInit::Prim(_))) =
+                consts.get(&of).and_then(|m| m.get(&on))
+            {
+                extra.push((file.clone(), local.clone(), init.clone()));
+            }
+        }
+    }
+    for (file, local, init) in extra {
+        if let Some(m) = consts.get_mut(&file) {
+            m.entry(local).or_insert(init);
+        }
+    }
+    consts
+}
+
 fn resolve_imported_contexts(
     lowered: &mut LoweredProgram,
     mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>>,

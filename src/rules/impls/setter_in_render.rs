@@ -148,7 +148,7 @@ fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
         // An Info hand-over is one to a package's code (`row`).
         let package = row.severity() == crate::rules::Severity::Info;
         row.message = match &row.dispatch {
-            Some(at) => dispatch_message(at, &row.setters, component, package),
+            Some(at) => dispatch_message(at, &row.setters, package),
             None => hand_over_message(&row.setters, component, package),
         };
         out.push(row);
@@ -168,7 +168,7 @@ fn dispatch_row(
     wording: &Wording,
     at: &crate::engine::setters::DispatchSite,
 ) -> Diagnostic {
-    let (result, component) = (ctx.program(), ctx.component());
+    let result = ctx.program();
     let parent = w.owner.map(|p| result.display_name(p));
     let setter = SetterRef {
         name: wording.name.clone(),
@@ -180,15 +180,10 @@ fn dispatch_row(
     let package = unknown && w.handover == Handover::Package;
     let rule = hand_over_rule(&setter);
     let dispatch = crate::rules::DispatchRef {
-        call: format!("{}()", ctx.source_names().describe(&at.callee)),
+        call: at.spelled(ctx.source_names()),
         unknown,
     };
-    let message = dispatch_message(
-        &dispatch,
-        std::slice::from_ref(&setter),
-        &result.display_name(component),
-        package,
-    );
+    let message = dispatch_message(&dispatch, std::slice::from_ref(&setter), package);
     let mut d = match package {
         true => Diagnostic::info(rule, message),
         false => Diagnostic::warn(rule, message),
@@ -216,10 +211,11 @@ fn dispatch_row(
 /// the listeners they may reach, whose writes these setters are — in the
 /// render, or, for a call in code handed to a callee with no timing
 /// summary, at whatever time that code runs it (`package`: package code).
-fn dispatch_message(
+/// It names no component: the row is the call's, through every component it
+/// is reported through ([`crate::driver::locations`]).
+pub(crate) fn dispatch_message(
     at: &crate::rules::DispatchRef,
     setters: &[SetterRef],
-    component: &str,
     package: bool,
 ) -> String {
     let parents = setters.first().is_some_and(|s| s.parent.is_some());
@@ -254,10 +250,10 @@ fn dispatch_message(
     let renders = match (parents, setters) {
         (false, _) => "this re-renders on every render".to_string(),
         (true, [s]) => format!(
-            "`{component}` re-renders `{}` on every render",
+            "the render re-renders `{}` on every render",
             s.parent.as_deref().unwrap_or_default()
         ),
-        (true, _) => format!("`{component}` re-renders their components on every render"),
+        (true, _) => "the render re-renders their components on every render".to_string(),
     };
     match (at.unknown, package) {
         (false, _) => format!(

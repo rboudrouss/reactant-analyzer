@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::ir::expr::{Expr, Prim};
 use crate::ir::{ComponentId, types::HookLabel};
@@ -250,6 +251,15 @@ impl StateValue {
             && *undef
             && !setter.is_closed()
             && *other
+    }
+
+    /// The strings the value is one of, when it is surely a string of a
+    /// known set; `None` when it may be anything else, or any string.
+    pub fn known_strings(&self) -> Option<&Arc<BTreeSet<String>>> {
+        match &self.str {
+            StrConst::Set(set) if self.populated_kinds().only(KindMask::STR) => Some(set),
+            _ => None,
+        }
     }
 
     /// What `typeof` returns for this value, when exactly one answer is

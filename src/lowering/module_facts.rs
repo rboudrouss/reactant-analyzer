@@ -167,7 +167,12 @@ pub fn collect_module_facts(
         .into_iter()
         .filter_map(|(r, m)| r.filter(|r| !own.contains(r)).map(|r| (r, m)))
         .collect();
+    let consts = super::const_scan::scan(program, file, resolver);
     ModuleFacts {
+        const_uses: consts.uses,
+        namespace_imports: consts.namespaces,
+        opened_modules: consts.opened,
+        made_consts: made_consts(program),
         directives,
         imports,
         compiled_entries,
@@ -184,10 +189,51 @@ pub fn collect_module_facts(
     }
 }
 
+/// The module `const`s `program` initialises with a call of one of its own
+/// top-level names, `const X = f(…)` (#422): `(X, f)`. Whether `f` is a
+/// function every return of which is an object literal is the resolver's to
+/// say ([`crate::ir::MadeObject`]).
+fn made_consts(program: &Program) -> Vec<(String, String)> {
+    let own: HashSet<String> = super::top_level_binding_names(program)
+        .into_iter()
+        .collect();
+    let mut out = Vec::new();
+    for stmt in &program.body {
+        let decl = match stmt {
+            Statement::VariableDeclaration(d) => d,
+            Statement::ExportNamedDeclaration(exp) => match &exp.declaration {
+                Some(Declaration::VariableDeclaration(d)) => d,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if decl.kind != VariableDeclarationKind::Const {
+            continue;
+        }
+        for vd in &decl.declarations {
+            let BindingPattern::BindingIdentifier(id) = &vd.id else {
+                continue;
+            };
+            let Some(Expression::CallExpression(call)) =
+                vd.init.as_ref().map(|e| e.get_inner_expression())
+            else {
+                continue;
+            };
+            if let Expression::Identifier(f) = call.callee.get_inner_expression()
+                && own.contains(f.name.as_str())
+            {
+                out.push((id.name.to_string(), f.name.to_string()));
+            }
+        }
+    }
+    out
+}
+
 /// The globals of the builtin table that model a call as handing its
-/// arguments to no code ([`crate::engine::purity::inert_globals`], #391)
+/// arguments to no code, or that a receiver is read as
+/// ([`crate::engine::purity::tracked_globals`], #391, #428),
 /// that `program` binds anywhere — a declaration, a parameter, an import of
-/// any scope — or writes into, as [`member_install`] reads a write into a
+/// any scope — or writes into, as [`installs`] reads a write into a
 /// package import (`Array.isArray = f`, `Object.assign(Array, src)`), or
 /// assigns (`Array = X`): there the name may not be the language's.
 fn globals_shadowed(program: &Program) -> Vec<String> {
@@ -210,15 +256,19 @@ fn globals_shadowed(program: &Program) -> Vec<String> {
             walk::walk_simple_assignment_target(self, it);
         }
     }
-    let names = crate::engine::purity::inert_globals();
+    let names = crate::engine::purity::tracked_globals();
     let mut bound = Bound {
         names: &names,
         found: HashSet::new(),
     };
     bound.visit_program(program);
-    for name in &names {
-        if member_install(program, &[name.to_string()]).is_some() {
-            bound.found.insert(name.to_string());
+    let roots: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    for (root, _) in installs(program, &roots) {
+        match root {
+            Some(root) => {
+                bound.found.insert(root);
+            }
+            None => bound.found.extend(roots.iter().cloned()),
         }
     }
     let mut out: Vec<String> = bound.found.into_iter().collect();
@@ -226,17 +276,12 @@ fn globals_shadowed(program: &Program) -> Vec<String> {
     out
 }
 
-/// The first write of `program` whose receiver is rooted at a name of `roots`
-/// — a name it imports from a specifier the resolver maps to no file, or a
-/// module `const` aliasing a member of one ([`package_aliases`], #404) — the
+/// The writes of `program` into a receiver rooted at a name of `roots` — a
+/// name it imports from a specifier the resolver maps to no file, or a
+/// module `const` aliasing a member of one ([`package_aliases`], #404): the
 /// one way the program shows, in plain sight, that it may make program code
-/// part of a package's export ([`crate::engine::Handover`]): see
-/// [`installs`].
-fn member_install(program: &Program, roots: &[String]) -> Option<MemberInstall> {
-    installs(program, roots).into_iter().next().map(|(_, m)| m)
-}
-
-/// The writes [`member_install`] counts, the first rooted at each name of
+/// part of a package's export ([`crate::engine::Handover`]) — the first
+/// rooted at each name of
 /// `roots` (`Some(root)`) and the first that may be into any receiver
 /// (`None`), in source order. Every form that writes a
 /// member counts — a member write (`p.x = v`, `p[k] = v`, any compound
@@ -559,7 +604,7 @@ impl InstallScan<'_> {
 
 /// The names `stmts` declare themselves — `var`, `let`, `const`, a function,
 /// a class, a TS enum — without entering a nested block or function.
-fn declared(stmts: &[Statement]) -> HashSet<String> {
+pub(crate) fn declared(stmts: &[Statement]) -> HashSet<String> {
     let mut out = HashSet::new();
     for stmt in stmts {
         match stmt {
@@ -578,7 +623,7 @@ fn declared(stmts: &[Statement]) -> HashSet<String> {
 }
 
 /// Every name the declarators of `v` bind.
-fn declarators<'v>(v: &'v VariableDeclaration<'_>) -> impl Iterator<Item = String> + 'v {
+pub(crate) fn declarators<'v>(v: &'v VariableDeclaration<'_>) -> impl Iterator<Item = String> + 'v {
     v.declarations
         .iter()
         .flat_map(|d| d.id.get_binding_identifiers())
@@ -586,7 +631,7 @@ fn declarators<'v>(v: &'v VariableDeclaration<'_>) -> impl Iterator<Item = Strin
 }
 
 /// Every name the parameters `params` bind.
-fn parameters(params: &FormalParameters) -> HashSet<String> {
+pub(crate) fn parameters(params: &FormalParameters) -> HashSet<String> {
     params
         .iter_bindings()
         .flat_map(BindingPattern::get_binding_identifiers)
@@ -1657,6 +1702,15 @@ mod tests {
         ] {
             assert!(facts_of(src).globals_shadowed.is_empty(), "{src}");
         }
+        // A receiver's global (#428), in one scan with the others.
+        assert_eq!(
+            facts_of("String.prototype.replace = f; const Array = 1;").globals_shadowed,
+            ["Array", "String"]
+        );
+        assert_eq!(
+            facts_of("Object.assign(Object.prototype, src);").globals_shadowed,
+            ["Object"]
+        );
     }
 
     /// The names spelled, and whether any name may be an accessor's.

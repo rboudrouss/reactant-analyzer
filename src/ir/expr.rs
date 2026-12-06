@@ -193,10 +193,12 @@ pub enum Converted<'e> {
 }
 
 /// A JSX prop whose function value may be invoked: a native element's `on*`
-/// events and `ref` (the only native props React calls), and any prop a
-/// component receives (the child may call whatever it is given).
+/// events and `ref` (the only native props React calls) and a spread of its
+/// props, whose `on*` members React calls as it calls written ones (#430),
+/// and any prop a component receives (the child may call whatever it is
+/// given).
 pub fn invoked_prop(native: bool, name: &str) -> bool {
-    !native || is_event_prop(name) || name == "ref"
+    !native || is_event_prop(name) || name == "ref" || name.starts_with(SPREAD_KEY_PREFIX)
 }
 
 /// A prop of a package's element that
@@ -744,6 +746,9 @@ pub enum SummaryValue {
     /// object's methods stable, react-router's `navigate` and
     /// `setSearchParams` change with the location outside a data router.
     Navigator { stable: bool },
+    /// A string whose content is unknown: what React's `useId` returns.
+    /// A primitive, so no call of its members is a DOM method (#428).
+    Str,
 }
 
 impl Expr {

@@ -257,9 +257,9 @@ that writes it (see *Cross-file limits*).
   stored under a computed key no literal spells (a closure stored there is walked).
 - `useContext` is unmodelled, so a context value reads ⊤. This is the single largest source of
   analysis limits, 363 sites across the eight corpora [#28](https://github.com/rboudrouss/reactant-analyzer/issues/28).
-- Seven React hooks are unmodelled and emit an Info rather than a summary: `useActionState`,
-  `useOptimistic`, `useTransition`, `useDeferredValue`, `useId`, `useSyncExternalStore`,
-  `useFormStatus` [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
+- Six React hooks are unmodelled and emit an Info rather than a summary: `useActionState`,
+  `useOptimistic`, `useTransition`, `useDeferredValue`, `useSyncExternalStore`,
+  `useFormStatus`; `useId` is a string of unknown content [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
 - Cross-component rules need the parent to be reached top-down. A parent analyzed only intra leaves
   `cross-component-infinite-loop` silent [#20](https://github.com/rboudrouss/reactant-analyzer/issues/20).
 - `server-component-hook` under-reports when any import on the path to a server module is unresolved
@@ -485,7 +485,8 @@ that writes it (see *Cross-file limits*).
   render of every component [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335):
   what a body stores there — the binding itself, or a member of the object it holds — joins
   into it, and escapes, since code the analysis does not see may read it. A call of module code
-  the analysis does not run (a module object's method, a module class's static member, a utility
+  the analysis does not run (a module object's method — but one of an object a program function
+  made, which runs, #422 below —, a module class's static member, a utility
   called where it is not inlined, a function a binding holds), and a value called or handed on
   by a binding's name, may call anything any module binding holds, in its own phase; so may a
   read off a module binding that may run an accessor the analysis does not see (#337). The
@@ -732,21 +733,36 @@ carries an Error.
   `subscribe`) as a long-lived registration [#42](https://github.com/rboudrouss/reactant-analyzer/issues/42). Such a match never reaches Error, and
   neither does a write back that is not on every path of the callback
   [#142](https://github.com/rboudrouss/reactant-analyzer/issues/142).
-- **One `dispatchEvent` anywhere makes every `addEventListener` listener ⊤.** A listener is
+- **A dispatch of an event anywhere makes every listener of that event ⊤.** A listener (an
+  `addEventListener` callback, a host element's `on*` prop, a package hook's listener) is
   event-only (no churn edge) only while no body of the program calls `dispatchEvent`, `emit` on a
   receiver, or an element method that fires events before it returns (`click()`, `focus()`,
-  `blur()`, `requestSubmit()`): a dispatch runs the listeners before it returns, and which listener it reaches
-  is a question of event names and targets the analysis does not resolve (#219). In such a
-  program the fixpoint runs every listener where it is registered, as it runs a timer callback, so
-  the slot a listener writes moves with its writes, a listener passed by name included
+  `blur()`, `requestSubmit()`) that may fire an event it hears: a dispatch runs the listeners
+  before it returns, and which listener it reaches is a question of targets the analysis does not
+  resolve (#219). The events are those the dispatch block below lists (a `focus()` fires the
+  focus events and the blurred control's `change`, never `keydown`, `resize`, `scroll` or
+  `storage`; a `click()` and a `requestSubmit()` what the HTML Standard fires before they return,
+  below [#427](https://github.com/rboudrouss/reactant-analyzer/issues/427); a dispatched value
+  any event), and a listener
+  hears its literal or module-`const` name, any event otherwise
+  [#422](https://github.com/rboudrouss/reactant-analyzer/issues/422). No target is read, so a
+  `window` listener, or one on an element a package renders, is reached by every dispatch of its
+  event. In such a program the fixpoint runs every listener a dispatch may reach where it is
+  registered, as it runs a timer callback, so the slot a listener writes moves with its writes, a
+  listener passed by name included
   [#250](https://github.com/rboudrouss/reactant-analyzer/issues/250). A dispatch
   hidden in an opaque callee is not seen. A dispatching call runs, where it is made and as
   possible writes of that body, every listener of the program its event may reach
   [#277](https://github.com/rboudrouss/reactant-analyzer/issues/277),
   [#407](https://github.com/rboudrouss/reactant-analyzer/issues/407): every host element's `on*`
   prop whatever it holds, in any component (bubbling and capture reach ancestors, a ref handed
-  down reaches a child's element), every `addEventListener` argument and every package hook
-  argument timed as a listener. The target is resolved in one case: a `focus()` or `blur()` on
+  down reaches a child's element), every spread of a host element's props — one listener of any
+  event holding the `on*` members of the spread objects the analysis places, or everything the
+  spread value holds when it does not place every member (an object a hook or a package returns,
+  `{...rest}` of a component's props)
+  [#430](https://github.com/rboudrouss/reactant-analyzer/issues/430) —, every `addEventListener`
+  argument and every package hook argument timed as a listener. The target is resolved in one
+  case: a `focus()` or `blur()` on
   `r.current`, where `r` is a `useRef` the component binds only to its own host elements
   (`ref={r}`, and otherwise only `r.current` reads). Its focus-side events then reach no leaf
   element (no child but text, no spread, no `children`) that is not one of those elements, as
@@ -756,13 +772,84 @@ carries an Error.
   not computed, since code the analysis does not see (a package rendering `children`, a route
   table, MDX) may place any component above another. The event is: a listener hears what it is registered for (an
   `on*` prop the native events React DOM 19.3.1 runs it for — `onChange` hears `change`, `input`
-  and a checkbox's `click` —, an `addEventListener` the literal it names or the string of a
-  module-level `const` of the same file no local binding shadows, any event for any other name:
-  an imported constant, a member of a constant object or `enum` — a package hook's listener any
-  event), and a dispatch fires the focus
-  events and the blurred control's `change` for `focus()` and `blur()`, the one event a
-  `dispatchEvent(new XEvent("x"))` names other than `click`, and any event otherwise (a click's
-  activation behaviour submits, toggles and opens, firing events of its own). React DOM's
+  and a checkbox's `click` —, an `addEventListener` the strings its name argument surely is one
+  of where it is evaluated: a literal, a module `const` of a string in its file or imported, a
+  member of a module object constant the program cannot change, a hook's parameter its inlined
+  call site passes such a value, any event for any other name — a `let`, a parameter of a body
+  the analysis does not inline, a value computed at run time, an element of an array — a package
+  hook's listener any event), and a dispatch fires the focus
+  events and the blurred control's `change` for `focus()` and `blur()` (a focus move scrolls
+  nothing synchronously: CSSOM View's scroll events are pending until the event loop updates the
+  rendering), the one event a `dispatchEvent(new XEvent(name))` names, read as its listener's
+  name is, and for `click()` or a
+  dispatched `click` the `click` and what the activation behaviour of any element kind fires
+  before it returns, the target's kind not being read (HTML Standard: `click()` fires one
+  synthetic `click`, DOM's dispatch runs the activation target's behaviour after the listeners):
+  a checkbox's or radio's `input` and `change`, a form submission's `invalid`, `submit` and
+  `formdata`, a reset's `reset`, a command's `command`, a popover's or dialog's `beforetoggle`
+  and `cancel`, a navigation's `navigate`, `navigateerror`, `abort`, `popstate`,
+  `currententrychange` and `dispose`, and the focus events of a focus move; a `requestSubmit()`
+  the submission's. A `toggle`, a dialog's `close`, a `hashchange`, a file input's `change` and a
+  form's navigation are queued by the Standard, so they run at an event's time. One premise: the
+  Standard leaves a `label`'s activation to the platform, whose engines click its control and may
+  focus it. Any other event name (a key, a pointer, `resize`, `scroll`, `storage`) is fired by no
+  click and no submission. The other DOM methods whose steps fire an event before they return
+  are dispatches of their own events, matched by name on any receiver
+  [#428](https://github.com/rboudrouss/reactant-analyzer/issues/428): `reset()` (`reset`),
+  `submit()` (`formdata`, a dialog's `beforetoggle`, a focus move), `checkValidity()` /
+  `reportValidity()` (`invalid`, a focus move), the popover methods and a dialog's `show()` /
+  `showModal()` (`beforetoggle`, a focus move), `close()` / `requestClose()` (`beforetoggle`,
+  `cancel`, a `CloseWatcher`'s `close`, `readystatechange`, a focus move), `abort()` (an
+  `AbortSignal`'s `abort`, an `XMLHttpRequest`'s or a `FileReader`'s `readystatechange`, `abort`,
+  `loadend`), `open()` / `send()` (an `XMLHttpRequest`'s `readystatechange`, `loadstart`, `load`,
+  `loadend`), `write()` / `writeln()` (`readystatechange`), `stop()`, `print()`, `pushState()` /
+  `replaceState()`, a `Location`'s `assign()` / `replace()` / `reload()`, the Navigation API's
+  `navigate()` / `reload()` / `updateCurrentEntry()` (the navigation events above), and
+  `execCommand()` (`beforeinput`, `input`, `copy`, `cut`, `paste`); a write of a `Location`
+  member that navigates (`href`, `hash`, `search`, `pathname`, …, `window.location = …`) is a
+  navigation too. A call is read by its name last: one the call relation resolves to program bodies
+  runs them; one whose callee is a member a package's registry entry names, off the object that
+  package's hook returned (next's `router.replace()`, react-hook-form's `form.reset()`, SWR's
+  `mutate()`), is that package's documented member, no DOM method. A method is read by its name and its interface: a receiver the names show is the
+  window, the document, its `location`, `history` or `navigation`, or `navigator` and what is
+  read off it, runs only its own interface's method of that name (`window.open()` fires nothing in
+  the document); any other receiver — a prop, a parameter, a value a package returns, a string
+  the analysis cannot prove is one — may be any of them and runs every interface's. A write of a
+  navigating member on any receiver but those is still read as a navigation (`url.pathname = …`
+  on a `new URL()`). Each of these events is fired at a target of one kind — an element (every
+  focus move, a form's, a control's, a popover's or a dialog's events, the editing commands'), the
+  document (`document.open()` / `close()` / `write()`'s `readystatechange`), the window or an
+  object reached from it (`print()`'s events; the navigation's `navigate`, `navigateerror`,
+  `popstate`, `currententrychange`, `dispose`), another target (an `AbortSignal`'s or the
+  navigation signal's `abort`, an `XMLHttpRequest`'s, a `FileReader`'s, a `CloseWatcher`'s
+  events) — and reaches only the listeners on the objects of its path, which DOM's dispatch builds
+  from the target up: an element's ancestors, the document and the window; the document's window;
+  nothing past a window or another target. So a host element's `on*` prop, which React DOM runs
+  from its root container, hears only what is fired at an element (and, at the document, only
+  `onSelect`'s `selectionchange`); a `window.` or `document.` listener, what reaches that object; a
+  listener on a receiver the analysis does not know (a ref, a parameter, a signal), every kind; a
+  function handed to a package's component or hook as a listener, any event at any kind, since the
+  package may register it on any target. A
+  `dispatchEvent` fires at its receiver; `window`, `self`, `globalThis` and `document` are those
+  objects only where nothing the call can see binds the name
+  ([#428](https://github.com/rboudrouss/reactant-analyzer/issues/428)). Two readings stay coarser:
+  whether some body of the program fires an event at all reads a `dispatchEvent`'s receiver as
+  any kind, and the fixpoint's timing of a registered listener reads events, not kinds — sound,
+  and a listener reached that way only by a `dispatchEvent` at another object is still claimed.
+  A receiver surely no DOM object is none of these: a primitive literal, a
+  template literal, a value the analysis knows is a string (`useId()`'s), a number or a boolean, or the
+  language's `Object`, `String`, `Number`, `Boolean`, `JSON`, `Math` or `Reflect` read free, while
+  no file binds that global or writes into it (`"…".replace()`, `Object.assign()`); a string the
+  analysis does not know is one (a translation, a prop) still counts. Whether some body fires a
+  listener's event at all is read off the spelling, before any value is known: there a name bound
+  to a string still counts. A script a `document.write()` runs is
+  code the analysis does not see. Methods
+  whose events the Standards queue — `select()`, a media element's `play()` / `pause()` /
+  `load()`, `postMessage()`, a `WebSocket`'s `close()`, `scrollIntoView()`, `requestFullscreen()`,
+  an `Animation`'s `finish()`, `history.back()` — fire nothing before they return; their
+  listeners then run on a later turn, which the analysis reads as an event's time: a loop through
+  such a queued event is not claimed
+  [#431](https://github.com/rboudrouss/reactant-analyzer/issues/431). React DOM's
   `onChange` table rests on one premise: the engine has the `input` event, which every engine
   React 19 supports has (React DOM takes a polyfill path that runs `onChange` on focus moves and
   keys only where it lacks it). A blurred control's `change` never runs `onChange`: React DOM
@@ -770,7 +857,20 @@ carries an Error.
   recorded. A call the analysis resolves to program bodies alone (a method of an object the
   program builds, named `emit` or `focus`) is no dispatch: it fires events only through a
   dispatch in those bodies, which the walk follows; a method of a module object, which the
-  analysis does not run, stays one. The writes one dispatching call's listeners make are judged
+  analysis does not run, stays one. A module object a program function made is run: `const X =
+  f(…)`, `f` a function of the same file every return of which is an object literal (no spread,
+  accessor or computed key), is that literal, its methods the literal's functions closing over
+  `f`'s own names, which hold any value, and reading the other bindings of `f`'s file as that
+  file binds them, wherever `X` is imported, so `X.m(…)` runs `m`'s body and a dispatch there is seen
+  where `X.m` is called [#422](https://github.com/rboudrouss/reactant-analyzer/issues/422). This
+  holds only where the program cannot have changed the object, read by the names it is used
+  under: no write rooted at `X` or at an import of it, `X` never read as a value nor the receiver
+  of a call of anything but one of its methods, no method reading `this` or assigning what it
+  captures or a binding of its file, `f`'s own code building what the methods capture from builtins alone (no function
+  but the methods, no call), nothing writing `f`, and no namespace of `X`'s file handed on.
+  Anywhere else — an object a function of another file makes, a return through a local name
+  (`const o = {…}; return o`), a member written as a name (`return { emit }`) — `X.m` stays a
+  method of a module object. The writes one dispatching call's listeners make are judged
   one by one and reported as one row of that call, at the call, listing the setters (`dispatch`
   and `setters` in the JSON); an effect's call is one `cross-component-infinite-loop` row. The
   program's test
@@ -1130,8 +1230,29 @@ create(…)` of the program runs `createImpl`'s closure or `createImpl` itself, 
 closure alone (`always-unstable-deps` on a fresh selector) is lost to the join (#384). A package's
 factory leaves a hook the analysis does not see (#51).
 A body inlined from another file reads its free names as its own file binds them (#354): its
-file's module `const`s, and ⊤ for a name it imports, even one the component's file binds to a
-`const` (a `const` imported from another file is ⊤ in every body). The hooks it brings into the
+file's module `const`s, and those its file imports as below, ⊤ for any other name it imports. A
+module `const` of a primitive literal is that value in its file and in every file importing it,
+through barrels. A module `const` initialised by an object literal gives its members
+[#419](https://github.com/rboudrouss/reactant-analyzer/issues/419): a static member chain off it (a
+literal computed key too, a numeric one included) reads what the literal holds there — a primitive (a template without
+substitutions, a negated number included), a string for a template with substitutions, a nested
+object literal of the same shape —, read in its
+file or in a file importing it by name, through barrels; a member written as the name of a
+function of the program that reads no `this` (`show: showNotification`) is that function, run
+where it is called through the constant, in its own file's bindings; a member that is any other
+name, a function literal, an array or a call reads ⊤, as before. It falls back to ⊤ for the whole
+constant when the literal has a spread, an accessor, a computed key or a `__proto__` member at any
+depth, and when the program may change it: a write rooted at the name or at an import of it (a
+namespace member included), in any file; an object of the literal (the constant, or a nested
+object) read as a value (an argument, a right-hand side, a spread, a return, a JSX attribute, a
+computed member with a non-literal key) or used as the receiver of a call, but of a member that is
+such a function; the namespace object of
+its file handed on (`import * as ns` read whole, `import()`, `export * as`). A primitive member
+read as a value, or a string member's method called, hands on a copy. The scan follows scope: a
+name a parameter or a declaration of an enclosing function, block, `catch`, `switch` or loop head
+binds is that local, not the constant; a binding it does not read there (a `var` hoisted out of a
+nested block) leaves the name the constant's (fail closed). A member the literal lacks
+reads `undefined` unless `Object.prototype` may hold it (#340). The hooks it brings into the
 component name the reducers and classes of the file they are written in, or one it imports (#356);
 a name that file does not bind is a reducer or class the analysis does not see, and so is one the
 component's render binds as a local, whatever the hook's file binds it to. A utility a custom hook

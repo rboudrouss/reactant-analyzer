@@ -135,10 +135,12 @@ impl ModuleScope {
         }
     }
 
-    /// The global `name` of the builtin table, read free, is the language's:
-    /// no file of the program binds the name or writes into it (#391).
+    /// The global `name`, read free, is the language's: the files are
+    /// scanned for it ([`crate::engine::purity::tracked_globals`]) and none
+    /// binds the name or writes into it (#391, #428).
     pub fn builtin_global(&self, name: &str) -> bool {
-        !self.globals_shadowed.contains(name)
+        crate::engine::purity::tracked_globals().contains(&name)
+            && !self.globals_shadowed.contains(name)
     }
 
     /// The program's first write into a package import, when it has one
