@@ -296,12 +296,14 @@ limitations page.
 
 **`info` is a limit, or a motif that looks intended.** Behind `--info`: where
 the analysis stopped short, and patterns such as a `useState` seeded from a
-prop named `initial*`. The largest share is a setter handed to a package's
-code (a package's component, a package function's callback): it may loop if
-that code calls it during render, so the default output says how many it does
-not show, and `--info` lists them. A run that hides Info rows never says "no
-issues found": it says the analysis was not exhaustive. A setter handed to
-the program's own code that the analysis does not follow is a Warning.
+prop named `initial*`. The largest share is a setter handed to code the
+analysis does not see (a package's component, a package function's callback)
+or does not follow (an element type it does not resolve, a call past its
+inlining budget): it may loop if that code calls it during render, so the
+default output says how many it does not show, and `--info` lists them. A run
+that hides Info rows never says "no issues found": it says the analysis was
+not exhaustive. `--warn-unfollowed-hand-overs` shows the ones handed to the
+program's own code as Warnings.
 
 ## It runs your render in its head until the values stop moving
 

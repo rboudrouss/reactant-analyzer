@@ -51,7 +51,8 @@ reactant check src/ --ignore-rule derived-state  # all but this one
 | `--rule <name>` | Only report this diagnostic (repeatable), an off-by-default one included. An unknown name exits with code 2. |
 | `--ignore-rule <name>` | Suppress this diagnostic (repeatable). |
 | `--rule-option <rule>:<key>=<value>` | Set an option of a rule (repeatable), e.g. `--rule-option state-lifted-too-high:minDepth=2`. Beats the config's value for the same key. `reactant explain <rule>` lists what a rule accepts; an unknown key or an out-of-range value exits with code 2. |
-| `--info` | Also display `Info` diagnostics (known analysis limits: widening, recursion cutoff, unknown hooks, a setter handed to a package's code; and patterns that look intentional: a seed-once prop name, a cheap pure initializer), plus, per shown component, the applicable checks that ran and found nothing (`verified: …`) or, where the analysis was truncated, the count withheld (`suspended: …`). See [The assurance channel](#the-assurance-channel---info). |
+| `--info` | Also display `Info` diagnostics (known analysis limits: widening, recursion cutoff, unknown hooks, a setter handed to code the analysis does not see or does not follow; and patterns that look intentional: a seed-once prop name, a cheap pure initializer), plus, per shown component, the applicable checks that ran and found nothing (`verified: …`) or, where the analysis was truncated, the count withheld (`suspended: …`). See [The assurance channel](#the-assurance-channel---info). |
+| `--warn-unfollowed-hand-overs` | Show a setter handed to **program code the analysis does not follow** (an element type it does not resolve, a call past the inlining budget, a builtin it does not model) as a Warning instead of an Info; a setter handed to a package's code stays an Info. Off by default, stated in the output when on (config: `warnUnfollowedHandOvers`). See [Hand-overs](#hand-overs-to-code-the-analysis-does-not-see-or-follow). |
 | `--show-clean` | Show components with no findings (hidden by default). Without it, a trailing note reports how many clean components were hidden. |
 | `--trace` | Show each finding's witness chain (ADR-019): typed `→` steps explaining why the rule fired (e.g. `` `loadPrefs` resolves to an import from ./prefs.ts `` → `` `fetch` has side effects ``). Steps pointing into another file (cross-file inlining) show `file:line:col`. Capped at 8 steps (`… n more step(s)`). Hidden by default; a finding with steps shows a `(N trace step(s), rerun with --trace)` hint instead. `json` output always includes the chain. |
 | `--entry <names>` | Explicit root components. Repeatable or comma-separated (`--entry Foo,Bar`). On a name collision across files, use the qualified `Foo@path` form the output prints. A name matching no component is a usage error (exit 2). |
@@ -99,7 +100,8 @@ degrades to defaults. CLI flags beat config values.
     "missing-deps": "on"                         // off by default, shown here
   },
   // check-flag equivalents (camelCase): entry, excludeDirs, followImports,
-  // allRoots, failOn, project, format, info, showClean, trace
+  // allRoots, failOn, project, format, info, showClean, trace,
+  // warnUnfollowedHandOvers
   "failOn": "error",
   "assumptions": { "plainObjectsRunNoAccessor": true }   // see Assumptions
 }
@@ -397,6 +399,7 @@ path from an entry leaves that subtree unclassified.
   "summary": {
     "errors": 0, "warnings": 1, "infos": 0,
     "hidden_infos": 0, "hidden_hand_overs": 0, "hidden_hand_over_setters": 0,
+    "hidden_package_hand_overs": 0, "hidden_package_hand_over_setters": 0,
     "components_analyzed": 5, "exit_code": 1
   }
 }
@@ -436,9 +439,11 @@ Semantics:
   inlined hook/utility. `message` is the rendered prose (same text as
   `--trace`).
 - `setters`: present only on a `setter-in-render` or `cross-setter-in-render`
-  row that says setters are "handed to a callee … with no timing summary" (a
-  `warning`) or "handed to package code the analysis does not see" (an `info`,
-  a limit of the analysis, listed under `--info`):
+  row that says setters are "handed to code of the program the analysis does
+  not follow" or "handed to package code the analysis does not see" (both an
+  `info`, a limit of the analysis, listed under `--info`; the first is a
+  `warning` under `--warn-unfollowed-hand-overs`, and says "handed to a callee
+  … with no timing summary"):
   every setter that hand-over carries, where the message names the first
   three and counts the rest. One statement of a component that hands setters
   to code the analysis does not see is one row, not one per setter and per
@@ -482,7 +487,12 @@ Semantics:
   would count them; it is `0` under `--info` *(added by #394)*.
   `summary.hidden_hand_overs` and `summary.hidden_hand_over_setters` are, of
   those, the hand-over rows of `setter-in-render` / `cross-setter-in-render`
-  (setters handed to package code) and the setters they list. The human output
+  (setters handed to code the analysis does not see or does not follow) and the
+  setters they list; `summary.hidden_package_hand_overs` and
+  `summary.hidden_package_hand_over_setters` are, of those, the rows (and
+  setters) whose code is a package's, the others being the program's, which
+  `--warn-unfollowed-hand-overs` shows as Warnings. A top-level
+  `warn_unfollowed_hand_overs: true` is present only when that option is on. The human output
   of a run that shows no Error nor Warning but hid Info rows ends with "no
   errors or warnings, but the analysis is not exhaustive: it met N limit(s),
   …" rather than "no issues found", which only a run with no Info row prints.
@@ -629,18 +639,40 @@ analysis, ends with the clean bill:
 ```
 
 A run with no Error nor Warning that did meet one — an Info row, shown under
-`--info` or hidden without it, a setter handed to package code included —
-says so instead of the tick (#394):
+`--info` or hidden without it, a setter handed to code the analysis does not see
+or does not follow included — says so instead of the tick (#394, #480):
 
 ```
 ⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 1 limit(s),
-   1 setter(s) handed to package code the analysis does not see (1 site(s)); rerun with --info
-   to list them.
+   1 setter(s) handed to code the analysis does not follow (1 site(s)); rerun with --info
+   to list them (--warn-unfollowed-hand-overs shows the ones in program code as warnings).
 ```
 
 With findings shown, the line under the summary counts what `--info` would
-add: `   1 setter(s) handed to package code the analysis does not see (1
-site(s)) is not shown, rerun with --info to list them`.
+add: `   2 setter(s) handed to code the analysis does not follow (2 site(s), 1 of
+them in package code) are not shown, rerun with --info to list them`.
+
+#### Hand-overs to code the analysis does not see or follow
+
+A setter passed to a callee the analysis has no timing summary for may run
+during render, which would loop. There are two kinds of such callee, and
+both are Infos (a limit of the analysis, hidden without `--info` and counted
+in the summary, which then does not print the green tick):
+
+- **package code**, which the analysis does not see: `<Dialog onOpenChange={setOpen}>`
+  of a library, a library function called with the setter;
+- **code of your program the analysis does not follow**: an element whose type
+  it does not resolve, a call past the inlining budget, a builtin it does not
+  model, a callee that is a value it cannot resolve.
+
+If that code runs the setter only from event handlers, there is nothing to
+fix. `--warn-unfollowed-hand-overs` (config: `warnUnfollowedHandOvers`) shows
+the second kind as Warnings, which `--fail-on warning` then fails on; the
+first kind stays an Info, and the output says that the option is on. An
+effect that loops through such a callee is still an `infinite-loop` Warning
+whatever the option says. The JSON summary counts both kinds
+(`hidden_hand_overs`) and, of them, the package ones
+(`hidden_package_hand_overs`).
 
 A run that did **not** never prints it, because "no issues found" is a claim
 about the code and the analyzer may only make it about code it actually read:
