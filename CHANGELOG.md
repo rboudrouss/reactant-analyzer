@@ -389,6 +389,17 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A top-level binding the program assigns again (`let W = () => …; W = Loud`,
+  `let W = memo(Quiet); W = Loud`, a utility or class reassigned before it is
+  called or constructed) was read as the function it is initialised with: the
+  element or call ran that body while the program runs another, and a loop
+  was missed. It is code the analysis does not see; assigning a same-named
+  local leaves it as it is (#464).
+- The statements after a nested call inside an inlined utility or hook
+  (`outer() { inner(); other(set); }`) are still the wrapper's: their calls
+  resolved through the component's file, a same-named function of that file
+  or none, and a loop was missed or an Error reported on a program React
+  settles (#463).
 - A handler a listener calls, inside a closure a handed literal holds
   (`columns={[{ render: (u) => <button onClick={() => edit(u)} /> }]}`), is
   that listener's write: it was read as called by the literal's receiver at
