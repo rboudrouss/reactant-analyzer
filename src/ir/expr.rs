@@ -746,6 +746,9 @@ pub enum SummaryValue {
     /// object's methods stable, react-router's `navigate` and
     /// `setSearchParams` change with the location outside a data router.
     Navigator { stable: bool },
+    /// A string whose content is unknown: what React's `useId` returns.
+    /// A primitive, so no call of its members is a DOM method (#428).
+    Str,
 }
 
 impl Expr {

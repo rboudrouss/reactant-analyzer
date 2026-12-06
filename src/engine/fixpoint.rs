@@ -2259,14 +2259,16 @@ fn is_marker(expr: &Expr, label: HookLabel) -> bool {
 }
 
 /// Map a `StateValue` returned by `HookSummary::summarize` to the coarse `SummaryValue`
-/// enum that lives in `ir` (no circular dep).  Only three distinctions matter for rules:
-/// stable reference, unstable reference, or unknown (⊤).
+/// enum that lives in `ir` (no circular dep): a stable reference, an unstable
+/// reference, a string, or unknown (⊤).
 fn state_value_to_summary_value(v: StateValue) -> SummaryValue {
     use crate::domains::impls::Stability;
     if v == StateValue::reference(Stability::Stable) {
         SummaryValue::StableRef
     } else if v.is_unstable_reference_only() {
         SummaryValue::UnstableRef
+    } else if v == StateValue::str_top() {
+        SummaryValue::Str
     } else {
         SummaryValue::Top
     }

@@ -77,6 +77,7 @@ impl SummaryRegistry {
     pub fn new_with_common() -> Self {
         let mut r = Self::new();
         r.register_for_package("react", Box::new(EffectEventSummary));
+        r.register_for_package("react", Box::new(IdSummary));
         r.register_many_for_package("@tanstack/react-query", TANSTACK_HOOKS);
         r.register_many_for_package("react-router-dom", REACT_ROUTER_HOOKS);
         r.register_many_for_package("react-router", REACT_ROUTER_HOOKS);
@@ -251,6 +252,20 @@ impl HookSummary for EffectEventSummary {
     }
     fn summarize(&self, _args: &[StateValue]) -> StateValue {
         StateValue::reference(crate::domains::impls::Stability::PerRender)
+    }
+}
+
+/// React's `useId`: a string — `mountId` concatenates it and stores it as
+/// the hook's state, `updateId` returns that state (react-dom 19.3.1
+/// `cjs/react-dom-client.development.js:9431-9450`).
+struct IdSummary;
+
+impl HookSummary for IdSummary {
+    fn name(&self) -> &str {
+        "useId"
+    }
+    fn summarize(&self, _args: &[StateValue]) -> StateValue {
+        StateValue::str_top()
     }
 }
 
@@ -661,6 +676,15 @@ mod tests {
         // summary would silence it (#28).
         let r = SummaryRegistry::new_with_common();
         assert!(!r.contains("useContext", Some("react")));
+    }
+
+    /// React's `useId` returns a string (#27, #428).
+    #[test]
+    fn use_id_is_a_string() {
+        let r = SummaryRegistry::new_with_common();
+        let summary = r.get("useId", Some("react")).expect("useId");
+        assert_eq!(summary.summarize(&[]), StateValue::str_top());
+        assert!(!r.contains("useId", Some("preact")));
     }
 
     #[test]

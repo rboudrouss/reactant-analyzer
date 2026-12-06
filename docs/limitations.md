@@ -251,9 +251,9 @@ that writes it (see *Cross-file limits*).
   stored under a computed key no literal spells (a closure stored there is walked).
 - `useContext` is unmodelled, so a context value reads ⊤. This is the single largest source of
   analysis limits, 363 sites across the eight corpora [#28](https://github.com/rboudrouss/reactant-analyzer/issues/28).
-- Seven React hooks are unmodelled and emit an Info rather than a summary: `useActionState`,
-  `useOptimistic`, `useTransition`, `useDeferredValue`, `useId`, `useSyncExternalStore`,
-  `useFormStatus` [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
+- Six React hooks are unmodelled and emit an Info rather than a summary: `useActionState`,
+  `useOptimistic`, `useTransition`, `useDeferredValue`, `useSyncExternalStore`,
+  `useFormStatus`; `useId` is a string of unknown content [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
 - Cross-component rules need the parent to be reached top-down. A parent analyzed only intra leaves
   `cross-component-infinite-loop` silent [#20](https://github.com/rboudrouss/reactant-analyzer/issues/20).
 - `server-component-hook` under-reports when any import on the path to a server module is unresolved
@@ -827,7 +827,7 @@ carries an Error.
   any kind, and the fixpoint's timing of a registered listener reads events, not kinds — sound,
   and a listener reached that way only by a `dispatchEvent` at another object is still claimed.
   A receiver surely no DOM object is none of these: a primitive literal, a
-  template literal, a value the analysis knows is a string, a number or a boolean, or the
+  template literal, a value the analysis knows is a string (`useId()`'s), a number or a boolean, or the
   language's `Object`, `String`, `Number`, `Boolean`, `JSON`, `Math` or `Reflect` read free, while
   no file binds that global or writes into it (`"…".replace()`, `Object.assign()`); a string the
   analysis does not know is one (a translation, a prop) still counts. Whether some body fires a

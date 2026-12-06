@@ -371,6 +371,7 @@ fn summary_value(sv: &crate::ir::expr::SummaryValue) -> StateValue {
                 StateValue::top()
             }
         }
+        crate::ir::expr::SummaryValue::Str => StateValue::str_top(),
     }
 }
 

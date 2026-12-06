@@ -390,6 +390,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   object was read as changed by its own callbacks' parameter, so
   `notifications.show()` was a dialog's `show()`: those dispatch rows go
   (#419, #422).
+- React's `useId()` is a string, as React builds it: its `.replace()` is the
+  string method, no longer a `Location`'s navigation firing events during
+  the render (`useId(…).replace()` in twenty's charts) (#27, #428).
 - An inlined body (a utility, a custom hook, a styled interpolation) that
   binds no `arguments` and no rest parameter is no longer said to hand its
   extra arguments to code the analysis does not see: they are evaluated and
