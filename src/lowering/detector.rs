@@ -52,7 +52,8 @@ pub(crate) type DefaultHandler = for<'a> fn(
 /// arrow or function expression — or, with `wrappers`, to one of React's
 /// wrappers around one (`const X = memo(() => …)`, #64) —, and named exports
 /// of either; `export default` goes through `default` (the detectors differ on
-/// it).
+/// it). A name the program assigns is left out: its binding may hold another
+/// function when it is rendered or called (#464).
 pub(crate) fn detect_fns<'a>(
     program: &'a Program<'a>,
     classify: Classify,
@@ -83,6 +84,8 @@ pub(crate) fn detect_fns<'a>(
             _ => {}
         }
     }
+    let assigned = super::jsx_scope::module_assignments(program);
+    out.retain(|c| !assigned.contains(&c.name));
     out
 }
 

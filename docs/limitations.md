@@ -213,12 +213,14 @@ that writes it (see *Cross-file limits*).
   may call in turn [#425](https://github.com/rboudrouss/reactant-analyzer/issues/425). A closure one
   of those only creates or captures runs where it flows: called by its body, handed on, returned,
   or put on an element [#453](https://github.com/rboudrouss/reactant-analyzer/issues/453). An
-  element handed to code the analysis does not see is read as mounted, not opened: that code does
-  not read `element.props.onClick` and call it. So a host element's `on*` handler there is that
-  element's listener, and a component element's props are its own analysis's, which runs past the
-  inlining budget too [#460](https://github.com/rboudrouss/reactant-analyzer/issues/460). Missed: a
-  library that calls a child's handler prop itself outside an event (a `cloneElement` wrapper
-  that invokes `props.onClick` in an effect or while it renders).
+  element is read as mounted, never opened: no code given it reads `element.props`. So a host
+  element's `on*` handler is that element's listener, and a component element's props are its own
+  analysis's, which runs past the inlining budget too
+  [#460](https://github.com/rboudrouss/reactant-analyzer/issues/460). Missed: code that reads a
+  child element's props and calls a handler there while it renders or in an effect — a component
+  the analysis runs (`props.children.props.onClick()`), one it does not resolve (a member element,
+  a `cloneElement` wrapper with no JSX of its own), a package's, a callee it does not follow
+  [#465](https://github.com/rboudrouss/reactant-analyzer/issues/465).
 - **What a custom hook returns reaches the caller.** A setter, a slot value or a closure a hook
   returns in a literal (`return [v, setV]`, `return { v, setV, inc }`) is the caller's own alias
   of it once the hook is spliced (#185). Any other shape reaches the caller through the values
@@ -1310,7 +1312,14 @@ model, which is not planned (#178, same footing as #63 and #65). A function is a
 component when its name is one a JSX element may render by name (not a
 lowercase ASCII first letter: `Item`, `_Item`, `$item`, #410) and its body
 creates JSX anywhere, calls a hook outside a nested function, or carries a
-component return type.
+component return type. A top-level binding the program assigns (`=`, a
+compound or logical assignment, `++`, a destructuring or `for … of` target,
+in any function, where no inner scope binds the name) is not the function or
+class it is initialised with: no component, hook, utility or class body,
+through a wrapper or not, and its elements and calls are code the analysis
+does not see. An assignment to a same-named local, a parameter or a `catch`
+binding is that binding's
+[#464](https://github.com/rboudrouss/reactant-analyzer/issues/464).
 
 React's wrappers are followed [#64](https://github.com/rboudrouss/reactant-analyzer/issues/64):
 a function written inside `memo(…)` or `forwardRef(…)` (nested ones too, `memo(forwardRef(…))`,
