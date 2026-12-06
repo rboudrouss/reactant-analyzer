@@ -171,9 +171,10 @@ impl<'a> Scan<'a, '_> {
             };
             if write {
                 let member = match self.stack.iter().rev().take(2).collect::<Vec<_>>()[..] {
-                    [AstKind::StaticMemberExpression(m), AstKind::AssignmentExpression(a)]
-                        if m.object.span() == id.span && a.left.span() == m.span =>
-                    {
+                    [
+                        AstKind::StaticMemberExpression(m),
+                        AstKind::AssignmentExpression(a),
+                    ] if m.object.span() == id.span && a.left.span() == m.span => {
                         vec![m.property.name.to_string()]
                     }
                     _ => Vec::new(),

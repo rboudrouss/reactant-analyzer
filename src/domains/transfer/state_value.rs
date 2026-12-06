@@ -900,8 +900,13 @@ fn eval_provider(
         .as_ref()
         .map(|s| ctx.heap.reachable(s.ids.iter().copied()))
         .unwrap_or_default();
-    ctx.query
-        .provide(context, span, &EnvVal::located(sites.clone(), val.clone()), held);
+    ctx.query.provide(
+        context,
+        ctx.component,
+        span,
+        &EnvVal::located(sites.clone(), val.clone()),
+        held,
+    );
     let mut setters: Vec<(ComponentId, crate::ir::types::HookLabel)> =
         val.setters().into_iter().collect();
     if let Some(sites) = &sites {

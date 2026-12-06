@@ -569,9 +569,14 @@ that writes it (see *Cross-file limits*).
   over an import may re-run the effect, a Warning on an effect that writes state, while
   `[JSON.stringify(filters)]` moves with `filters` alone
   [#224](https://github.com/rboudrouss/reactant-analyzer/issues/224). So may the result of a hook
-  the analysis cannot see into, and a context value it cannot pin to its provider: either may be a
+  the analysis cannot see into, and a context value it cannot pin to its providers: either may be a
   new reference at every render (a package hook returning a fresh object per call loops), so
-  `[useThing()]` or `[useContext(Ctx)]` is a possible re-run at every render, a Warning. Only a
+  `[useThing()]` or `[useContext(Ctx)]` is a possible re-run at every render, a Warning. A context
+  only the program provides moves when a provider of it renders: with every slot and the props of
+  each component that builds one, when that component calls no hook the analysis does not see
+  into, reads no context and is reached from a root
+  [#423](https://github.com/rboudrouss/reactant-analyzer/issues/423); with any slot of the provider,
+  whichever member the dep reads. Only a
   hook summary that pins the result keeps it held: a router hook's held value is a read of the
   store, which re-runs the effect when a body writes it (see *Library stores* above,
   [#294](https://github.com/rboudrouss/reactant-analyzer/issues/294),

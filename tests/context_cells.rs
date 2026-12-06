@@ -122,7 +122,10 @@ fn any_other_use_opens_it() {
 fn a_barrel_names_the_same_context() {
     let v = vec![
         ("/p/ctx.tsx", PROVIDER.to_string()),
-        ("/p/index.ts", "export { Ctx } from \"./ctx\";\n".to_string()),
+        (
+            "/p/index.ts",
+            "export { Ctx } from \"./ctx\";\n".to_string(),
+        ),
         (
             "/p/consumer.tsx",
             r#"
@@ -201,5 +204,47 @@ export function App() {
     assert!(
         app.iter().any(|c| c.contains("handed to a callee")),
         "{app:?}"
+    );
+}
+
+/// A dep read from the context moves when a provider of it renders (#423):
+/// with the slots and the props of the component that builds it. A write of
+/// the consumer's own state moves neither.
+#[test]
+fn a_context_dep_moves_when_a_provider_renders() {
+    let consumer = |write: &str| {
+        format!(
+            r#"
+import {{ createContext, useContext, useEffect, useState }} from "react";
+const Ctx = createContext({{ items: [] as number[] }});
+function Provider({{ n, children }}: {{ n: number; children: any }}) {{
+  return <Ctx.Provider value={{{{ items: [n] }}}}>{{children}}</Ctx.Provider>;
+}}
+function Consumer({{ onBump }}: {{ onBump: () => void }}) {{
+  const {{ items }} = useContext(Ctx);
+  const [local, setLocal] = useState<number[]>([]);
+  useEffect(() => {{
+    {write};
+  }}, [items]);
+  return <p>{{local.length}}</p>;
+}}
+export function App() {{
+  const [n, setN] = useState(0);
+  return <Provider n={{n}}><Consumer onBump={{() => setN((k) => k + 1)}} /></Provider>;
+}}
+"#
+        )
+    };
+    let own = consumer("setLocal(items.map((x) => x * 2))");
+    assert_eq!(
+        claims(&[("/p/app.tsx", own.as_str())], "Consumer"),
+        Vec::<String>::new()
+    );
+    let parent = consumer("onBump()");
+    let rows = claims(&[("/p/app.tsx", parent.as_str())], "Consumer");
+    assert!(
+        rows.iter()
+            .any(|c| c.starts_with("cross-component-infinite-loop")),
+        "{rows:?}"
     );
 }

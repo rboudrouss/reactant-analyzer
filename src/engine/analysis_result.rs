@@ -273,6 +273,10 @@ pub struct AnalysisResult<D: AbstractDomain> {
     /// The effects and memos a dep of which may move with the props, beside
     /// the rows: the churn graph's props node is among their triggers (#207).
     pub effect_props: std::collections::HashSet<HookLabel>,
+    /// The effects and memos a dep of which is read from a context that
+    /// moves only when a provider renders, with the components that build
+    /// the providers: the props node of each is among their triggers (#423).
+    pub effect_providers: HashMap<HookLabel, std::collections::BTreeSet<crate::ir::ComponentId>>,
     /// Number of outer fixpoint iterations before convergence.  Useful for
     /// --verbose output and for Info diagnostics about analysis depth.
     pub iterations: usize,

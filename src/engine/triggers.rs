@@ -45,7 +45,7 @@ use crate::{
         store::STORE_SLOT,
     },
     ir::{
-        ComponentId, QualifiedSlot,
+        ComponentId, ContextId, QualifiedSlot,
         bindings::{binding_of, must_slot_read},
         cfg::{CFG, Terminator},
         expr::{Expr, mutation_receiver},
@@ -144,6 +144,11 @@ pub(crate) struct EffectTriggers {
     /// reference whose change the domain cannot bound, computed from a prop
     /// (#207). The churn graph's props node is among their triggers.
     pub props: HashSet<HookLabel>,
+    /// The effects a dep of which is read from a context that moves only
+    /// when a provider of it renders (#423), with the components that build
+    /// those providers: the props node of each is among their triggers, as
+    /// each of its slots is a row.
+    pub providers: HashMap<HookLabel, BTreeSet<ComponentId>>,
 }
 
 /// Every trigger row and re-run class of `component`'s effects and memos. `eval`
@@ -152,12 +157,13 @@ pub(crate) struct EffectTriggers {
 /// bound before the memo store is recomputed and reads as a stale ⊤.
 /// `sources` is what each element of each effect's or memo's deps list may be
 /// computed from (`RenderDeps::effect_deps`).
-pub(crate) fn collect_effect_triggers(
+pub(crate) fn collect_effect_triggers<'m>(
     component: ComponentId,
     render_cfg: &CFG,
     hooks: &[HookEntry],
     memo: &MemoStore<StateValue>,
     sources: &BTreeMap<HookLabel, Vec<Deps>>,
+    movers: &dyn Fn(&ContextId) -> Option<&'m crate::engine::contexts::Movers>,
     mut eval: impl FnMut(&Expr) -> StateValue,
 ) -> EffectTriggers {
     let memo_vals: HashMap<Var, HookLabel> = must_memo_vals(render_cfg, &[]);
@@ -165,6 +171,7 @@ pub(crate) fn collect_effect_triggers(
         rows: Vec::new(),
         reruns: HashMap::new(),
         props: HashSet::new(),
+        providers: HashMap::new(),
     };
     let mut refs_move: HashMap<(HookLabel, bool), bool> = HashMap::new();
     for hook in hooks {
@@ -284,14 +291,18 @@ pub(crate) fn collect_effect_triggers(
                 // store (ADR-046): a row on the store slot, which moves when a
                 // body writes it. A source a function value only captures is
                 // not read here: the function's identity, not the cell, is
-                // compared.
+                // compared. A context the program alone provides moves when a
+                // provider of it renders with another value, and its builder
+                // renders only when its slots or its props move (#423): those
+                // are the triggers.
                 if src.top
                     || (src.impure && call_may_differ(&val, |_| true, true))
                     || src.set.iter().any(|s| {
                         !src.captured.contains(s)
                             && match s {
                                 Source::Ref(l) => moving_ref(*l),
-                                Source::Hook(_) | Source::Module(_) | Source::Context(_) => true,
+                                Source::Hook(_) | Source::Module(_) => true,
+                                Source::Context(id) => movers(id).is_none(),
                                 _ => false,
                             }
                     })
@@ -303,6 +314,18 @@ pub(crate) fn collect_effect_triggers(
                     Source::Store => Some(STORE_SLOT),
                     _ => None,
                 }));
+                for s in src.set.iter().filter(|s| !src.captured.contains(*s)) {
+                    let Source::Context(id) = s else {
+                        continue;
+                    };
+                    let Some(by) = movers(id) else {
+                        continue;
+                    };
+                    for (owner, labels) in by {
+                        slots.extend(labels.iter().map(|l| (*owner, *l)));
+                        out.providers.entry(*label).or_default().insert(*owner);
+                    }
+                }
                 // What a prop is computed from lives in a parent, which may
                 // re-render this one with new props (`p={n % 2}`): the props
                 // themselves are the trigger.

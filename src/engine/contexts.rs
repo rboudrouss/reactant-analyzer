@@ -26,14 +26,14 @@
 //! analysis does not see (`Members::unseen`).
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::domains::{
     AbstractDomain, StateValue,
     impls::{SetterVal, Stability},
     stores::{EnvVal, Heap, HeapValue},
 };
-use crate::ir::{ContextId, SourceRange, expr::Prim};
+use crate::ir::{ComponentId, ContextId, SourceRange, expr::Prim, types::HookLabel};
 
 /// The closed contexts of the program (#28).
 #[derive(Debug, Clone, Default)]
@@ -93,10 +93,15 @@ pub struct ContextCell {
     pub heap: Heap,
 }
 
+/// The components that build a context's provider elements, each with its
+/// slots (#423).
+pub type Movers = BTreeMap<ComponentId, Vec<HookLabel>>;
+
 /// One evaluation of a provider element.
 #[derive(Debug, Clone)]
 struct Provided {
     context: ContextId,
+    component: ComponentId,
     at: Option<SourceRange>,
     val: EnvVal<StateValue>,
     heap: Heap,
@@ -109,6 +114,13 @@ pub struct ContextCells {
     cells: OnceCell<HashMap<ContextId, ContextCell>>,
     /// The provider elements the filling analyses evaluate.
     sink: RefCell<Option<Vec<Provided>>>,
+    /// Per context, the components that build its provider elements, each
+    /// with its slots, when every one of them renders only when a slot of
+    /// its own or its props move (#423).
+    movers: OnceCell<HashMap<ContextId, Movers>>,
+    /// The components the program's analysis reaches top down: those whose
+    /// props node the component tree places.
+    placed: OnceCell<HashSet<ComponentId>>,
 }
 
 impl ContextCells {
@@ -116,6 +128,24 @@ impl ContextCells {
     /// a context read as before.
     pub fn cell(&self, id: &ContextId) -> Option<&ContextCell> {
         self.cells.get()?.get(id)
+    }
+
+    /// When a read of context `id` moves (#423): when a provider of it
+    /// renders with another value, which happens only when a slot of the
+    /// component that builds it moves, or its props do — each such
+    /// component with its slots. `None` when some such component may render
+    /// for another reason (a hook the analysis does not see into, a
+    /// context it reads), or is rendered by code the analysis does not
+    /// place.
+    pub fn movers(&self, id: &ContextId) -> Option<&Movers> {
+        let movers = self.movers.get()?.get(id)?;
+        let placed = self.placed.get()?;
+        movers.keys().all(|c| placed.contains(c)).then_some(movers)
+    }
+
+    /// The components the analysis reached top down.
+    pub fn place(&self, reached: HashSet<ComponentId>) {
+        let _ = self.placed.set(reached);
     }
 
     /// Is an element providing context `id` one only the program reads: a
@@ -138,6 +168,7 @@ impl ContextCells {
     pub fn provide(
         &self,
         context: &ContextId,
+        component: ComponentId,
         at: Option<SourceRange>,
         val: &EnvVal<StateValue>,
         heap: Heap,
@@ -145,6 +176,7 @@ impl ContextCells {
         if let Some(sink) = self.sink.borrow_mut().as_mut() {
             sink.push(Provided {
                 context: context.clone(),
+                component,
                 at,
                 val: val.clone(),
                 heap,
@@ -153,8 +185,14 @@ impl ContextCells {
     }
 
     /// Fill the cells from what was recorded: one for each closed context
-    /// every provider element of which was evaluated.
-    pub fn fill(&self, contexts: &ProgramContexts) {
+    /// every provider element of which was evaluated. `renders` says, of
+    /// each component the filling analysed, its slots when it renders only
+    /// when one of them or its props move.
+    pub fn fill(
+        &self,
+        contexts: &ProgramContexts,
+        renders: &HashMap<ComponentId, Option<Vec<HookLabel>>>,
+    ) {
         let provided = self.sink.borrow_mut().take().unwrap_or_default();
         let mut seen: HashMap<&ContextId, BTreeSet<SourceRange>> = HashMap::new();
         for p in &provided {
@@ -163,24 +201,33 @@ impl ContextCells {
             }
         }
         let mut cells = HashMap::new();
+        let mut movers = HashMap::new();
         for (id, closed) in &contexts.closed {
-            let complete = seen
-                .get(id)
-                .map_or(closed.providers.is_empty(), |at| {
-                    closed.providers.is_subset(at)
-                });
+            let complete = seen.get(id).map_or(closed.providers.is_empty(), |at| {
+                closed.providers.is_subset(at)
+            });
             if !complete {
                 continue;
             }
             let mut val = EnvVal::Val(closed.default_value());
             let mut heap = Heap::new();
+            let mut by: Option<Movers> = Some(BTreeMap::new());
             for p in provided.iter().filter(|p| p.context == *id) {
                 val = val.join(&p.val);
                 heap = heap.join(&p.heap);
+                by = by.and_then(|mut by| {
+                    let slots = renders.get(&p.component).cloned().flatten()?;
+                    by.insert(p.component, slots);
+                    Some(by)
+                });
+            }
+            if let Some(by) = by {
+                movers.insert(id.clone(), by);
             }
             cells.insert(id.clone(), read_elsewhere(val, heap));
         }
         let _ = self.cells.set(cells);
+        let _ = self.movers.set(movers);
     }
 }
 

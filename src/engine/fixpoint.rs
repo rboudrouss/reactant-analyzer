@@ -1158,6 +1158,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         effect_triggers: Vec::new(),
         effect_reruns: HashMap::new(),
         effect_props: Default::default(),
+        effect_providers: Default::default(),
         iterations: iteration,
         heap,
         calls: std::sync::Arc::new(calls),
@@ -1342,6 +1343,7 @@ fn compute_relations(
             &result.hooks,
             &result.memo_store,
             &sources,
+            &|id| program.contexts.movers(id),
             |e| {
                 crate::engine::eval::eval_in_stores(
                     e,
@@ -1357,6 +1359,7 @@ fn compute_relations(
     result.effect_triggers = relation.rows;
     result.effect_reruns = relation.reruns;
     result.effect_props = relation.props;
+    result.effect_providers = relation.providers;
     heard
 }
 
@@ -1445,6 +1448,9 @@ fn fill_context_cells(
 ) {
     let closed = program.modules.contexts();
     program.contexts.start_filling();
+    // What re-renders each: its slots, when no hook it calls is one the
+    // analysis does not see into and it reads no context; its props.
+    let mut renders: HashMap<ComponentId, Option<Vec<HookLabel>>> = HashMap::new();
     if !closed.is_empty() {
         let mut ids: Vec<ComponentId> = registry
             .table()
@@ -1460,7 +1466,7 @@ fn fill_context_cells(
             let Some(ir) = registry.ir_of(id) else {
                 continue;
             };
-            analyze_component_impl(
+            let result = analyze_component_impl(
                 ir.clone(),
                 id,
                 &StateValueTransfer,
@@ -1471,9 +1477,22 @@ fn fill_context_cells(
                 program,
                 Some(hooks),
             );
+            let slots = result
+                .hooks
+                .iter()
+                .all(|h| !matches!(h, HookEntry::Custom { .. }))
+                .then(|| {
+                    result
+                        .hooks
+                        .iter()
+                        .filter(|h| matches!(h, HookEntry::State { .. }))
+                        .map(HookEntry::label)
+                        .collect()
+                });
+            renders.insert(id, slots);
         }
     }
-    program.contexts.fill(closed);
+    program.contexts.fill(closed, &renders);
 }
 
 /// May `comp` write an element providing a closed context, in its bodies or
@@ -1736,6 +1755,7 @@ pub fn analyze_program_defining(
     // edges and would otherwise be indistinguishable from genuine roots (#110).
     let phase1_reached: std::collections::HashSet<ComponentId> =
         results.borrow().keys().copied().collect();
+    program.contexts.place(phase1_reached.clone());
 
     // Phase 2: analyze unreached components (props=⊤, intra only). Skip
     // those already in `results` inter-component pass inserted precise results.

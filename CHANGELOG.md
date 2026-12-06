@@ -119,6 +119,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   reads from it and calls while rendering or in an effect is claimed at that
   consumer. A context used any other way (`use(Ctx)`, `<Ctx.Consumer>`, handed
   as a value) keeps the reading before (#28).
+- A dependency computed from such a context is no longer "may differ at any
+  render without a state change": it moves when a provider of it renders, with
+  the slots and the props of the components that build its providers, when
+  those render for no other reason (#423).
 - **JSON output is schema v3** (breaking): one object per finding with a
   `components` array naming the components it is reported through, where v2
   had one object per component; `summary` counts those rows. The human output

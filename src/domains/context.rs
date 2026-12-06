@@ -164,11 +164,13 @@ pub trait QueryContext {
         None
     }
 
-    /// A provider element of `context`, at `at`, is given `val`, whose
-    /// objects `heap` holds: what the context's cell is filled from.
+    /// A provider element of `context` that `component` builds, at `at`, is
+    /// given `val`, whose objects `heap` holds: what the context's cell is
+    /// filled from.
     fn provide(
         &self,
         _context: &crate::ir::ContextId,
+        _component: ComponentId,
         _at: Option<crate::ir::SourceRange>,
         _val: &EnvVal<StateValue>,
         _heap: Heap,
@@ -669,7 +671,10 @@ impl QueryContext for FixpointCtx<'_> {
         origin: Option<&crate::ir::ElementOrigin>,
     ) -> Option<&crate::ir::ContextId> {
         use crate::ir::{ElementOrigin, ModuleConstInit};
-        if matches!(origin, Some(ElementOrigin::Local(_) | ElementOrigin::Unseen)) {
+        if matches!(
+            origin,
+            Some(ElementOrigin::Local(_) | ElementOrigin::Unseen)
+        ) {
             return None;
         }
         let base = crate::engine::render_deps::provided_context_name(element);
@@ -686,11 +691,12 @@ impl QueryContext for FixpointCtx<'_> {
     fn provide(
         &self,
         context: &crate::ir::ContextId,
+        component: ComponentId,
         at: Option<crate::ir::SourceRange>,
         val: &EnvVal<StateValue>,
         heap: Heap,
     ) {
-        self.cells.provide(context, at, val, heap);
+        self.cells.provide(context, component, at, val, heap);
     }
 
     fn callback_body(

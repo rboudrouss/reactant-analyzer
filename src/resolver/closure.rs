@@ -89,13 +89,7 @@ fn edges_of(fs: &dyn FileSystem, file: &Path, resolver: &dyn ImportResolver) -> 
     if ret.panicked {
         return Vec::new();
     }
-    collect_module_facts(
-        &ret.program,
-        file,
-        resolver,
-        &crate::ir::SourceMap::empty(),
-    )
-    .imports
+    collect_module_facts(&ret.program, file, resolver, &crate::ir::SourceMap::empty()).imports
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
