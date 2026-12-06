@@ -412,6 +412,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- What a `useMemo` body with an empty deps list hands to code the analysis
+  does not follow (`useMemo(() => make(setN), [])`) gave no row: the memo
+  runs once, but that code keeps the setter and may call it at any later
+  render. It is the hand-over row of the render's call (#468).
 - An object or array literal handed to a component the analysis runs
   (`<Seen api={{ tick }} />`, `items={[{ pick }]}`, several JSX children, a
   spread literal) is that component's input, as the same object bound to a
