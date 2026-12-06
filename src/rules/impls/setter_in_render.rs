@@ -532,7 +532,7 @@ impl SetterInRender {
             };
             match out.iter_mut().find(|(k, _)| *k == key) {
                 None => out.push((key, d)),
-                Some((_, kept)) if d.severity().rank() > kept.severity().rank() => {
+                Some((_, kept)) if strength(&d) > strength(kept) => {
                     *kept = d;
                 }
                 Some(_) => {}
@@ -703,6 +703,17 @@ fn unknown_accessor_message(wording: &Wording) -> String {
 /// `warnUnfollowedHandOvers`: a package's code is never one.
 fn is_warned(handover: Handover, ctx: &RuleCtx) -> bool {
     handover == Handover::Other && ctx.config().warn_unfollowed_hand_overs()
+}
+
+/// How strong a site's finding is, the order a slot keeps its strongest in:
+/// the level it is shown at, except a hand-over to the program's code, which
+/// is a Warning's strength whether or not `warnUnfollowedHandOvers` shows it
+/// as one, so that the option moves no row's anchor.
+fn strength(d: &Diagnostic) -> u8 {
+    match d.handed_to {
+        Some(Handover::Other) => crate::rules::Severity::Warning.rank(),
+        _ => d.severity().rank(),
+    }
 }
 
 /// A row of these two rules at its level, decided here alone: an Error from
