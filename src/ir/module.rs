@@ -113,6 +113,12 @@ pub enum ConstUseKind {
     Value,
     /// The chain is the receiver of a call through one of its members.
     Receiver,
+    /// The name is the first argument of React's `useContext` (#28): the
+    /// context React reads, handed to nothing else.
+    ContextRead,
+    /// The chain is the type of a JSX element (`<X>`, `<X.Provider>`):
+    /// React reads it, and mounts the element (#28).
+    Element,
 }
 
 /// One use of a name that may stand for a module object (#419, #422): the
@@ -124,6 +130,10 @@ pub struct ConstUse {
     pub path: Vec<String>,
     pub kind: ConstUseKind,
     pub member: Option<String>,
+    /// Where a [`ConstUseKind::ContextRead`] call or a
+    /// [`ConstUseKind::Element`] opening tag starts, as the lowering places
+    /// the hook call and the element it makes of it.
+    pub at: Option<crate::ir::SourceRange>,
 }
 
 /// A write into a package import, as [`ModuleFacts::member_install`] names
@@ -714,7 +724,9 @@ impl ModuleTable {
                         });
                     !matches!(called, Some(ConstTree::Name { file, name }) if callable(file, name))
                 }
-                (ConstUseKind::Value, node) => matches!(node, Some(ConstTree::Object { .. })),
+                (ConstUseKind::Value | ConstUseKind::ContextRead | ConstUseKind::Element, node) => {
+                    matches!(node, Some(ConstTree::Object { .. }))
+                }
                 (ConstUseKind::Receiver, _) => false,
             };
             if escapes {

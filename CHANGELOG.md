@@ -109,6 +109,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- A context only the program reads and provides (bound by a module to
+  React's `createContext`, and used only as `useContext`'s argument, as an
+  element's type, `<Ctx.Provider>` or `<Ctx>`, or by a `displayName` write)
+  is read as one value: its default joined with every provider's `value`. Its
+  `useContext` is no longer an `analysis-limit` Info, its provider is no longer
+  an unknown component handing `value` to code the analysis does not see (the
+  `setter-in-render` hand-over Warning), and a setter or a closure a consumer
+  reads from it and calls while rendering or in an effect is claimed at that
+  consumer. A context used any other way (`use(Ctx)`, `<Ctx.Consumer>`, handed
+  as a value) keeps the reading before (#28).
 - **JSON output is schema v3** (breaking): one object per finding with a
   `components` array naming the components it is reported through, where v2
   had one object per component; `summary` counts those rows. The human output
@@ -406,6 +416,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A context imported through a barrel (`export { Ctx } from "./ctx"`) is the
+  context the file declaring it binds: past one re-export level its providers
+  and consumers were not known to be one (#30).
 - An object or array literal handed to a component the analysis runs
   (`<Seen api={{ tick }} />`, `items={[{ pick }]}`, several JSX children, a
   spread literal) is that component's input, as the same object bound to a

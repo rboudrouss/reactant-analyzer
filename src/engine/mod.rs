@@ -4,6 +4,7 @@ pub mod cfg_analyzer;
 pub mod churn;
 pub mod component_cache;
 pub mod component_registry;
+pub mod contexts;
 pub mod dominance;
 pub mod eval;
 pub mod fixpoint;

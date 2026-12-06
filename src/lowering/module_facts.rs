@@ -60,6 +60,7 @@ pub fn collect_module_facts(
     program: &Program,
     file: &Path,
     resolver: &dyn ImportResolver,
+    smap: &crate::ir::SourceMap,
 ) -> ModuleFacts {
     let directives = program
         .directives
@@ -167,7 +168,7 @@ pub fn collect_module_facts(
         .into_iter()
         .filter_map(|(r, m)| r.filter(|r| !own.contains(r)).map(|r| (r, m)))
         .collect();
-    let consts = super::const_scan::scan(program, file, resolver);
+    let consts = super::const_scan::scan(program, file, resolver, smap);
     ModuleFacts {
         const_uses: consts.uses,
         namespace_imports: consts.namespaces,
@@ -1526,7 +1527,12 @@ mod tests {
             "parse errors: {:?}",
             ret.diagnostics
         );
-        collect_module_facts(&ret.program, Path::new("/root/a.tsx"), &FakeResolver)
+        collect_module_facts(
+            &ret.program,
+            Path::new("/root/a.tsx"),
+            &FakeResolver,
+            &crate::ir::SourceMap::empty(),
+        )
     }
 
     /// The write into a package import that makes no import read as the

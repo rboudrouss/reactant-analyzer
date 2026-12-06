@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// The value of a primitive literal, as the domain evaluates it.
-fn prim_value(p: &crate::ir::expr::Prim) -> StateValue {
+pub(crate) fn prim_value(p: &crate::ir::expr::Prim) -> StateValue {
     use crate::ir::expr::Prim;
     match p {
         Prim::Int(n) => StateValue::number(crate::domains::Interval::point(f64::from(*n))),
@@ -112,6 +112,8 @@ pub struct ProgramFacts {
     /// ([`analyze_program_defining`]), the unreached components' too, so
     /// the module scope's rows they read are the whole program's.
     relations_after_all: bool,
+    /// What every read of a closed context returns (#28).
+    pub contexts: crate::engine::contexts::ContextCells,
 }
 
 impl ProgramFacts {
@@ -170,6 +172,7 @@ impl ProgramFacts {
             accessors: Default::default(),
             modules: Default::default(),
             relations_after_all: false,
+            contexts: Default::default(),
         }
     }
 }
@@ -616,7 +619,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     // declares itself; and the names they read as a package import, which a
     // call's callee is rooted at when that callee is a package's code
     // ([`crate::engine::Handover`]).
-    let (module_names, package_names) = {
+    let declared: HashSet<Var> = {
         let mut declared: HashSet<Var> = HashSet::from([comp_param.clone()]);
         declared_names(&render_cfg, &mut declared);
         for hook in &hooks {
@@ -625,6 +628,25 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 declared_names(body, &mut declared);
             }
         }
+        declared
+    };
+    // The `useContext` calls that read a closed context's cell (#28): the
+    // name the call reads is the module's, no binding of the component's.
+    let context_reads: HashMap<HookLabel, &crate::engine::contexts::ContextCell> = hooks
+        .iter()
+        .filter_map(|h| {
+            let id = crate::resolver::context_read(h, &module_consts)?;
+            let read = match h {
+                HookEntry::Custom { args, .. } => args.first().map(Expr::peel_ts),
+                _ => None,
+            };
+            if matches!(read, Some(Expr::Var(v)) if declared.contains(v)) {
+                return None;
+            }
+            Some((h.label(), program.contexts.cell(id)?))
+        })
+        .collect();
+    let (module_names, package_names) = {
         let spliced = inline_regions
             .render
             .iter()
@@ -665,6 +687,9 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         package_props_run_on_user_events: config.assumptions.package_props_run_on_user_events(),
         modules: &program.modules,
         resolves_children: inter.is_some(),
+        context_reads: &context_reads,
+        consts: &module_consts,
+        cells: &program.contexts,
     };
     // A `useCallback` value is placed where its recompute hands it back (a
     // literal's closure at the hook's site, or the argument's sites, #320),
@@ -752,6 +777,9 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let mut state: StateStore<StateValue> = StateStore::bottom();
     let mut memo_store: MemoStore<StateValue> = MemoStore::new();
     let mut heap = initial_heap;
+    for cell in context_reads.values() {
+        heap = heap.join(&cell.heap);
+    }
     let mut widen_trace: HashMap<HookLabel, crate::engine::WidenEvent> = HashMap::new();
     // Which effects wrote each slot during the current iteration — provenance
     // for the widening events (ADR-019). Rebuilt every iteration.
@@ -1086,7 +1114,10 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     }
 
     let final_state = state;
-    let hook_calls = collect_hook_calls(&hooks, &render_cfg);
+    let mut hook_calls = collect_hook_calls(&hooks, &render_cfg);
+    for call in &mut hook_calls {
+        call.opaque &= !context_reads.contains_key(&call.label);
+    }
     let effect_info = collect_effect_info(&hooks);
     let handler_info = collect_handler_info(&hooks);
     let hooks_clone = hooks.clone();
@@ -1400,6 +1431,121 @@ fn forwarded_props(
         .collect()
 }
 
+/// Fill the cells of the program's closed contexts (#28,
+/// [`crate::engine::contexts`]) before any analysis reads one: analyse every
+/// component that may write a provider element of one — itself or through a
+/// custom hook it calls — with no input, intra only, and keep what each
+/// provider element evaluated is given. That analysis covers every analysis
+/// of the component the program runs.
+fn fill_context_cells(
+    registry: &ComponentRegistry,
+    hooks: &HookRegistry,
+    program: &ProgramFacts,
+    config: &Config,
+) {
+    let closed = program.modules.contexts();
+    program.contexts.start_filling();
+    if !closed.is_empty() {
+        let mut ids: Vec<ComponentId> = registry
+            .table()
+            .ids()
+            .filter(|id| {
+                registry
+                    .ir_of(*id)
+                    .is_some_and(|ir| writes_provider(ir, hooks, program))
+            })
+            .collect();
+        ids.sort();
+        for id in ids {
+            let Some(ir) = registry.ir_of(id) else {
+                continue;
+            };
+            analyze_component_impl(
+                ir.clone(),
+                id,
+                &StateValueTransfer,
+                config,
+                AbstractEnv::bottom(),
+                Heap::new(),
+                None,
+                program,
+                Some(hooks),
+            );
+        }
+    }
+    program.contexts.fill(closed);
+}
+
+/// May `comp` write an element providing a closed context, in its bodies or
+/// in a custom hook's it calls, at any depth?
+fn writes_provider(comp: &ComponentIR, hooks: &HookRegistry, program: &ProgramFacts) -> bool {
+    let closed = program.modules.contexts();
+    let provides = |consts: &HashMap<Var, ModuleConstInit>, name: &str| {
+        let base = crate::engine::render_deps::provided_context_name(name);
+        matches!(consts.get(base), Some(ModuleConstInit::Context(id)) if closed.get(id).is_some())
+    };
+    let mut seen: HashSet<(std::path::PathBuf, Var)> = HashSet::new();
+    let mut stack: Vec<(&std::path::Path, &CFG, &[HookEntry])> =
+        vec![(comp.file.as_path(), &comp.render_cfg, &comp.hooks)];
+    while let Some((file, cfg, entries)) = stack.pop() {
+        let Some(consts) = program.modules.consts(file) else {
+            continue;
+        };
+        let mut found = false;
+        let mut look = |e: &Expr| {
+            found |= any_element(e, &mut |name| provides(consts, name));
+        };
+        for block in cfg.blocks.values() {
+            block.for_each_expr(&mut look);
+        }
+        for entry in entries {
+            if let Some(body) = entry.body_cfg() {
+                for block in body.blocks.values() {
+                    block.for_each_expr(&mut look);
+                }
+            }
+            if let HookEntry::Custom {
+                name,
+                args,
+                import_source,
+                resolved_file,
+                ..
+            } = entry
+            {
+                args.iter().for_each(&mut look);
+                if let Some(h) =
+                    hooks.resolve_call(name, import_source.as_deref(), resolved_file.as_deref())
+                    && seen.insert((h.file.clone(), h.name.clone()))
+                {
+                    stack.push((h.body_file(), &h.body_cfg, &h.hooks));
+                }
+            }
+        }
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+/// Does `e`, at any depth, function bodies included, hold an element whose
+/// name `pick` accepts?
+fn any_element(e: &Expr, pick: &mut dyn FnMut(&str) -> bool) -> bool {
+    let mut found = match e {
+        Expr::CompApp { name, .. } => pick(name),
+        Expr::FnLit { body_cfg, .. } => body_cfg.blocks.values().any(|b| {
+            let mut hit = false;
+            b.for_each_expr(&mut |inner| hit |= any_element(inner, pick));
+            hit
+        }),
+        _ => false,
+    };
+    if !found {
+        e.for_each_child(&mut |c| found |= any_element(c, pick));
+    }
+    found
+}
+
 /// [`analyze_program_defining`] a program whose files define no accessor
 /// and no module scope (a hand-built registry). No file was scanned, so
 /// nothing is known of what the program supplies to `Object.prototype`: a
@@ -1479,6 +1625,8 @@ pub fn analyze_program_defining(
         handed: &handed,
         props_owners: &props_owners,
     };
+
+    fill_context_cells(&registry, &hook_registry, &program, config);
 
     // Phase 1: analyze roots top-down (children inlined via eval_comp_app).
     for &root in &roots {

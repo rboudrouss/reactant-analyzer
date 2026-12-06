@@ -1243,6 +1243,13 @@ fn bind_rhs<T: Transfer>(
             sites = Some(Sites::closed([site]));
         }
     }
+    // A closed context's read is its cell (#28), whose objects the heap
+    // holds from the analysis's start.
+    if let Expr::HookMarker(label, _) = rhs
+        && let Some(cell) = ctx.query.context_read(*label)
+    {
+        sites = cell.val.sites().cloned();
+    }
     env.bind_locs(var.to_string(), sites);
     // `useRef` returns the hook's one object (#268): the closures a body
     // writes into `current` are what a call through it runs. It persists
