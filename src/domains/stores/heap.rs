@@ -853,7 +853,9 @@ impl Heap {
     }
 
     /// Allocate a `HeapValue::Fn` at site `id`, snapshotting the closure's
-    /// captured `StateValue`s (the body's free vars resolved in `env`).
+    /// captured `StateValue`s: the body's free vars `env` binds. A free name
+    /// it does not bind (a global, `Object`, `window`) is no capture: the
+    /// body reads it free, as the code around the closure does (#428).
     ///
     /// The single place a FnLit becomes a heap closure — shared by every
     /// statement arm (`Let`/`Assign`/`MemberWrite`) and by prop evaluation.
@@ -868,6 +870,7 @@ impl Heap {
         let free = compute_free_vars(body_cfg);
         let captured = free
             .iter()
+            .filter(|v| env.contains(v))
             .filter_map(|v| env.lookup(v).as_state_value().map(|sv| (v.clone(), sv)))
             .collect();
         let captured_locs = free

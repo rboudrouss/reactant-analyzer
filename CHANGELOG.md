@@ -421,6 +421,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   write, `controller.abort()` or `print()` no longer run a component's
   `onClick` / `onAbort` / spread handlers, and a `window.dispatchEvent` no
   longer runs a `document` listener in the walk (#428).
+- A global a closure's body reads free (`Object`, `window`) is the global
+  there too, as around the closure: `Object.assign()` in a function a hook
+  returns (`@mantine/form`'s `getInputProps`) no longer dispatches events to
+  every listener of the program, and a closure's `window.dispatchEvent()`
+  fires at the window only. On the mantine form package: 91 → 56 rows, the
+  72 `Object.assign()` rows gone, the same rows as before #428 (#428).
 - A handler a spread brings to a host element (`<button {...props}>`) is a
   listener a dispatch reaches, as a written `onClick` is: the `on*` members
   of the spread object when the analysis places it, else everything the
