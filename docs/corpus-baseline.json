@@ -1,10 +1,10 @@
 {
-  "total": 3435,
-  "digest": "af5c64bb33565c91855df8fdd123fe6e5eb0fdb0e191991508d36d642915ca4d",
+  "total": 3434,
+  "digest": "c2196cac99fa3db5f1fdb38af8edae2d911f2041733bc51c75523a8eeac8a268",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
-    "cross-component-infinite-loop": 373,
+    "cross-component-infinite-loop": 372,
     "cross-setter-in-render": 299,
     "frozen-initial-state": 73,
     "infinite-loop": 438,
@@ -25,7 +25,7 @@
     "bulletproof-react": 25,
     "chakra-ui": 136,
     "commerce": 5,
-    "dub": 1120,
+    "dub": 1119,
     "excalidraw": 126,
     "mantine": 562,
     "memos": 160,
@@ -52,7 +52,7 @@
       "package_setters": 30
     },
     "chakra-ui": {
-      "infos": 10914,
+      "infos": 10913,
       "hand_overs": 231,
       "setters": 237,
       "package_hand_overs": 4,
@@ -66,14 +66,14 @@
       "package_setters": 2
     },
     "dub": {
-      "infos": 4486,
+      "infos": 4479,
       "hand_overs": 473,
       "setters": 4078,
       "package_hand_overs": 262,
       "package_setters": 3665
     },
     "excalidraw": {
-      "infos": 414,
+      "infos": 406,
       "hand_overs": 41,
       "setters": 64,
       "package_hand_overs": 20,
@@ -87,7 +87,7 @@
       "package_setters": 1
     },
     "memos": {
-      "infos": 702,
+      "infos": 698,
       "hand_overs": 163,
       "setters": 425,
       "package_hand_overs": 141,
@@ -108,7 +108,7 @@
       "package_setters": 11
     },
     "precedent": {
-      "infos": 47,
+      "infos": 46,
       "hand_overs": 2,
       "setters": 2,
       "package_hand_overs": 2,
