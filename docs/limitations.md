@@ -255,8 +255,21 @@ that writes it (see *Cross-file limits*).
   [#238](https://github.com/rboudrouss/reactant-analyzer/issues/238); a call of a value nothing
   names a setter in writes nothing (#19). Still missed: an array entry past a spread, and a setter
   stored under a computed key no literal spells (a closure stored there is walked).
-- `useContext` is unmodelled, so a context value reads ⊤. This is the single largest source of
-  analysis limits, 363 sites across the eight corpora [#28](https://github.com/rboudrouss/reactant-analyzer/issues/28).
+- A context only the program reads and provides is one value: its default joined with every
+  provider's `value`, flow-insensitively, whichever provider is nearest
+  [#28](https://github.com/rboudrouss/reactant-analyzer/issues/28). That is a context a module binds to
+  React's `createContext`, used in the run's files only as `useContext`'s argument (one hook call
+  per use), as an element's type (`<Ctx.Provider>`, `<Ctx>`) or by a `displayName` write, every
+  provider element of which a component's bodies write, its own or a custom hook's: its value is
+  then the one an analysis of that component under any input sees. The run's files are the
+  program, as for module bindings: a provider or a consumer in a file outside the run is not seen.
+  A consumer reads a reference a provider allocates as moving with what it is computed from, and
+  an object of the value as one other consumers may write into. Any other context keeps the
+  reading ⊤ at `useContext`, and its provider hands `value` over as an unknown component does: a
+  context read with `use(Ctx)` or `<Ctx.Consumer>`, handed as a value (to a function, a class's
+  `contextType`, chosen at run time), made inside a component, imported from a package, a
+  provider with a spread or written outside a component's bodies (a utility, module code), a
+  `useContext` call no hook call stands for (in a nested function).
 - Six React hooks are unmodelled and emit an Info rather than a summary: `useActionState`,
   `useOptimistic`, `useTransition`, `useDeferredValue`, `useSyncExternalStore`,
   `useFormStatus`; `useId` is a string of unknown content [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
@@ -527,8 +540,8 @@ that writes it (see *Cross-file limits*).
   fast input goes unreported. A proven context's provider is followed to the consumers below it
   [#145](https://github.com/rboudrouss/reactant-analyzer/issues/145), but under it, such an element
   counts as a possible consumer. So does a component that reads a context through a custom hook,
-  whatever context that is. A cascade through a context imported from a package, or re-exported
-  through a third file, still stops at the provider.
+  whatever context that is. A cascade through a context imported from a package still stops at
+  the provider.
   A setter handed to a child is a trigger where it lands on a host element's handler, or on an
   `onX` prop of an element the analysis cannot see into. One passed under another name to such an
   element, called by the child outside any handler, or read from a context, is not a trigger.
@@ -556,9 +569,14 @@ that writes it (see *Cross-file limits*).
   over an import may re-run the effect, a Warning on an effect that writes state, while
   `[JSON.stringify(filters)]` moves with `filters` alone
   [#224](https://github.com/rboudrouss/reactant-analyzer/issues/224). So may the result of a hook
-  the analysis cannot see into, and a context value it cannot pin to its provider: either may be a
+  the analysis cannot see into, and a context value it cannot pin to its providers: either may be a
   new reference at every render (a package hook returning a fresh object per call loops), so
-  `[useThing()]` or `[useContext(Ctx)]` is a possible re-run at every render, a Warning. Only a
+  `[useThing()]` or `[useContext(Ctx)]` is a possible re-run at every render, a Warning. A context
+  only the program provides moves when a provider of it renders: with every slot and the props of
+  each component that builds one, when that component calls no hook the analysis does not see
+  into, reads no context and is reached from a root
+  [#423](https://github.com/rboudrouss/reactant-analyzer/issues/423); with any slot of the provider,
+  whichever member the dep reads. Only a
   hook summary that pins the result keeps it held: a router hook's held value is a read of the
   store, which re-runs the effect when a body writes it (see *Library stores* above,
   [#294](https://github.com/rboudrouss/reactant-analyzer/issues/294),
@@ -1194,7 +1212,7 @@ is read where no `tsconfig.json` exists)
 is not built from `src/<subpath>` (`twenty-sdk/front-component` comes from
 `src/sdk/front-component`, named only in its `vite.config`) stays opaque
 [#48](https://github.com/rboudrouss/reactant-analyzer/issues/48); re-export
-chains beyond one level for components, contexts and utilities [#49](https://github.com/rboudrouss/reactant-analyzer/issues/49)
+chains beyond one level for components and utilities [#49](https://github.com/rboudrouss/reactant-analyzer/issues/49)
 (a custom hook's import follows the chain to its end); a third-party hook re-exported under a
 local alias [#50](https://github.com/rboudrouss/reactant-analyzer/issues/50). A module `const` binding a
 hook name to React hooks (`const useIsoEffect = isBrowser ? useLayoutEffect : useEffect`) is read as

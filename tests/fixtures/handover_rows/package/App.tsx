@@ -44,8 +44,8 @@ export function BothAtOneSite() {
 }
 
 // A member element rooted at a package's namespace is that package's
-// component: an Info. A program context's `Provider` hands its value to the
-// program's consumers: a Warning.
+// component: an Info. A program context's `Provider` hands its value to no
+// code: the program's consumers read it, and here none calls it (#28).
 export function ToPackageMember() {
   const [m, setM] = useState(0);
   return <kit.Root onPick={() => setM(m + 1)}>{m}</kit.Root>;

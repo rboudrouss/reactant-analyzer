@@ -265,6 +265,8 @@ pub struct LoweredProgram {
     /// the file reads its free names as, wherever it is inlined (#354).
     /// Each component of a file shares that file's table.
     pub module_consts: HashMap<PathBuf, Arc<HashMap<String, ModuleConstInit>>>,
+    /// The contexts only the program reads and provides (#28).
+    pub contexts: crate::engine::contexts::ProgramContexts,
 }
 
 /// Parse and lower an explicit list of files with the given `ImportResolver`.
@@ -299,7 +301,10 @@ pub fn lower_files_with(
         classes: Vec::new(),
         class_imports: Vec::new(),
         module_consts: HashMap::new(),
+        contexts: Default::default(),
     };
+    let mut context_defaults: HashMap<PathBuf, HashMap<String, Option<crate::ir::expr::Prim>>> =
+        HashMap::new();
     // Per-file module consts and resolved imports, for the cross-file pass
     // below: a context is only provable once every file has been scanned.
     let mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>> = HashMap::new();
@@ -387,11 +392,20 @@ pub fn lower_files_with(
             ));
         lowered.module_table.insert(
             path.clone(),
-            crate::lowering::collect_module_facts(&ret.program, path, resolver),
+            crate::lowering::collect_module_facts(
+                &ret.program,
+                path,
+                resolver,
+                &crate::ir::SourceMap::new(&source, lowered.file_table.intern(path)),
+            ),
         );
         consts.insert(
             path.clone(),
             crate::lowering::module_consts(&ret.program, path),
+        );
+        context_defaults.insert(
+            path.clone(),
+            crate::lowering::context_defaults(&ret.program),
         );
         file_imports.push((
             path.clone(),
@@ -415,7 +429,171 @@ pub fn lower_files_with(
         &file_imports,
         &lowered.module_table.re_export_graph(),
     ));
+    lowered.contexts = resolve_closed_contexts(&lowered, &context_defaults);
     lowered
+}
+
+/// The contexts only the program reads and provides (#28,
+/// [`crate::engine::contexts`]): a context a module `const` binds to React's
+/// `createContext`, every use of which, in every file and through any
+/// barrel, is React's — the first argument of `useContext` that the hook
+/// extraction reads as that hook (one hook entry per call), the type of an
+/// element (`<X>`, `<X.Provider>`), a write of its `displayName`. Any other
+/// use — a value, a receiver, another write, `use(X)`, `<X.Consumer>`, a
+/// member of a namespace import, a namespace object of its file handed on, a
+/// `useContext` call in a body no hook entry stands for — may let code the
+/// analysis does not run read or provide it.
+fn resolve_closed_contexts(
+    lowered: &LoweredProgram,
+    defaults: &HashMap<PathBuf, HashMap<String, Option<crate::ir::expr::Prim>>>,
+) -> crate::engine::contexts::ProgramContexts {
+    use crate::engine::contexts::{ClosedContext, ProgramContexts};
+    use crate::ir::module::ConstUseKind;
+    use crate::ir::{FileId, SourceRange};
+    use std::collections::BTreeSet;
+    type Key = (PathBuf, String);
+    let table = &lowered.module_table;
+    let graph = table.re_export_graph();
+    let declares = |file: &Path, name: &str| {
+        table
+            .facts(file)
+            .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+    };
+    let mut closed: HashMap<Key, ClosedContext> = HashMap::new();
+    for (file, consts) in &lowered.module_consts {
+        for (name, init) in consts.iter() {
+            if let ModuleConstInit::Context(id) = init
+                && id.origin_file == *file
+                && id.origin_name == *name
+            {
+                let default = defaults
+                    .get(file)
+                    .and_then(|d| d.get(name))
+                    .cloned()
+                    .flatten();
+                closed.insert(
+                    (file.clone(), name.clone()),
+                    ClosedContext {
+                        providers: BTreeSet::new(),
+                        default,
+                    },
+                );
+            }
+        }
+    }
+    let mut open: HashSet<Key> = HashSet::new();
+    let (uses, opened) = table.const_uses();
+    for f in &opened {
+        for key in closed.keys() {
+            let reexported = graph
+                .origin(f, &key.1, &declares)
+                .is_some_and(|origin| origin == *key);
+            if key.0 == *f || reexported {
+                open.insert(key.clone());
+            }
+        }
+    }
+    let mut reads: HashMap<(Key, FileId), usize> = HashMap::new();
+    for u in &uses {
+        let Some(context) = closed.get_mut(&u.key) else {
+            continue;
+        };
+        let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
+        let react = match (u.of.kind, &path[..], u.of.at) {
+            (ConstUseKind::ContextRead, [], Some(at)) => {
+                *reads.entry((u.key.clone(), at.file)).or_default() += 1;
+                true
+            }
+            (ConstUseKind::Element, [] | ["Provider"], Some(at)) => {
+                context.providers.insert(at);
+                true
+            }
+            (ConstUseKind::Write, ["displayName"], _) => true,
+            _ => false,
+        };
+        if !react {
+            open.insert(u.key.clone());
+        }
+    }
+    // The hook entries that read each context, by the statement each is
+    // written in: one per call the scan saw, or a call no entry stands for.
+    let mut entries: HashMap<(Key, FileId), BTreeSet<SourceRange>> = HashMap::new();
+    let definitions = lowered
+        .components
+        .iter()
+        .map(|c| (c.file.as_path(), &c.hooks))
+        .chain(lowered.hooks.iter().map(|h| (h.body_file(), &h.hooks)));
+    for (file, hooks) in definitions {
+        let Some(consts) = lowered.module_consts.get(file) else {
+            continue;
+        };
+        for hook in hooks.iter() {
+            let Some(id) = context_read(hook, consts) else {
+                continue;
+            };
+            let key = (id.origin_file.clone(), id.origin_name.clone());
+            match hook.span() {
+                Some(span) => {
+                    entries.entry((key, span.file)).or_default().insert(span);
+                }
+                None => {
+                    open.insert(key);
+                }
+            }
+        }
+    }
+    for (at, spans) in &entries {
+        if reads.get(at) != Some(&spans.len()) {
+            open.insert(at.0.clone());
+        }
+    }
+    for (at, n) in &reads {
+        if entries.get(at).map(BTreeSet::len) != Some(*n) {
+            open.insert(at.0.clone());
+        }
+    }
+    ProgramContexts::new(
+        closed
+            .into_iter()
+            .filter(|(key, _)| !open.contains(key))
+            .map(|((origin_file, origin_name), c)| {
+                (
+                    crate::ir::ContextId {
+                        origin_file,
+                        origin_name,
+                    },
+                    c,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The context `hook` reads, when it is React's `useContext` of a name
+/// `consts` proves a context.
+pub(crate) fn context_read<'c>(
+    hook: &crate::ir::HookEntry,
+    consts: &'c HashMap<String, ModuleConstInit>,
+) -> Option<&'c crate::ir::ContextId> {
+    let crate::ir::HookEntry::Custom {
+        name,
+        args,
+        import_source,
+        ..
+    } = hook
+    else {
+        return None;
+    };
+    if name != "useContext" || import_source.as_deref() != Some("react") {
+        return None;
+    }
+    let Some(crate::ir::Expr::Var(v)) = args.first().map(crate::ir::Expr::peel_ts) else {
+        return None;
+    };
+    match consts.get(v) {
+        Some(ModuleConstInit::Context(id)) => Some(id),
+        _ => None,
+    }
 }
 
 /// The module `const`s a program function made ([`ModuleConstInit::Made`],
@@ -706,7 +884,9 @@ fn made_exposed(
         .filter(|u| u.key == *key)
         .any(|u| match u.of.kind {
             ConstUseKind::Write => true,
-            ConstUseKind::Value => u.path.is_empty(),
+            ConstUseKind::Value | ConstUseKind::ContextRead | ConstUseKind::Element => {
+                u.path.is_empty()
+            }
             ConstUseKind::Receiver => {
                 u.path.is_empty() && !u.of.member.as_deref().is_some_and(|m| obj.method(m))
             }
@@ -751,18 +931,6 @@ fn import_edges(
     edges
 }
 
-/// Mark a context imported from another analyzed file as a context *here*,
-/// and keep every file's table ([`LoweredProgram::module_consts`]).
-///
-/// `collect_module_consts` sees one file, so `import { Ctx } from "./ctx"` left
-/// `Ctx` unproven and every `<Ctx.Provider>` unreachable to the provider
-/// relation. Resolution has to happen once all files are lowered, which is
-/// here; the enriched table of a file is the one every component of that
-/// file shares, so the role stays in the single table its consumers already
-/// read, and the one a body of that file inlined elsewhere reads (#354).
-///
-/// One level only: if the origin file re-exports the context from a third file,
-/// the chain is not followed (the re-export limit, #49).
 /// The module object constants the program cannot have changed, numbered,
 /// and what each file imports of them and of the primitive constants (#419).
 ///
@@ -856,6 +1024,18 @@ fn resolve_module_objects(
     consts
 }
 
+/// Mark a context imported from another analyzed file as a context *here*,
+/// and keep every file's table ([`LoweredProgram::module_consts`]).
+///
+/// `collect_module_consts` sees one file, so `import { Ctx } from "./ctx"` left
+/// `Ctx` unproven and every `<Ctx.Provider>` unreachable to the provider
+/// relation. Resolution has to happen once all files are lowered, which is
+/// here; the enriched table of a file is the one every component of that
+/// file shares, so the role stays in the single table its consumers already
+/// read, and the one a body of that file inlined elsewhere reads (#354).
+///
+/// Through any barrel, as a module object constant's import is (#30): the
+/// context is the cell of the file that declares it.
 fn resolve_imported_contexts(
     lowered: &mut LoweredProgram,
     mut consts: HashMap<PathBuf, HashMap<String, ModuleConstInit>>,
@@ -863,23 +1043,21 @@ fn resolve_imported_contexts(
 ) {
     // `local name → the origin cell it names`. The origin is exactly what the
     // match above already established, and dropping it was #109's defect.
+    let table = &lowered.module_table;
+    let graph = table.re_export_graph();
+    let declares = |file: &Path, name: &str| {
+        table
+            .facts(file)
+            .is_some_and(|f| f.bindings.iter().any(|b| b == name))
+    };
     let mut extra: Vec<(PathBuf, String, crate::ir::ContextId)> = Vec::new();
     for (file, imports) in file_imports {
         for (local, origin) in imports {
-            if matches!(
-                consts
-                    .get(&origin.file)
-                    .and_then(|m| m.get(&origin.imported)),
-                Some(ModuleConstInit::Context(_))
-            ) {
-                extra.push((
-                    file.clone(),
-                    local.clone(),
-                    crate::ir::ContextId {
-                        origin_file: origin.file.clone(),
-                        origin_name: origin.imported.clone(),
-                    },
-                ));
+            let Some((of, on)) = graph.origin(&origin.file, &origin.imported, &declares) else {
+                continue;
+            };
+            if let Some(ModuleConstInit::Context(id)) = consts.get(&of).and_then(|m| m.get(&on)) {
+                extra.push((file.clone(), local.clone(), id.clone()));
             }
         }
     }
@@ -923,8 +1101,9 @@ pub fn analyze_lowered(
     let accessors = lowered.module_table.accessor_names(&|file| {
         crate::project::glob::path_matches_any(foreign, &config.project_root, file)
     });
-    let modules =
-        crate::engine::ModuleScope::of(&lowered.module_table).with_consts(lowered.module_consts);
+    let modules = crate::engine::ModuleScope::of(&lowered.module_table)
+        .with_consts(lowered.module_consts)
+        .with_contexts(lowered.contexts);
     let mut result = analyze_program_defining(
         registry,
         hook_registry,

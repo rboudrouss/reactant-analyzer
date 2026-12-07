@@ -7,7 +7,10 @@
 //! attribute, an interpolation, …). The resolver judges each against the
 //! object ([`crate::ir::ModuleTable::const_uses`]). A static member read
 //! (`X.a.b`, a literal computed key), `typeof`, an import or an export
-//! specifier and a type position are not recorded.
+//! specifier and a type position are not recorded. React's uses of a context
+//! are recorded as such, where the lowering places them (#28): the first
+//! argument of its `useContext`, an element's type at its opening tag; and a
+//! write names the member it assigns (`X.displayName = …`).
 //!
 //! Scope is followed as the install scan follows it
 //! ([`super::module_facts`]): a name a parameter or a declaration of an
@@ -34,6 +37,7 @@ use super::module_facts::{declarators, declared, parameters};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 
+use crate::ir::SourceMap;
 use crate::ir::module::{ConstUse, ConstUseKind};
 use crate::resolver::ImportResolver;
 
@@ -75,6 +79,11 @@ struct Scan<'a, 'r> {
     out: ConstScan,
     file: &'r Path,
     resolver: &'r dyn ImportResolver,
+    smap: &'r SourceMap,
+    /// The local names of React's `useContext`, and of React's module
+    /// object (`React.useContext`).
+    use_context: HashSet<String>,
+    react: HashSet<String>,
 }
 
 impl<'a> Scan<'a, '_> {
@@ -85,10 +94,69 @@ impl<'a> Scan<'a, '_> {
         self.shadows.pop();
     }
 
+    fn unshadowed(&self, name: &str) -> bool {
+        !self.shadows.iter().any(|s| s.contains(name))
+    }
+
+    /// `callee` is React's `useContext`.
+    fn is_use_context(&self, callee: &Expression<'a>) -> bool {
+        match callee.get_inner_expression() {
+            Expression::Identifier(i) => {
+                self.use_context.contains(i.name.as_str()) && self.unshadowed(&i.name)
+            }
+            Expression::StaticMemberExpression(m) => {
+                m.property.name == "useContext"
+                    && matches!(m.object.get_inner_expression(), Expression::Identifier(i)
+                        if self.react.contains(i.name.as_str()) && self.unshadowed(&i.name))
+            }
+            _ => false,
+        }
+    }
+
+    fn push(&mut self, root: String, path: Vec<String>, kind: ConstUseKind, at: Option<u32>) {
+        self.out.uses.push(ConstUse {
+            root,
+            path,
+            kind,
+            member: None,
+            at: at.and_then(|o| self.smap.span_at(o)),
+        });
+    }
+
+    /// The type of a JSX element, `<X>` or a member chain off it
+    /// (`<X.Provider>`): recorded at its opening tag, where the lowering
+    /// places the element. `None`: no element's type.
+    fn element(&self, id: &IdentifierReference<'a>) -> Option<Option<(Vec<String>, u32)>> {
+        let mut path = Vec::new();
+        let mut span = id.span;
+        for ancestor in self.stack.iter().rev() {
+            match ancestor {
+                AstKind::JSXMemberExpression(m) if m.object.span() == span => {
+                    path.push(m.property.name.to_string());
+                    span = m.span;
+                }
+                AstKind::JSXOpeningElement(o) if o.name.span() == span => {
+                    return Some(Some((path, o.span.start)));
+                }
+                AstKind::JSXClosingElement(_) => return Some(None),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn classify(&mut self, id: &IdentifierReference<'a>) {
         let root = id.name.to_string();
+        if let Some(element) = self.element(id) {
+            if let Some((path, at)) = element {
+                self.push(root, path, ConstUseKind::Element, Some(at));
+            }
+            return;
+        }
         // A write: inside an assignment's target, an update, a `delete`, a
-        // loop head's target, up to the enclosing function.
+        // loop head's target, up to the enclosing function. A member the
+        // name is the object of, assigned (`X.displayName = …`), is that
+        // member's write.
         for kind in self.stack.iter().rev() {
             let write = match kind {
                 AstKind::AssignmentExpression(a) => contains(a.left.span(), id.span),
@@ -102,12 +170,16 @@ impl<'a> Scan<'a, '_> {
                 _ => false,
             };
             if write {
-                self.out.uses.push(ConstUse {
-                    root,
-                    path: Vec::new(),
-                    kind: ConstUseKind::Write,
-                    member: None,
-                });
+                let member = match self.stack.iter().rev().take(2).collect::<Vec<_>>()[..] {
+                    [
+                        AstKind::StaticMemberExpression(m),
+                        AstKind::AssignmentExpression(a),
+                    ] if m.object.span() == id.span && a.left.span() == m.span => {
+                        vec![m.property.name.to_string()]
+                    }
+                    _ => Vec::new(),
+                };
+                self.push(root, member, ConstUseKind::Write, None);
                 return;
             }
         }
@@ -118,8 +190,18 @@ impl<'a> Scan<'a, '_> {
         // The chain is a call's callee or a tag, which binds `this` to its
         // receiver, not a `new`'s.
         let mut this_call = false;
+        let mut at = None;
         for ancestor in self.stack.iter().rev() {
             match ancestor {
+                AstKind::CallExpression(c)
+                    if path.is_empty()
+                        && c.arguments.first().is_some_and(|a| a.span() == span)
+                        && self.is_use_context(&c.callee) =>
+                {
+                    kind = Some(ConstUseKind::ContextRead);
+                    at = Some(c.span.start);
+                    break;
+                }
                 AstKind::StaticMemberExpression(m) if m.object.span() == span => {
                     path.push(m.property.name.to_string());
                     span = m.span;
@@ -182,6 +264,7 @@ impl<'a> Scan<'a, '_> {
                 path,
                 kind,
                 member,
+                at: at.and_then(|o| self.smap.span_at(o)),
             });
         }
     }
@@ -286,12 +369,38 @@ impl<'a> Visit<'a> for Scan<'a, '_> {
 
 /// The uses in `program` (file `file`) of its own top-level bindings and of
 /// the names it imports from program files.
-pub(crate) fn scan(program: &Program, file: &Path, resolver: &dyn ImportResolver) -> ConstScan {
+pub(crate) fn scan(
+    program: &Program,
+    file: &Path,
+    resolver: &dyn ImportResolver,
+    smap: &SourceMap,
+) -> ConstScan {
     let mut roots: HashSet<String> = HashSet::new();
     let mut namespaces = Vec::new();
     let mut opened = Vec::new();
+    let mut use_context = HashSet::new();
+    let mut react = HashSet::new();
     for stmt in &program.body {
         match stmt {
+            Statement::ImportDeclaration(decl)
+                if decl.import_kind == ImportOrExportKind::Value
+                    && decl.source.value == "react" =>
+            {
+                for spec in decl.specifiers.iter().flatten() {
+                    let local = spec.local().name.to_string();
+                    match spec {
+                        ImportDeclarationSpecifier::ImportSpecifier(s)
+                            if s.imported.name() == "useContext" =>
+                        {
+                            use_context.insert(local);
+                        }
+                        ImportDeclarationSpecifier::ImportSpecifier(_) => {}
+                        _ => {
+                            react.insert(local);
+                        }
+                    }
+                }
+            }
             Statement::ImportDeclaration(decl) if decl.import_kind == ImportOrExportKind::Value => {
                 let Some(from) = resolver.resolve(file, decl.source.value.as_str()) else {
                     continue;
@@ -324,6 +433,9 @@ pub(crate) fn scan(program: &Program, file: &Path, resolver: &dyn ImportResolver
         },
         file,
         resolver,
+        smap,
+        use_context,
+        react,
     };
     s.visit_program(program);
     s.out
