@@ -319,6 +319,9 @@ that writes it (see *Cross-file limits*).
 - A child's mount-only effect is read as firing once when every element that mounts it sits
   outside closures, on every path or behind guards that hold still, without a `key` that moves,
   and its parent stays mounted in turn ([#213](https://github.com/rboudrouss/reactant-analyzer/issues/213)).
+  "Its parent" is the component that builds the element: one it is handed to as `children`,
+  which may remount it under a `key` or a wrapper of its own, is not read, a false negative
+  [#489](https://github.com/rboudrouss/reactant-analyzer/issues/489).
   A child rendered from a `.map` callback (any closure) is read as remounting, the fail-closed
   side [#162](https://github.com/rboudrouss/reactant-analyzer/issues/162), and so is one a hook's
   body builds — a `useCallback`, a `useMemo`, a custom hook's own, which an element may take as
@@ -905,9 +908,17 @@ carries an Error.
   setter of a parent whose state the analysis bounds no value of, and the effect's deps are not
   proven stable. It does not prove that a re-render of the parent re-runs the effect: its row
   names the deps not proven stable and why, and says that a loop needs that re-render to change
-  one of them. A dep that changes only with the child's own state (dub's `Combobox`,
-  `useEffect(() => onSearchChange?.(search), [search])`) does not, and such a row is a false
-  positive [#421](https://github.com/rboudrouss/reactant-analyzer/issues/421).
+  one of them. It stays silent only when no dep can move with that re-render (each one changes
+  with the child's own state, or with nothing) and nothing can remount the child: every element
+  on its way up is written in its builder's output, handed at most to components whose render
+  keeps its shape, and no component on that way renders again on the parent's write through a
+  hook ([#483](https://github.com/rboudrouss/reactant-analyzer/issues/483)). A dep computed from
+  a prop, read from a context, or that may change at any render keeps the row, and so does a
+  child under a component that calls a library hook or reads the parent's context: dub's
+  `useKeyboardShortcut` rows (an effect registering itself in its provider's state, deps from
+  the consumer's props) stay false positives, and so may dub's `Combobox`
+  (`useEffect(() => onSearchChange?.(search), [search])`) under such a component
+  [#421](https://github.com/rboudrouss/reactant-analyzer/issues/421).
 - **`frozen-initial-state`** still fires on a child remounted by machinery it cannot see: a dialog
   body unmounted by its library wrapper, a route that swaps the subtree [#136](https://github.com/rboudrouss/reactant-analyzer/issues/136).
 - **`missing-deps`** asks whether a capture can go *stale*, so a read through a handle that never

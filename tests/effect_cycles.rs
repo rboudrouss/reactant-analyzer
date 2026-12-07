@@ -3126,15 +3126,7 @@ fn a_call_through_a_prop_holding_two_closures_stores_what_either_stores() {
     assert_eq!(cycles_carried_by(&settles, "C0"), 0);
 }
 
-#[test]
-fn the_cross_arm_states_the_condition_it_did_not_prove() {
-    // dub's `Combobox` (`combobox/index.tsx:204`): the effect's one dep is
-    // the child's own state, which a re-render of the parent does not move.
-    // The arm still claims (a Warning on an unbounded parent slot), and its
-    // sentence says which dep is not proven stable and why, and that a loop
-    // needs a re-render of the parent to change it — no re-fire it did not
-    // prove.
-    let src = r#"
+const COMBO: &str = r#"
 import { useState, useEffect } from 'react';
 function Combo({ onSearchChange }: { onSearchChange: (s: string) => void }) {
   const [search, setSearch] = useState("");
@@ -3146,7 +3138,39 @@ export function App() {
   return <div>{q}<Combo onSearchChange={setQ} /></div>;
 }
 "#;
-    let diags = infinite_loop_diags(src, "Combo");
+
+#[test]
+fn the_cross_arm_leaves_a_dep_no_parent_render_moves() {
+    // dub's `Combobox` (`combobox/index.tsx:204`): the effect's one dep is
+    // the child's own state, which a re-render of the parent does not move,
+    // and nothing on its way up can remount it (#483).
+    let diags = infinite_loop_diags(COMBO, "Combo");
+    assert!(
+        diags
+            .iter()
+            .all(|(r, _, _)| r != "cross-component-infinite-loop"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn the_cross_arm_states_the_condition_it_did_not_prove() {
+    // The same child under a page that calls a hook the analysis does not
+    // see into, which may re-render it and remount the child: the arm still
+    // claims (a Warning on an unbounded parent slot), and its sentence says
+    // which dep is not proven stable and why, and that a loop needs a
+    // re-render of the parent to change it — no re-fire it did not prove.
+    let src = format!(
+        "{COMBO}{}",
+        r#"
+import { useThing } from "ext";
+export function Page() {
+  const thing = useThing();
+  return <main title={thing}><App /></main>;
+}
+"#
+    );
+    let diags = infinite_loop_diags(&src, "Combo");
     let cross: Vec<_> = diags
         .iter()
         .filter(|(r, _, _)| r == "cross-component-infinite-loop")

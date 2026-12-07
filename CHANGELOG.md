@@ -123,6 +123,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   render without a state change": it moves when a provider of it renders, with
   the slots and the props of the components that build its providers, when
   those render for no other reason (#423).
+- `cross-component-infinite-loop` no longer claims a loop through a parent's
+  re-render when no dependency of the effect moves with it (the child's own
+  state, a literal) and nothing can remount the child: every element on its
+  way up is written in its builder's output, and no component on that way
+  renders again on the parent's write through a hook (#483).
 - **JSON output is schema v3** (breaking): one object per finding with a
   `components` array naming the components it is reported through, where v2
   had one object per component; `summary` counts those rows. The human output

@@ -278,6 +278,7 @@ pub struct ChurnCycle {
 pub struct ChurnGraph {
     pub edges: Vec<ChurnEdge>,
     pub cycles: Vec<ChurnCycle>,
+    pub mounts: Mounts,
 }
 
 #[cfg(test)]
@@ -292,13 +293,164 @@ impl ChurnGraph {
     pub fn build(result: &ProgramAnalysisResult) -> Self {
         #[cfg(test)]
         BUILDS.with(|n| n.set(n.get() + 1));
-        let edges = build_edges(result);
+        let (tree, keep_shape) = component_tree(result);
+        let unplaced = mounted_unplaced(result);
+        let edges = build_edges(result, &tree, &unplaced);
         let cycles = if edges.is_empty() {
             Vec::new()
         } else {
             find_cycles(&edges)
         };
-        ChurnGraph { edges, cycles }
+        let sites = tree
+            .iter()
+            .map(|(&c, els)| {
+                let sites = els.iter().map(|e| (e.parent, e.placed.clone())).collect();
+                (c, sites)
+            })
+            .collect();
+        ChurnGraph {
+            edges,
+            cycles,
+            mounts: Mounts {
+                sites,
+                unplaced,
+                keep_shape,
+            },
+        }
+    }
+
+    /// Can a write of `slot`, another component's, re-run effect `label` of
+    /// `comp` (#483)? Through the renders it causes, when a dep may move
+    /// with them ([`crate::engine::triggers::deps_move_on_write`]), or
+    /// through a remount of `comp` ([`Mounts::may_remount`]).
+    pub fn reruns_on_write(
+        &self,
+        program: &ProgramAnalysisResult,
+        comp: ComponentId,
+        label: HookLabel,
+        slot: QualifiedSlot,
+    ) -> bool {
+        crate::engine::triggers::deps_move_on_write(program, comp, label, slot)
+            || self.mounts.may_remount(program, comp, slot.0)
+    }
+}
+
+/// One element of a component: the component building it and, when that
+/// component's output places it ([`placed_elements`]), the components it is
+/// handed to as their children on the way.
+type MountSite = (ComponentId, Option<Vec<ComponentId>>);
+
+/// How the component tree mounts each component (#483).
+#[derive(Debug, Default)]
+pub struct Mounts {
+    /// Per component, each element of it.
+    sites: HashMap<ComponentId, Vec<MountSite>>,
+    /// The components an element the tree does not place may mount
+    /// ([`mounted_unplaced`]).
+    unplaced: HashSet<ComponentId>,
+    /// The components whose render keeps its shape ([`keeps_shape`]).
+    keep_shape: HashSet<ComponentId>,
+}
+
+impl Mounts {
+    /// May a write of a slot of `owner` remount `comp`? A component is
+    /// remounted when one it is mounted under renders another type, key or
+    /// position on its way. When every element on that way is placed, the
+    /// way is the builders and the components they hand it to, which keep
+    /// their shape; of the others, those `owner`'s render rebuilds on
+    /// `comp`'s own build path remount it only through the guards and keys
+    /// the churn graph's mount edges read (#207, #213), and the rest render
+    /// on that write only through a hook: under `owner`, any; elsewhere,
+    /// one that is no read of a context, which only a provider under
+    /// `owner` would move. Fail closed on those, on another one `owner`'s
+    /// render rebuilds, and on a way the analysis does not complete.
+    pub fn may_remount(
+        &self,
+        program: &ProgramAnalysisResult,
+        comp: ComponentId,
+        owner: ComponentId,
+    ) -> bool {
+        let sites = |c: ComponentId| self.sites.get(&c).into_iter().flatten();
+        let mut way: HashSet<ComponentId> = HashSet::from([comp]);
+        let mut stack = vec![comp];
+        while let Some(c) = stack.pop() {
+            if self.unplaced.contains(&c) || !program.was_inter_analyzed(c) {
+                return true;
+            }
+            if program
+                .call_graph
+                .callers_of(c)
+                .iter()
+                .any(|x| !sites(c).any(|(b, _)| b == x))
+            {
+                return true;
+            }
+            for (b, placed) in sites(c) {
+                let Some(carriers) = placed else {
+                    return true;
+                };
+                for &x in std::iter::once(b).chain(carriers) {
+                    if way.insert(x) {
+                        stack.push(x);
+                    }
+                }
+            }
+        }
+        // The components of the way `owner`'s render rebuilds, and those
+        // under it, the components their elements are handed to included;
+        // and `comp`'s builders, all the way up.
+        let below = |handed: bool| {
+            let mut set: HashSet<ComponentId> = HashSet::from([owner]);
+            let mut grew = true;
+            while grew {
+                grew = false;
+                for &x in &way {
+                    if !set.contains(&x)
+                        && sites(x).any(|(b, placed)| {
+                            set.contains(b)
+                                || (handed && placed.iter().flatten().any(|k| set.contains(k)))
+                        })
+                    {
+                        set.insert(x);
+                        grew = true;
+                    }
+                }
+            }
+            set
+        };
+        let (rebuilt, under) = (below(false), below(true));
+        let mut built_above: HashSet<ComponentId> = HashSet::new();
+        let mut stack = vec![comp];
+        while let Some(x) = stack.pop() {
+            for (b, _) in sites(x) {
+                if built_above.insert(*b) {
+                    stack.push(*b);
+                }
+            }
+        }
+        way.iter()
+            .filter(|&&x| x != comp && !self.keep_shape.contains(&x))
+            .any(|x| {
+                if rebuilt.contains(x) {
+                    return !built_above.contains(x);
+                }
+                let under = under.contains(x);
+                program.components.get(x).is_none_or(|r| {
+                    r.hooks.iter().any(|h| match h {
+                        HookEntry::Custom {
+                            name,
+                            import_source,
+                            ..
+                        } if import_source.as_deref() == Some("react") => match name.as_str() {
+                            "useId" | "useDebugValue" | "useImperativeHandle" => false,
+                            "useContext" => under,
+                            _ => true,
+                        },
+                        HookEntry::Custom { .. } => true,
+                        _ => false,
+                    })
+                })
+            })
     }
 }
 
@@ -419,6 +571,11 @@ struct Element<'a> {
     /// What must hold still in the parent for the element to stay mounted:
     /// the guards of its block and its `key`.
     held: Vec<&'a Expr>,
+    /// When the element sits in the parent's output ([`placed_elements`]),
+    /// the components it is handed to on the way, as their children, each
+    /// of which keeps its shape: only the parent's render mounts it, under
+    /// `held`, and under theirs.
+    placed: Option<Vec<ComponentId>>,
 }
 
 /// The program's component tree, child → the elements that mount it (#213).
@@ -541,7 +698,9 @@ fn walk_elements<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a str, Option<&'a ElementO
     e.for_each_child(&mut |c| walk_elements(c, f));
 }
 
-fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
+/// The component tree, and the components a placed element was found to be
+/// handed to that keep their shape ([`keeps_shape`]).
+fn component_tree(result: &ProgramAnalysisResult) -> (ComponentTree<'_>, HashSet<ComponentId>) {
     /// Every node under `e`, with whether it sits inside a closure.
     fn walk<'a>(e: &'a Expr, closure: bool, f: &mut dyn FnMut(&'a Expr, bool)) {
         f(e, closure);
@@ -556,9 +715,9 @@ fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
         tree: &mut ComponentTree<'a>,
         table: &crate::ir::ComponentTable,
         parent: ComponentId,
-        e: &'a Expr,
-        closure: bool,
+        (e, closure): (&'a Expr, bool),
         guards: &[&'a Expr],
+        placed: &HashMap<*const Expr, Vec<ComponentId>>,
     ) {
         let Expr::CompApp {
             name,
@@ -597,13 +756,19 @@ fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
                 parent,
                 closure,
                 held,
+                placed: placed
+                    .get(&(e as *const Expr))
+                    .filter(|_| !closure)
+                    .cloned(),
             });
         }
     }
     let table = &result.component_table;
     let mut tree: ComponentTree = HashMap::new();
+    let mut shapes: HashMap<ComponentId, bool> = HashMap::new();
     for (&parent, r) in &result.components {
         let cfg = &r.render_cfg;
+        let placed = placed_elements(r, table, &mut |c| keeps_shape(c, result, &mut shapes));
         for block in cfg.blocks.values() {
             let guards: Vec<&Expr> = site_guards(cfg, block.id)
                 .into_iter()
@@ -611,7 +776,7 @@ fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
                 .collect();
             block.for_each_expr(&mut |e| {
                 walk(e, false, &mut |e, closure| {
-                    place(&mut tree, table, parent, e, closure, &guards)
+                    place(&mut tree, table, parent, (e, closure), &guards, &placed)
                 });
             });
         }
@@ -626,13 +791,257 @@ fn component_tree(result: &ProgramAnalysisResult) -> ComponentTree<'_> {
             if let Some(body) = hook.body_cfg() {
                 body.for_each_expr(&mut |e| {
                     walk(e, true, &mut |e, closure| {
-                        place(&mut tree, table, parent, e, closure, &[])
+                        place(&mut tree, table, parent, (e, closure), &[], &placed)
                     });
                 });
             }
         }
     }
-    tree
+    let keep_shape = shapes
+        .into_iter()
+        .filter(|(_, k)| *k)
+        .map(|(c, _)| c)
+        .collect();
+    (tree, keep_shape)
+}
+
+/// The component elements `r`'s render places in its output (#483), each
+/// with the components of the program it is handed to as their children on
+/// the way: one written in a returned expression through host elements,
+/// arrays, providers of a context the file proves and the children of a
+/// component whose render keeps its shape (`keeps`, [`keeps_shape`]), with
+/// no `key` above it and a type the file names; or held by a name the render
+/// uses there alone, bound under at least the return's guards (a `&&` or a
+/// ternary in JSX lowers to one). Any other element — bound to a name used
+/// elsewhere, handed to another component, a call or a hook, built in a
+/// closure — is mounted by whatever renders it.
+fn placed_elements(
+    r: &AnalysisResult<StateValue>,
+    table: &crate::ir::ComponentTable,
+    keeps: &mut dyn FnMut(ComponentId) -> bool,
+) -> HashMap<*const Expr, Vec<ComponentId>> {
+    /// What an element of the output hands its children to.
+    enum Carrier {
+        /// A provider of a context the file proves: React's, which renders
+        /// its children as they are.
+        Provider,
+        /// A component of the program whose render keeps its shape.
+        Keeps(ComponentId),
+    }
+    struct Walk<'a, 'k> {
+        r: &'a AnalysisResult<StateValue>,
+        table: &'a crate::ir::ComponentTable,
+        keeps: &'k mut dyn FnMut(ComponentId) -> bool,
+        uses: HashMap<&'a str, usize>,
+        bindings: HashMap<&'a str, Vec<(BlockId, &'a Expr)>>,
+        out: HashMap<*const Expr, Vec<ComponentId>>,
+    }
+    impl<'a> Walk<'a, '_> {
+        fn walk(&mut self, e: &'a Expr, guards: &[(&'a Expr, bool)], carriers: &[ComponentId]) {
+            match e.peel_ts() {
+                c @ Expr::CompApp {
+                    name,
+                    props,
+                    origin,
+                    value: None,
+                    ..
+                } if !matches!(origin.as_deref(), Some(ElementOrigin::Local(_))) => {
+                    self.out.insert(c as *const Expr, carriers.to_vec());
+                    let inner = match self.carrier(name, origin.as_deref()) {
+                        _ if keyed(props) => return,
+                        Some(Carrier::Provider) => carriers.to_vec(),
+                        Some(Carrier::Keeps(k)) => [carriers, &[k]].concat(),
+                        None => return,
+                    };
+                    if let Expr::ObjectLit { fields, .. } = props.peel_ts()
+                        && let Some(children) = object_member(fields, "children")
+                    {
+                        self.walk(children, guards, &inner);
+                    }
+                }
+                Expr::NativeElem {
+                    props, children, ..
+                } if !keyed(props) => {
+                    for c in children {
+                        self.walk(c, guards, carriers);
+                    }
+                }
+                Expr::ArrayLit { elems, .. } => {
+                    for c in elems {
+                        self.walk(c, guards, carriers);
+                    }
+                }
+                Expr::Var(v) if self.uses.get(v.as_str()) == Some(&1) => {
+                    let cfg = &self.r.render_cfg;
+                    for (block, rhs) in self.bindings.get(v.as_str()).cloned().unwrap_or_default() {
+                        let at = site_guards(cfg, block);
+                        if guards
+                            .iter()
+                            .all(|(g, t)| at.iter().any(|(h, u)| std::ptr::eq(*g, *h) && t == u))
+                        {
+                            self.walk(rhs, guards, carriers);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn carrier(&mut self, name: &str, origin: Option<&ElementOrigin>) -> Option<Carrier> {
+            if matches!(
+                origin,
+                Some(ElementOrigin::Unseen | ElementOrigin::Local(_))
+            ) {
+                return None;
+            }
+            let base = crate::engine::render_deps::provided_context_name(name);
+            if matches!(
+                self.r.module_consts.get(base),
+                Some(crate::ir::ModuleConstInit::Context(_))
+            ) {
+                return Some(Carrier::Provider);
+            }
+            match self.table.element(name, origin) {
+                ElementTarget::Component(c) if (self.keeps)(c) => Some(Carrier::Keeps(c)),
+                _ => None,
+            }
+        }
+    }
+    fn count<'a>(e: &'a Expr, uses: &mut HashMap<&'a str, usize>) {
+        match e {
+            Expr::Var(v) => *uses.entry(v.as_str()).or_default() += 1,
+            Expr::FnLit { body_cfg, .. } => body_cfg.for_each_expr(&mut |x| count(x, uses)),
+            _ => {}
+        }
+        e.for_each_child(&mut |c| count(c, uses));
+    }
+    let cfg = &r.render_cfg;
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    let mut bindings: HashMap<&str, Vec<(BlockId, &Expr)>> = HashMap::new();
+    for block in cfg.blocks.values() {
+        for stmt in &block.stmts {
+            if let Stmt::Let { var, rhs, .. } | Stmt::Assign { var, rhs, .. } = stmt {
+                bindings
+                    .entry(var.as_str())
+                    .or_default()
+                    .push((block.id, rhs));
+            }
+            stmt.for_each_expr(&mut |e| count(e, &mut uses));
+        }
+        if let Terminator::Return(e, _) = &block.term {
+            count(e, &mut uses);
+        }
+    }
+    for hook in &r.hooks {
+        for e in hook.call_exprs() {
+            count(e, &mut uses);
+        }
+        if let Some(body) = hook.body_cfg() {
+            body.for_each_expr(&mut |e| count(e, &mut uses));
+        }
+    }
+    let mut w = Walk {
+        r,
+        table,
+        keeps,
+        uses,
+        bindings,
+        out: HashMap::new(),
+    };
+    for block in cfg.blocks.values() {
+        if let Terminator::Return(e, _) = &block.term {
+            let guards = site_guards(cfg, block.id);
+            w.walk(e, &guards, &[]);
+        }
+    }
+    w.out
+}
+
+/// Does the props object hold a `key`, or a spread that may?
+fn keyed(props: &Expr) -> bool {
+    match props.peel_ts() {
+        Expr::ObjectLit { fields, .. } => fields
+            .iter()
+            .any(|(k, _)| k == "key" || k.starts_with(SPREAD_KEY_PREFIX)),
+        _ => true,
+    }
+}
+
+/// Does `c`'s render build the same tree at every render (#483): one path
+/// through it, no call, no `key`, and no element but host elements and
+/// providers of contexts its file proves, in its render and in the bodies
+/// of its memos? Then whatever it is handed and renders keeps its type, key
+/// and position: its render remounts nothing. A component met again while
+/// its answer is pending does not.
+fn keeps_shape(
+    c: ComponentId,
+    result: &ProgramAnalysisResult,
+    memo: &mut HashMap<ComponentId, bool>,
+) -> bool {
+    if let Some(&k) = memo.get(&c) {
+        return k;
+    }
+    memo.insert(c, false);
+    fn plain(e: &Expr, consts: &HashMap<Var, crate::ir::ModuleConstInit>) -> bool {
+        let here = match e {
+            Expr::Call { .. } | Expr::New { .. } => false,
+            Expr::CompApp {
+                name,
+                props,
+                origin,
+                value,
+                ..
+            } => {
+                value.is_none()
+                    && !matches!(
+                        origin.as_deref(),
+                        Some(ElementOrigin::Unseen | ElementOrigin::Local(_))
+                    )
+                    && matches!(
+                        consts.get(crate::engine::render_deps::provided_context_name(name)),
+                        Some(crate::ir::ModuleConstInit::Context(_))
+                    )
+                    && !keyed(props)
+            }
+            Expr::NativeElem { props, .. } => !keyed(props),
+            Expr::FnLit { body_cfg, .. } => !body_builds_elements(body_cfg),
+            _ => true,
+        };
+        let mut ok = here;
+        e.for_each_child(&mut |x| ok = ok && plain(x, consts));
+        ok
+    }
+    fn body_builds_elements(cfg: &CFG) -> bool {
+        fn builds(e: &Expr) -> bool {
+            let mut found = matches!(e, Expr::CompApp { .. } | Expr::NativeElem { .. })
+                || matches!(e, Expr::FnLit { body_cfg, .. } if body_builds_elements(body_cfg));
+            e.for_each_child(&mut |x| found = found || builds(x));
+            found
+        }
+        let mut found = false;
+        cfg.for_each_expr(&mut |e| found = found || builds(e));
+        found
+    }
+    fn one_path(cfg: &CFG) -> bool {
+        cfg.blocks
+            .values()
+            .all(|b| !matches!(b.term, Terminator::Branch { .. }))
+    }
+    let k = result.components.get(&c).is_some_and(|r| {
+        let consts = &r.module_consts;
+        let mut ok = one_path(&r.render_cfg);
+        r.render_cfg
+            .for_each_expr(&mut |e| ok = ok && plain(e, consts));
+        ok && r.hooks.iter().all(|h| match h {
+            HookEntry::Memo { body_cfg, .. } => {
+                let mut ok = one_path(body_cfg);
+                body_cfg.for_each_expr(&mut |e| ok = ok && plain(e, consts));
+                ok
+            }
+            _ => h.body_cfg().is_none_or(|b| !body_builds_elements(b)),
+        })
+    });
+    memo.insert(c, k);
+    k
 }
 
 /// Every component whose render builds `c`'s element or an ancestor's: the
@@ -650,8 +1059,13 @@ fn ancestors(c: ComponentId, tree: &ComponentTree<'_>) -> HashSet<ComponentId> {
     seen
 }
 
-/// Build all churn edges of the program.
-pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
+/// Build all churn edges of the program, on its component tree and the
+/// components an element the tree does not place may mount.
+fn build_edges(
+    result: &ProgramAnalysisResult,
+    tree: &ComponentTree<'_>,
+    unplaced: &HashSet<ComponentId>,
+) -> Vec<ChurnEdge> {
     // Per-component facts the proofs read.
     struct CompCtx<'a> {
         /// What the invariance proofs read ([`LoopFacts`]).
@@ -735,10 +1149,9 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 .any(|w| w.writes_store() && w.phase != WriterPhase::Handler)
     });
 
-    // The component tree (#213), and the components a write the loop can run
-    // may move a slot of: a write through a callback prop included, so
-    // wherever it sits — the child itself, a sibling subtree (#206).
-    let tree = component_tree(result);
+    // The components a write the loop can run may move a slot of: a write
+    // through a callback prop included, so wherever it sits — the child
+    // itself, a sibling subtree (#206).
     let moved: HashSet<QualifiedSlot> = result
         .components
         .iter()
@@ -770,7 +1183,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
         .components
         .keys()
         .map(|&c| {
-            let up = ancestors(c, &tree);
+            let up = ancestors(c, tree);
             let mut v: Vec<QualifiedSlot> = moved
                 .iter()
                 .filter(|s| up.contains(&s.0))
@@ -822,17 +1235,14 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
     // Which components stay mounted across the loop, on the component tree
     // (#162, #213). One an element the tree does not place may mount does
     // not: nothing says what that element is under (#313).
-    let mut stays_memo: HashMap<ComponentId, bool> = mounted_unplaced(result)
-        .into_iter()
-        .map(|c| (c, false))
-        .collect();
+    let mut stays_memo: HashMap<ComponentId, bool> = unplaced.iter().map(|&c| (c, false)).collect();
     let kept_mounted: HashMap<ComponentId, bool> = result
         .components
         .keys()
         .map(|&c| {
             (
                 c,
-                stays(c, &tree, result, &ctxs, store_moves, &mut stays_memo),
+                stays(c, tree, result, &ctxs, store_moves, &mut stays_memo),
             )
         })
         .collect();

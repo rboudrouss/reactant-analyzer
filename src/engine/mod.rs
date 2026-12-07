@@ -35,8 +35,8 @@ pub use analysis_result::{
 pub use calls::{CallRelation, Escapes, Targets};
 pub use cfg_analyzer::analyze_cfg;
 pub use churn::{
-    Carrier, ChurnCycle, ChurnEdge, ChurnGraph, EdgeStrength, EdgeWhy, EveryRender, Obstacle,
-    Trigger,
+    Carrier, ChurnCycle, ChurnEdge, ChurnGraph, EdgeStrength, EdgeWhy, EveryRender, Mounts,
+    Obstacle, Trigger,
 };
 pub use component_cache::ComponentCache;
 pub use component_registry::{ComponentKey, ComponentRegistry};

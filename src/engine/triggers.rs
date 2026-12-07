@@ -38,7 +38,7 @@ use crate::{
         stores::{Heap, MemoStore, StateStore},
     },
     engine::{
-        AnalysisResult, FreshDeps,
+        AnalysisResult, FreshDeps, ProgramAnalysisResult, WriterPhase,
         guards::{call_may_differ, site_guards, write_settles_member},
         render_deps::{Deps, Source},
         setters::must_memo_vals,
@@ -618,4 +618,46 @@ pub fn triggers_of(
     hook: HookLabel,
 ) -> impl Iterator<Item = &EffectTrigger> {
     rows.iter().filter(move |t| t.hook == hook)
+}
+
+/// May a write of `slot`, another component's, move a dep of effect `label`
+/// of `comp` at the renders it causes (#483)? The write renders the slot's
+/// owner again, which may move any slot of its own (a write its render
+/// makes) and any slot a write that may run at a render moves; a dep of an
+/// effect of [`Rerun::OnSlots`] moves with its rows' slots alone, besides
+/// the props and the providers its relation names, which are read as moving.
+pub fn deps_move_on_write(
+    program: &ProgramAnalysisResult,
+    comp: ComponentId,
+    label: HookLabel,
+    slot: QualifiedSlot,
+) -> bool {
+    let Some(r) = program.components.get(&comp) else {
+        return true;
+    };
+    slot.0 == comp
+        || r.rerun(label) != Some(Rerun::OnSlots)
+        || r.effect_props.contains(&label)
+        || r.effect_providers
+            .get(&label)
+            .is_some_and(|p| !p.is_empty())
+        || triggers_of(&r.effect_triggers, label)
+            .any(|t| t.slot.0 == slot.0 || written_at_render(program, t.slot))
+}
+
+/// May a write of `slot` run while some component renders: one in a render
+/// or a memo body, a callback's, or one with no timing summary?
+fn written_at_render(program: &ProgramAnalysisResult, slot: QualifiedSlot) -> bool {
+    program.components.iter().any(|(&c, r)| {
+        r.slot_writers.iter().any(|w| {
+            (w.owner.unwrap_or(c), w.slot) == slot
+                && matches!(
+                    w.phase,
+                    WriterPhase::Render
+                        | WriterPhase::Memo
+                        | WriterPhase::Callback
+                        | WriterPhase::Unknown
+                )
+        })
+    })
 }
