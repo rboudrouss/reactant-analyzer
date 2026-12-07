@@ -121,10 +121,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   message; the output states when it is on. A row called during render, a
   dispatch row and every `infinite-loop` row keep their level. The JSON summary
   gains `hidden_package_hand_overs` and `hidden_package_hand_over_setters`.
-  On the corpus 2,469 of 5,856 rows leave the default view (mantine 1,135,
-  twenty 779, dub 243, chakra-ui 229; predicted from the last corpus run, the
+  On the corpus 2,489 of 5,924 rows leave the default view (mantine 1,135,
+  twenty 847, dub 211, chakra-ui 227; predicted from the last corpus run, the
   nine small repos measured exactly). The oracle reads every program both
-  ways: 95 of 1,044 cases go from `tp` to `disclosed` by default (14 from `fp`
+  ways: 102 of 1,098 cases go from `tp` to `disclosed` by default (16 from `fp`
   to `tn`), and stay `tp` with the option; fuzz seed 1 × 1,000 has 0
   false negatives and 0 unsound Errors in both readings.
 - A context only the program reads and provides (bound by a module to
