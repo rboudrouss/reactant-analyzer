@@ -197,10 +197,8 @@ pub fn collect_module_facts(
         }
     }
     wrapper_aliases(program, file, &bindings, &mut re_exports.named);
-    if !re_exports.named.iter().any(|(e, _, _)| e == "default")
-        && let Some((from, name)) = own_default(program, file, &bindings)
-    {
-        re_exports.named.push(("default".to_string(), from, name));
+    if !re_exports.named.iter().any(|(e, _, _)| e == "default") {
+        re_exports.own_default = own_default(program, file, &bindings);
     }
     // A name the module declares is its own: never a star target's, and
     // never its default, which a default import asks for under any name.
@@ -2108,18 +2106,13 @@ mod tests {
         assert!(r.declared.contains("Cell") && r.declared.contains("MemoPkg"));
     }
 
-    /// #494: a module's own `export default` is an edge to the binding it
-    /// names, which a default import asks for; a call's result names none.
+    /// #494: a module's own `export default` is the binding it names, which a
+    /// default import asks for; a call's result names none, and a wrapper of
+    /// a name stays a forwarded edge.
     #[test]
-    fn the_default_export_is_an_edge_to_the_binding_it_names() {
+    fn the_default_export_is_the_binding_it_names() {
         let default = |src: &str| -> Vec<(PathBuf, String)> {
-            facts_of(src)
-                .re_exports
-                .named
-                .into_iter()
-                .filter(|(e, _, _)| e == "default")
-                .map(|(_, f, n)| (f, n))
-                .collect()
+            facts_of(src).re_exports.own_default.into_iter().collect()
         };
         let at = |n: &str, name: &str| vec![(PathBuf::from(format!("/root/{n}.tsx")), name.into())];
         assert_eq!(
@@ -2149,6 +2142,17 @@ mod tests {
             at("row", "Row")
         );
         assert!(default("export default connect(x)(Y);").is_empty());
+        let wrapped = facts_of(
+            "import { memo } from 'react';\nfunction Row() { return null; }\nexport default memo(Row);",
+        );
+        assert_eq!(wrapped.re_exports.own_default, None);
+        assert!(
+            wrapped
+                .re_exports
+                .named
+                .iter()
+                .any(|(e, _, n)| e == "default" && n == "Row")
+        );
     }
 
     #[test]

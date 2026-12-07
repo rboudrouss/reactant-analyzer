@@ -453,21 +453,24 @@ pub struct ReExports {
     /// export { a as b }`), and a binding of one of React's wrappers around a
     /// name (`const b = memo(a)`, `export default memo(a)`, #64). A `default`
     /// origin is recorded under the exported name, the convention a default
-    /// import already follows. The module's own `export default` is the
-    /// binding it names (`("default", this file, "Page")`, #492).
+    /// import already follows.
     pub named: Vec<(String, PathBuf, String)>,
     /// `export * from "./x"` targets, in source order.
     pub star: Vec<PathBuf>,
     /// The module's own top-level names, recorded only when `star` is
-    /// non-empty or the module has a `default`: a local export shadows a star
+    /// non-empty or a `default` is forwarded: a local export shadows a star
     /// re-export and is not the default, and a declared name stands in for
     /// "maybe exported locally" — stopping there is sound.
     pub declared: HashSet<String>,
+    /// The binding the module's own `export default` is, when no `named` edge
+    /// forwards it: what a question for `default` reaches (#494), and only
+    /// that question.
+    pub own_default: Option<(PathBuf, String)>,
 }
 
 impl ReExports {
     pub fn is_empty(&self) -> bool {
-        self.named.is_empty() && self.star.is_empty()
+        self.named.is_empty() && self.star.is_empty() && self.own_default.is_none()
     }
 }
 
@@ -509,7 +512,11 @@ impl ReExportGraph {
         if let Some((_, from, imported)) = edges.named.iter().find(|(e, _, _)| e == name) {
             return self.walk(from, imported, defines, false, seen);
         }
-        if name == "default" || edges.declared.contains(name) {
+        if name == "default" {
+            let (from, own) = edges.own_default.as_ref()?;
+            return self.walk(from, own, defines, false, seen);
+        }
+        if edges.declared.contains(name) {
             return None;
         }
         let mut found: Option<(PathBuf, String)> = None;
@@ -1132,13 +1139,13 @@ mod tests {
     /// star is never a target's default, however that target names it.
     #[test]
     fn a_star_never_forwards_a_default() {
-        let own_default = |name: &str| ReExports {
-            named: vec![named("default", "/a.ts", name)],
+        let forwarded = ReExports {
+            named: vec![named("default", "/a.ts", "useA")],
             ..Default::default()
         };
         let g = graph(&[
             ("/index.ts", star(&["/a.ts", "/b.ts"])),
-            ("/a.ts", own_default("useA")),
+            ("/a.ts", forwarded),
         ]);
         let defines = |f: &Path, n: &str| {
             (f == Path::new("/a.ts") && n == "useA") || (f == Path::new("/b.ts") && n == "useB")
@@ -1148,10 +1155,25 @@ mod tests {
             Some((PathBuf::from("/b.ts"), "useB".to_string()))
         );
         assert_eq!(g.origin(Path::new("/index.ts"), "useC", &defines), None);
+    }
+
+    /// #494: a module's own default answers a question for `default`, and
+    /// only that one: any other name it does not define stays unresolved.
+    #[test]
+    fn the_own_default_answers_only_default() {
+        let g = graph(&[(
+            "/page.tsx",
+            ReExports {
+                own_default: Some((PathBuf::from("/page.tsx"), "Page".to_string())),
+                ..Default::default()
+            },
+        )]);
+        let defines = |f: &Path, n: &str| f == Path::new("/page.tsx") && n == "Page";
         assert_eq!(
-            g.origin(Path::new("/a.ts"), "default", &defines),
-            Some((PathBuf::from("/a.ts"), "useA".to_string()))
+            g.origin(Path::new("/page.tsx"), "default", &defines),
+            Some((PathBuf::from("/page.tsx"), "Page".to_string()))
         );
+        assert_eq!(g.origin(Path::new("/page.tsx"), "Other", &defines), None);
     }
 
     #[test]
