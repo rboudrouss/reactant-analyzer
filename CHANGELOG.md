@@ -454,6 +454,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   was lost: React looped with nothing reported. Such a function is no longer a
   utility the analysis follows; what it is handed is handed over at its call
   (#500).
+- A TypeScript parameter property (`constructor(private s: S) {}`) was never
+  written on the instance, so a method calling `this.s(…)` called nothing; only
+  the hand-over of the constructor's argument reported the setter. The
+  constructor now writes each one on `this` as it starts, after `super(…)` in
+  a derived class (#502).
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or
   `dispatch(…)` stores) called through a read of the slot ran nothing: a

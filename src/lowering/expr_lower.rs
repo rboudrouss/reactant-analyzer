@@ -268,9 +268,19 @@ pub(super) fn lower_class(class: &Class, builder: &mut BlockBuilder) -> Expr {
             args: vec![],
         }
     });
+    let properties = ctor
+        .into_iter()
+        .flat_map(|f| &f.params.items)
+        .filter(|p| p.accessibility.is_some() || p.readonly || p.r#override)
+        .filter_map(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(id.name.to_string()),
+            _ => None,
+        })
+        .collect();
     let scope = CtorScope {
         parent,
         fields: init,
+        properties,
     };
     let (params, body_cfg) = build_construct_cfg(ctor, methods, &ctx.member(Some(scope)));
     fields.push((
