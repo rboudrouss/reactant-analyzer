@@ -317,6 +317,9 @@ that writes it (see *Cross-file limits*).
 - A child's mount-only effect is read as firing once when every element that mounts it sits
   outside closures, on every path or behind guards that hold still, without a `key` that moves,
   and its parent stays mounted in turn ([#213](https://github.com/rboudrouss/reactant-analyzer/issues/213)).
+  "Its parent" is the component that builds the element: one it is handed to as `children`,
+  which may remount it under a `key` or a wrapper of its own, is not read, a false negative
+  [#489](https://github.com/rboudrouss/reactant-analyzer/issues/489).
   A child rendered from a `.map` callback (any closure) is read as remounting, the fail-closed
   side [#162](https://github.com/rboudrouss/reactant-analyzer/issues/162), and so is one a hook's
   body builds — a `useCallback`, a `useMemo`, a custom hook's own, which an element may take as
