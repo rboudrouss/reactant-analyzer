@@ -101,8 +101,8 @@ const limits = (() => {
   const handed = !handOvers
     ? ""
     : packageHandOvers === handOvers
-      ? `${setters} setter(s) handed to package code the analysis does not see (${handOvers} site(s))`
-      : `${setters} setter(s) handed to code the analysis does not follow (${handOvers} site(s)${packageHandOvers ? `, ${packageHandOvers} of them in package code` : ""})`;
+      ? `${setters} setter(s) reached by package code the analysis does not see (${handOvers} site(s))`
+      : `${setters} setter(s) reached by code the analysis does not follow (${handOvers} site(s)${packageHandOvers ? `, ${packageHandOvers} of them in package code` : ""})`;
   if (!handed) return `${others} info finding(s)`;
   return others ? `${handed} and ${others} other info finding(s)` : handed;
 })();

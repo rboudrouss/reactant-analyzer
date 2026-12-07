@@ -1,18 +1,18 @@
 {
-  "total": 3434,
-  "digest": "c2196cac99fa3db5f1fdb38af8edae2d911f2041733bc51c75523a8eeac8a268",
+  "total": 3331,
+  "digest": "91da66c9e49558219ca25c87939e541920c3037bbaff56800bb0a4b45fa56258",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
     "cross-component-infinite-loop": 372,
-    "cross-setter-in-render": 299,
+    "cross-setter-in-render": 202,
     "frozen-initial-state": 73,
     "infinite-loop": 438,
     "lazy-init": 223,
     "missing-cleanup": 4,
     "missing-deps": 498,
     "redundant-set-state": 2,
-    "setter-in-render": 29,
+    "setter-in-render": 23,
     "stale-closure": 1,
     "state-lifted-too-high": 179,
     "state-mutation": 18,
@@ -21,26 +21,26 @@
     "wasted-subtree-render": 479
   },
   "by_repo": {
-    "ai-chatbot": 42,
+    "ai-chatbot": 38,
     "bulletproof-react": 25,
-    "chakra-ui": 136,
+    "chakra-ui": 129,
     "commerce": 5,
-    "dub": 1119,
-    "excalidraw": 126,
-    "mantine": 562,
-    "memos": 160,
-    "next-shadcn-dashboard-starter": 31,
+    "dub": 1107,
+    "excalidraw": 123,
+    "mantine": 521,
+    "memos": 157,
+    "next-shadcn-dashboard-starter": 28,
     "novel": 8,
     "precedent": 1,
     "shadcn-admin": 26,
-    "twenty": 1190,
+    "twenty": 1160,
     "zustand": 3
   },
   "hidden": {
     "ai-chatbot": {
-      "infos": 265,
-      "hand_overs": 36,
-      "setters": 39,
+      "infos": 269,
+      "hand_overs": 40,
+      "setters": 95,
       "package_hand_overs": 25,
       "package_setters": 28
     },
@@ -52,9 +52,9 @@
       "package_setters": 30
     },
     "chakra-ui": {
-      "infos": 10913,
-      "hand_overs": 231,
-      "setters": 237,
+      "infos": 10920,
+      "hand_overs": 238,
+      "setters": 244,
       "package_hand_overs": 4,
       "package_setters": 4
     },
@@ -66,37 +66,37 @@
       "package_setters": 2
     },
     "dub": {
-      "infos": 4479,
-      "hand_overs": 473,
-      "setters": 4078,
-      "package_hand_overs": 262,
-      "package_setters": 3665
+      "infos": 4485,
+      "hand_overs": 479,
+      "setters": 4616,
+      "package_hand_overs": 256,
+      "package_setters": 641
     },
     "excalidraw": {
-      "infos": 406,
-      "hand_overs": 41,
-      "setters": 64,
-      "package_hand_overs": 20,
-      "package_setters": 32
+      "infos": 407,
+      "hand_overs": 42,
+      "setters": 78,
+      "package_hand_overs": 18,
+      "package_setters": 19
     },
     "mantine": {
-      "infos": 10145,
-      "hand_overs": 1136,
-      "setters": 1329,
+      "infos": 10186,
+      "hand_overs": 1177,
+      "setters": 29525,
       "package_hand_overs": 1,
       "package_setters": 1
     },
     "memos": {
-      "infos": 698,
-      "hand_overs": 163,
-      "setters": 425,
-      "package_hand_overs": 141,
-      "package_setters": 400
+      "infos": 699,
+      "hand_overs": 164,
+      "setters": 481,
+      "package_hand_overs": 139,
+      "package_setters": 261
     },
     "next-shadcn-dashboard-starter": {
-      "infos": 676,
-      "hand_overs": 33,
-      "setters": 53,
+      "infos": 679,
+      "hand_overs": 36,
+      "setters": 71,
       "package_hand_overs": 23,
       "package_setters": 43
     },
@@ -122,11 +122,11 @@
       "package_setters": 45
     },
     "twenty": {
-      "infos": 11395,
-      "hand_overs": 936,
-      "setters": 5605,
-      "package_hand_overs": 89,
-      "package_setters": 2989
+      "infos": 11417,
+      "hand_overs": 958,
+      "setters": 14329,
+      "package_hand_overs": 81,
+      "package_setters": 121
     },
     "zustand": {
       "infos": 14,

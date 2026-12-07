@@ -901,7 +901,12 @@ carries an Error.
   (`const o = {…}; return o`), a member written as a name (`return { emit }`) — `X.m` stays a
   method of a module object. The writes one dispatching call's listeners make are judged
   one by one and reported as one row of that call, at the call, listing the setters (`dispatch`
-  and `setters` in the JSON); an effect's call is one `cross-component-infinite-loop` row. The
+  and `setters` in the JSON); an effect's call is one `cross-component-infinite-loop` row. A call
+  in code handed to a callee the analysis does not see or does not follow ("sits in code handed
+  to …") says the same ignorance as a setter handed there, and has its level (#507): an Info, a
+  Warning for the program's code under `--warn-unfollowed-hand-overs`, counted with the
+  hand-overs (one site per row, the setters its listeners may call); a call the render itself
+  makes is a Warning, and an effect's call through such a callee stays `infinite-loop`'s. The
   program's test
   files are not read (`*.test.*`, `*.spec.*` are no source files to the walk), so a dispatch there
   makes nothing ⊤.
@@ -1080,10 +1085,12 @@ carries an Error.
     prop's member a child it follows calls — is claimed where it is made, as that body's placed
     row ("called during render of …", a Warning or an Error whatever the option), and the site
     that handed it over keeps no row of its own. A site that hands one setter each way
-    is two rows, one per kind, and a slot reached both ways is the program's. A tsconfig alias the run could not load also maps to no file, so its imports
+    is two rows, one per kind, and a slot reached both ways is the program's. A dispatching call
+    (`ref.current.focus()`) that sits in such code is a row of the same kind at the same level,
+    "sits in code handed to …" (#507). A tsconfig alias the run could not load also maps to no file, so its imports
     read as a package's; the run then reports the alias as a blind spot.
 
-  Without `--info` the human summary ends with "N setter(s) handed to code the analysis does not
+  Without `--info` the human summary ends with "N setter(s) reached by code the analysis does not
   follow (M site(s), P of them in package code) … are not shown", and names the option; a run that
   shows nothing but hid Info rows does not print "no issues found": it says the analysis is not
   exhaustive and names what it met. The JSON's `summary.hidden_infos`, `hidden_hand_overs` and

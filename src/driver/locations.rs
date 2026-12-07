@@ -15,7 +15,7 @@
 //! again. `--fail-on` reads the unfiltered counts, so nothing about which
 //! findings exist changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ir::FileId;
 use crate::rules::{Diagnostic, Severity};
@@ -91,6 +91,7 @@ fn merge_dispatch<'d>(rows: impl IntoIterator<Item = &'d Diagnostic>) -> Option<
     let mut row = rows.next()?.clone();
     for d in rows {
         row.setters.extend(d.setters.iter().cloned());
+        row.handed_to = row.handed_to.zip(d.handed_to).map(|(a, b)| a.and(b));
     }
     row.setters.sort();
     row.setters.dedup();
@@ -98,7 +99,8 @@ fn merge_dispatch<'d>(rows: impl IntoIterator<Item = &'d Diagnostic>) -> Option<
     row.message = crate::rules::impls::setter_in_render::dispatch_message(
         at,
         &row.setters,
-        row.handed_to == Some(crate::engine::Handover::Package),
+        row.handed_to,
+        row.severity() == Severity::Warning,
     );
     Some(row)
 }
@@ -107,13 +109,26 @@ fn merge_dispatch<'d>(rows: impl IntoIterator<Item = &'d Diagnostic>) -> Option<
 /// component the report covers) the way [`LocationIndex::build`] groups the
 /// rows it shows.
 pub fn hidden<'a>(rows: impl IntoIterator<Item = &'a Diagnostic>, per_component: bool) -> Hidden {
-    let mut seen: HashSet<Key> = HashSet::new();
-    let mut out = Hidden::default();
+    let mut at: HashMap<Key, usize> = HashMap::new();
+    let mut groups: Vec<Vec<&Diagnostic>> = Vec::new();
     for d in rows {
         let key = key(d);
-        if key.1.is_some() && !per_component && !seen.insert(key) {
-            continue;
+        if key.1.is_some() && !per_component {
+            if let Some(&g) = at.get(&key) {
+                groups[g].push(d);
+                continue;
+            }
+            at.insert(key, groups.len());
         }
+        groups.push(vec![d]);
+    }
+    let mut out = Hidden::default();
+    for group in groups {
+        let merged = match group.as_slice() {
+            [first, _, ..] if merges_dispatch(first) => merge_dispatch(group.iter().copied()),
+            _ => None,
+        };
+        let d = merged.as_ref().unwrap_or(group[0]);
         out.infos += 1;
         if let Some(to) = d.handed_to {
             out.hand_overs += 1;

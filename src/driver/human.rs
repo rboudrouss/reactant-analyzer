@@ -441,15 +441,15 @@ fn limits(h: super::report::Hidden) -> String {
     let others = h.infos - h.hand_overs;
     let handed = |sites: usize| match (h.package_hand_overs, sites) {
         (p, s) if p == s => format!(
-            "{} setter(s) handed to package code the analysis does not see ({sites} site(s))",
+            "{} setter(s) reached by package code the analysis does not see ({sites} site(s))",
             h.setters
         ),
         (0, _) => format!(
-            "{} setter(s) handed to code the analysis does not follow ({sites} site(s))",
+            "{} setter(s) reached by code the analysis does not follow ({sites} site(s))",
             h.setters
         ),
         (p, _) => format!(
-            "{} setter(s) handed to code the analysis does not follow ({sites} site(s), {p} of \
+            "{} setter(s) reached by code the analysis does not follow ({sites} site(s), {p} of \
              them in package code)",
             h.setters
         ),
