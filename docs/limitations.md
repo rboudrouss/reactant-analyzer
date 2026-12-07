@@ -663,6 +663,10 @@ carries an Error.
   closure, in a `useMemo` body's concise return — even when the function neither calls nor keeps
   it; only a statement-level call (`const k = make(setN)`) is exact
   [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485).
+- **A direct `eval`** is not followed: a function that calls it is no utility the analysis
+  runs, so what it is handed is handed over at its call, but `eval` in a component's own body
+  may call any name of its scope, a setter included, with nothing reported
+  [#501](https://github.com/rboudrouss/reactant-analyzer/issues/501).
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error

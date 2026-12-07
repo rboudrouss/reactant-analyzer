@@ -449,6 +449,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A utility that calls `eval` directly (`function run(p) { eval("p()") }`) was
+  inlined at a statement-level call and the argument the evaluated code reads
+  was lost: React looped with nothing reported. Such a function is no longer a
+  utility the analysis follows; what it is handed is handed over at its call
+  (#500).
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or
   `dispatch(…)` stores) called through a read of the slot ran nothing: a
