@@ -544,6 +544,7 @@ pub fn render_deps(
         written: Default::default(),
         inline_hook: Default::default(),
         accessors: result.heap.defined(),
+        identities: &result.identity_exports,
     };
     let mut entry = Env::new();
     entry.insert(
@@ -643,6 +644,9 @@ struct Analyzer<'a> {
     inline_hook: std::cell::Cell<bool>,
     /// The member names some accessor of the program defines (#334).
     accessors: &'a AccessorNames,
+    /// The free names bound to a package's identity helper
+    /// ([`AnalysisResult::identity_exports`]).
+    identities: &'a HashSet<Var>,
 }
 
 struct Run {
@@ -1167,6 +1171,16 @@ impl<'a> Analyzer<'a> {
             }
             // Entries of its operand, of no known kind.
             Expr::Spread(arg) => DVal::of(self.eval(arg, env).deps),
+            // A package's identity helper (`queryOptions(o)`) is its
+            // argument (#296).
+            Expr::Call { fn_, args, .. }
+                if matches!(fn_.peel_ts(), Expr::Var(v)
+                    if self.identities.contains(v) && !env.contains_key(v))
+                    && args.len() == 1
+                    && !matches!(args[0].peel_ts(), Expr::Spread(_)) =>
+            {
+                self.eval(&args[0], env)
+            }
             Expr::Call { fn_, args, .. } | Expr::New { fn_, args, .. } => {
                 let name = match fn_.peel_ts() {
                     Expr::Var(v) => Some(v.as_str()),

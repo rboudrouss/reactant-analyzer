@@ -323,8 +323,10 @@ that writes it (see *Cross-file limits*).
   with its hook's arguments' sources. Not held, read as possibly new at any render: the result
   object itself, SWR's `isLoading` and `isValidating` and TanStack's status flags (not claimed
   stable), a value at a call whose options may carry `fallbackData`, `fallback` or `use` (SWR) or
-  `select` or `placeholderData` (TanStack) — an option the analysis cannot read (a spread, a call,
-  a prop, a name of a module or an import that is no function of the program) counts as one — and
+  `select` or `placeholderData` (TanStack) — an option the analysis cannot read counts as one: a
+  prop, a call of code it does not follow, a name of a module or an import that is no function of
+  the program; a program helper's return, `queryOptions(…)` (its argument), a spread or a member
+  of a literal (a parameter's default) are read — and
   every SWR value in a program that imports or re-exports `SWRConfig` or the package's namespace.
   Assumed: a response from the network is an event from outside, which no loop of the program's
   own needs; a TanStack client's default options hold the same functions across renders (a client

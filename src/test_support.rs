@@ -134,6 +134,7 @@ pub(crate) fn analysis_result(render_cfg: CFG) -> AnalysisResult<StateValue> {
         hook_provenance: vec![],
         reads_store: false,
         store_exports: Default::default(),
+        identity_exports: Default::default(),
         slot_writers: vec![],
         slot_seeds: vec![],
         registrations: vec![],

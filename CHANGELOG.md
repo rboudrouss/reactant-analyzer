@@ -123,7 +123,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   (react-router's `const [searchParams] = useSearchParams()`). Writers added so the store's
   writes stay seen: SWR's `cache` and `useSWRMutation`'s `reset`; a TanStack client's caches and
   default options, its cache writes under their method names off any receiver (a module's client),
-  `clear()` off a client no scope binds, and `new QueryClient()` itself.
+  `clear()` off a client no scope binds, and `new QueryClient()` itself. The options are read
+  through what the program says of them: a fetcher imported through barrels is a function of the
+  program, options a program helper builds are what it returns, TanStack's `queryOptions` and
+  `infiniteQueryOptions` return their argument, and a spread of a parameter's default or of a
+  literal holds what that literal holds.
 - **A call of a function the analysis runs hands it its arguments, and no other
   code** (#485): `1 + make(setN)`, `useMemo(() => merge(inProps), …)`, a
   closure's call, `new K(setN)`, a call of a `useCallback`'s value. Every

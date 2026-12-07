@@ -1014,6 +1014,43 @@ fn a_configured_library_or_a_client_built_in_a_render_keeps_the_claim() {
     );
 }
 
+/// The options a call reads through a program helper, TanStack's identity
+/// helper, a destructured parameter's default or a spread of it carry no
+/// option that recomputes `data` (#296): the copy settles, as React does.
+#[test]
+fn options_read_through_helpers_and_defaults_hold_the_value() {
+    for src in [
+        r#"
+        import { useEffect, useState } from "react";
+        import { queryOptions, useQuery } from "@tanstack/react-query";
+        const itemOptions = (id: number) => queryOptions({ queryKey: ["i", id], queryFn: () => Promise.resolve({ name: "a" }) });
+        export function Page() {
+          const { data } = useQuery(itemOptions(1));
+          const [v, setV] = useState<any>(null);
+          useEffect(() => { setV(data?.name ?? null); }, [data]);
+          return null;
+        }
+        "#,
+        r#"
+        import { useEffect, useState } from "react";
+        import useSWR from "swr";
+        async function fetcher(url: string) { return { url }; }
+        function useWorkspace({ swrOpts }: { swrOpts?: any } = {}) {
+          const { data: workspace, error } = useSWR("/api/w", fetcher, { dedupingInterval: 60000, ...swrOpts });
+          return { ...workspace, id: workspace?.id, error };
+        }
+        export function Page() {
+          const { id } = useWorkspace();
+          const [v, setV] = useState<any>(null);
+          useEffect(() => { setV({ id }); }, [id]);
+          return null;
+        }
+        "#,
+    ] {
+        assert!(binary_loops(src).is_empty(), "{src}");
+    }
+}
+
 /// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
 /// so does a write of a value deep-equal to the cached one; a store write is
 /// never killed (ADR-046), so both keep the Warning: a tolerated false

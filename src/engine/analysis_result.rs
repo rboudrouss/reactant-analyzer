@@ -248,6 +248,10 @@ pub struct AnalysisResult<D: AbstractDomain> {
     /// a store writer (`import { mutate } from "swr"`), each bound to that
     /// summary: the outermost scope a mover's name is resolved in.
     pub store_exports: HashMap<Var, Expr>,
+    /// The package imports the component's code reads that return their
+    /// first argument (`queryOptions` of TanStack Query, #296): a call of one
+    /// is its argument.
+    pub identity_exports: std::collections::HashSet<Var>,
     /// The slot → writers relation (ADR-027 §1): one row per (region,
     /// alias-resolved setter variable, sync-vs-nested) with a witness span,
     /// `region` lexical-exact and `phase` a MAY verdict (⊤ = `Unknown`).

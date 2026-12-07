@@ -93,6 +93,9 @@ pub struct SummaryRegistry {
     /// What a package's export is, by `(package, exported name)`, where a
     /// summary says: a store writer the package hands out outright (#499).
     exports: HashMap<(String, String), SummaryValue>,
+    /// The package exports that return their first argument, by
+    /// `(package, exported name)` (#296).
+    identities: std::collections::HashSet<(String, String)>,
 }
 
 impl SummaryRegistry {
@@ -100,7 +103,14 @@ impl SummaryRegistry {
         SummaryRegistry {
             summaries: HashMap::new(),
             exports: HashMap::new(),
+            identities: std::collections::HashSet::new(),
         }
+    }
+
+    /// Does `package`'s export `name` return its first argument?
+    pub fn returns_argument(&self, package: &str, name: &str) -> bool {
+        self.identities
+            .contains(&(package.to_string(), name.to_string()))
     }
 
     /// Record that `package`'s export `name` is `value`.
@@ -232,6 +242,13 @@ impl SummaryRegistry {
         // (query-core 5.99.0 `build/modern/queryClient.js:26-33`, `:256-296`).
         for pkg in ["@tanstack/react-query", "@tanstack/query-core"] {
             r.register_export(pkg, "QueryClient", WRITER);
+        }
+        // The options helpers return what they are given (react-query
+        // 5.99.0 `build/modern/queryOptions.js:2-4`,
+        // `infiniteQueryOptions.js:2-4`): the options a call reads.
+        for name in ["queryOptions", "infiniteQueryOptions"] {
+            r.identities
+                .insert(("@tanstack/react-query".to_string(), name.to_string()));
         }
         let query = |name, members| CachedShape {
             name,
