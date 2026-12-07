@@ -222,11 +222,13 @@ that writes it (see *Cross-file limits*).
   child element's props and calls a handler there while it renders or in an effect — a component
   the analysis runs (`props.children.props.onClick()`), one it does not resolve (a member element,
   a `cloneElement` wrapper with no JSX of its own), a package's, a callee it does not follow
-  [#465](https://github.com/rboudrouss/reactant-analyzer/issues/465). Missed too: a closure a
-  state slot's initial value holds (`useState({ tick })`, `useState(api)`, what a lazy initializer
-  returns), which React hands back at every read of the slot, called through it: the slot's value
-  is placed nowhere and the initial value is handed over nowhere, unlike a setter's argument
-  [#471](https://github.com/rboudrouss/reactant-analyzer/issues/471).
+  [#465](https://github.com/rboudrouss/reactant-analyzer/issues/465). A state slot points where
+  the values its own component stores into it do — its initial value, a lazy initializer's result,
+  a setter's argument, an updater's or a reducer's return
+  ([#471](https://github.com/rboudrouss/reactant-analyzer/issues/471)) — but a value another
+  component stores through the setter it was handed is not placed: a read of the slot calls only
+  what the owner stored, and a closure the other component stored there from an effect is missed
+  [#486](https://github.com/rboudrouss/reactant-analyzer/issues/486).
 - **What a custom hook returns reaches the caller.** A setter, a slot value or a closure a hook
   returns in a literal (`return [v, setV]`, `return { v, setV, inc }`) is the caller's own alias
   of it once the hook is spliced (#185). Any other shape reaches the caller through the values
@@ -655,6 +657,11 @@ carries an Error.
   resolved to its method; and the other way, an array whose `map` the program replaces (on
   the array or on `Array.prototype`) reads as the builtin's
   [#312](https://github.com/rboudrouss/reactant-analyzer/issues/312).
+- **A setter handed to a program function the analysis runs** is handed over, a Warning, at every
+  call the lowering does not splice in place — nested in an expression (`1 + make(setN)`), in a
+  closure, in a `useMemo` body's concise return — even when the function neither calls nor keeps
+  it; only a statement-level call (`const k = make(setN)`) is exact
+  [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485).
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error

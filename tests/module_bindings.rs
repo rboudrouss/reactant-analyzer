@@ -80,10 +80,6 @@ fn a_setter_stored_in_a_module_binding_is_called_where_module_code_calls_it() {
             "setter-in-render:warning",
         ),
         (
-            "module-object-member-setter-memo-loops",
-            "setter-in-render:warning",
-        ),
-        (
             "module-binding-setter-effects-loops",
             "infinite-loop:warning",
         ),
@@ -94,6 +90,13 @@ fn a_setter_stored_in_a_module_binding_is_called_where_module_code_calls_it() {
     ] {
         assert_eq!(rules(case), [rule], "{case}");
     }
+    // The memo that runs once also hands the setter to module code, which
+    // may call it at any time (#335, #468): the store's row, besides the
+    // render's call.
+    assert_eq!(
+        rules("module-object-member-setter-memo-loops"),
+        ["setter-in-render:warning", "setter-in-render:warning"]
+    );
 }
 
 #[test]

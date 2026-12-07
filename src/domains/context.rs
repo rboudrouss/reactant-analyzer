@@ -587,11 +587,20 @@ impl<'a, D: AbstractDomain> AnalysisCtx<'a, D> {
         crate::domains::stores::resolve_locs_with(expr, env, self.heap, &returned)
     }
 
-    /// Weakly store `val` into slot `(owner, label)`: the component's own slot
-    /// in its store, another component's in the shared store its owner's
-    /// fixpoint imports. Every slot write lands through here.
-    pub fn write_slot(&mut self, owner: ComponentId, label: crate::ir::types::HookLabel, val: D) {
+    /// Weakly store `val`, pointing to `sites`, into slot `(owner, label)`:
+    /// the component's own slot in its store and its heap (#471), another
+    /// component's in the shared store its owner's fixpoint imports. Every
+    /// slot write lands through here.
+    pub fn write_slot(
+        &mut self,
+        owner: ComponentId,
+        label: crate::ir::types::HookLabel,
+        val: D,
+        sites: Option<Sites>,
+    ) {
         if owner == self.component {
+            let held = EnvVal::located(sites, val.as_state_value().unwrap_or_else(StateValue::top));
+            self.heap.hold_in_slot(owner.hook_site(label), &held);
             self.state.update(label, val);
         } else if let Some(inter) = self.inter
             && !inter.probe
