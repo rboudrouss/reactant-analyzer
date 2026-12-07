@@ -478,19 +478,14 @@ impl SetterInRender {
                         }
                     ),
                 ),
-                (Some(parent), _, _) => {
-                    let (accessor, verb) = wording.accessor().unwrap_or_default();
-                    (
-                        "cross-setter-in-render",
-                        format!(
-                            "{} is called{} in {accessor}. If the render {verb} it, `{}` \
-                             re-renders its parent on every render",
-                            wording.of_parent(&result.display_name(parent)),
-                            wording.through_link(),
-                            result.display_name(component)
-                        ),
-                    )
-                }
+                (Some(parent), _, _) => (
+                    "cross-setter-in-render",
+                    cross_accessor_message(
+                        &wording,
+                        &result.display_name(parent),
+                        &result.display_name(component),
+                    ),
+                ),
             };
             let mut d = row(rule_name, proof, handed, w.handover, warned, message);
             d = match w.owner {
@@ -629,8 +624,8 @@ impl SetterInRender {
                 if let Some(at) = &w.dispatch {
                     return Some(dispatch_row(ctx, w, &wording, at));
                 }
-                let handed = (!sync && w.owner.is_none())
-                    .then(|| wording.handed(w, None))
+                let handed = (!sync)
+                    .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                     .flatten();
                 let warned = is_warned(w.handover, ctx);
                 let (rule_name, message) = match (w.owner, &handed) {
@@ -656,6 +651,14 @@ impl SetterInRender {
                         ),
                     ),
                     (None, _) => ("setter-in-render", unknown_accessor_message(&wording)),
+                    (Some(parent), _) if !sync => (
+                        "cross-setter-in-render",
+                        cross_accessor_message(
+                            &wording,
+                            &result.display_name(parent),
+                            &result.display_name(component),
+                        ),
+                    ),
                     (Some(parent), _) => (
                         "cross-setter-in-render",
                         format!(
@@ -699,6 +702,18 @@ fn unknown_accessor_message(wording: &Wording) -> String {
          every render",
         wording.setter(),
         wording.through_link()
+    )
+}
+
+/// [`unknown_accessor_message`] for a write of the slot of `parent`, a
+/// parent of `component`.
+fn cross_accessor_message(wording: &Wording, parent: &str, component: &str) -> String {
+    let (accessor, verb) = wording.accessor().unwrap_or_default();
+    format!(
+        "{} is called{} in {accessor}. If the render {verb} it, `{component}` \
+         re-renders its parent on every render",
+        wording.of_parent(parent),
+        wording.through_link(),
     )
 }
 

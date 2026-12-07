@@ -122,6 +122,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 - An argument a utility takes through a rest parameter, or one past its
   parameters, at a statement-level call (`const l = count(setN, 1)`) is the
   body's `arguments`, not a hand-over (#435).
+- A parent's setter a `useMemo` body hands to code the analysis does not
+  follow (`useMemo(() => pkgMerge(inProps), …)`) is the hand-over row, an
+  Info by default and a Warning under `--warn-unfollowed-hand-overs` for the
+  program's code, as the same call in the render body is: it read "called in
+  a useMemo body", a Warning, though no call was seen (#468).
 - **A function of the program runs where a call hands it a setter, a closure
   or an object reaching one** (#52, #358): an operand, a memo's concise
   return, a closure, a custom hook's body or effect, a builtin's callback
