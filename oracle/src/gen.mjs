@@ -284,7 +284,9 @@ function genWrite(r, p, env, where) {
     [2, "and"],
     [2, "ternary"],
     [async ? 2 : 0, "timeout"],
-    [async ? 2 : 0, "then"],
+    // In the render too: a promise reaction it schedules runs before the
+    // render can be the last one (#506).
+    [async ? 2 : 1, "then"],
     [1, "iife"],
     // Through a package the analyzer cannot see into (ADR-009's `Unknown`).
     [1, "runNow"],
@@ -301,7 +303,7 @@ function genWrite(r, p, env, where) {
       h = { kind: "bump", name: helperName(p, "bump"), form, arg: genExpr(r, { reads: [{ e: v("n"), type: "num" }] }, "num", 1, false, "n") };
       p.helpers.push(h);
     }
-    return { kind: "helpercall", helper: h.name, target: w.name, arg: genExpr(r, env, "num", 1) };
+    return { kind: "helpercall", helper: h.name, target: w.name, arg: genExpr(r, env, "num", 1), operand: h.form === "return" };
   }
   const s = { kind: "write", target: w.name, arg, wrap };
   if (wrap === "yield") {

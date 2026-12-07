@@ -1,8 +1,8 @@
 //! An array method's callback the pass does not run as a body of the
-//! program — a module function, an import, a prop, a closure past the
-//! inlining budget — is handed what the method passes it, as any argument of
-//! a callee the analysis does not follow (#433): before, `[setN].map(bump)`
-//! with `bump` a module function was silent at every level.
+//! program — a closure past the inlining budget — is handed what the method
+//! passes it, as any argument of a callee the analysis does not follow
+//! (#433). A function of the program, by name, by import or through the prop
+//! its one parent passes, is a body the pass runs on the entries (#485).
 
 use std::process::{Command, Output};
 
@@ -15,8 +15,9 @@ fn reactant(args: &[&str]) -> Output {
         .expect("run reactant binary")
 }
 
-/// Every (component, rule, severity, message) of the fixture.
-fn findings() -> Vec<(String, String, String, String)> {
+/// Every (components, rule, severity, message) of the fixture: the
+/// components a row is reported through, its own first.
+fn findings() -> Vec<(Vec<String>, String, String, String)> {
     let out = reactant(&[
         "tests/fixtures/unrun_callbacks",
         "--config",
@@ -35,46 +36,54 @@ fn findings() -> Vec<(String, String, String, String)> {
         .iter()
         .map(|d| {
             let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
-            (s("component"), s("rule"), s("severity"), s("message"))
+            let mut components = vec![s("component")];
+            components.extend(
+                d["components"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str().map(str::to_string)),
+            );
+            (components, s("rule"), s("severity"), s("message"))
         })
         .collect()
 }
 
 fn row<'a>(
-    all: &'a [(String, String, String, String)],
+    all: &'a [(Vec<String>, String, String, String)],
     component: &str,
-) -> Option<&'a (String, String, String, String)> {
+) -> Option<&'a (Vec<String>, String, String, String)> {
     all.iter()
-        .find(|(c, r, _, _)| c == component && r == "setter-in-render")
+        .find(|(c, r, _, _)| c.iter().any(|c| c == component) && r == "setter-in-render")
 }
 
 #[test]
 fn what_an_unrun_callback_is_passed_is_handed_over() {
     let all = findings();
-    for component in [
-        "MapModuleFunction",
-        "ForEachModuleArrow",
-        "SomeModuleFunction",
-        "ForEachImported",
-        "ForEachProp",
-        "PastBudget",
-    ] {
-        let found = row(&all, component);
-        assert!(
-            found
-                .is_some_and(|(_, _, s, m)| s == "warning"
-                    && m.contains("setter `setN` is handed to a callee")),
-            "{component}: {all:#?}"
-        );
-    }
+    let found = row(&all, "PastBudget");
+    assert!(
+        found.is_some_and(
+            |(_, _, s, m)| s == "warning" && m.contains("setter `setN` is handed to a callee")
+        ),
+        "{all:#?}"
+    );
 }
 
 #[test]
 fn a_callback_the_pass_runs_keeps_its_placed_write() {
     let all = findings();
-    assert_eq!(
-        row(&all, "ForEachLocal").map(|(_, _, s, _)| s.as_str()),
-        Some("error"),
-        "{all:#?}"
-    );
+    for component in [
+        "ForEachLocal",
+        "MapModuleFunction",
+        "ForEachModuleArrow",
+        "SomeModuleFunction",
+        "ForEachImported",
+        "ForEachProp",
+    ] {
+        assert_eq!(
+            row(&all, component).map(|(_, _, s, _)| s.as_str()),
+            Some("error"),
+            "{component}: {all:#?}"
+        );
+    }
 }

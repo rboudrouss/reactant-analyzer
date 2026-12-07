@@ -1,9 +1,9 @@
 // oracle: react=converges
 // oracle: default=tn
-// oracle: warnUnfollowedHandOvers=fp
+// oracle: warnUnfollowedHandOvers=tn
 // #347. The object's own `forEach` never calls its callback, which writes
 // state: nothing writes in the render. The builtin's timing is not read: the
-// callback is an argument of a program method, handed as any is.
+// callback is an argument of a program method, that body's alone (#485).
 import { useState } from "react";
 
 export function App() {

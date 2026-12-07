@@ -1,7 +1,9 @@
 // oracle: react=loop
 // oracle: default=disclosed
-// oracle: warnUnfollowedHandOvers=tp
-// A name bound to a spread of itself, handed to a callee that calls it.
+// oracle: warnUnfollowedHandOvers=disclosed
+// A name bound to a spread of itself, handed to a callee that calls it. `run`
+// is a body the analysis runs, handed the closure and nothing else (#485): the
+// hand-over is at `runNow`, a package's function, an Info in both readings.
 import { useState } from "react";
 import { runNow } from "ext";
 

@@ -1,5 +1,5 @@
 //! Every diagnostic carries a location in the file it is reported in. A
-//! write in a concise body (`useMemo(() => make({ setView }))`) is the
+//! hand-over in a concise body (`useMemo(() => make({ setView }))`) is the
 //! body's one `Return`: with no statement of its own, its row takes the
 //! return's position; it had none, and the JSON row had `"line": null`
 //! (dub, P8). Checked over every fixture and every oracle case.
@@ -15,9 +15,10 @@ fn reactant(args: &[&str]) -> Output {
         .expect("run reactant binary")
 }
 
-/// Every diagnostic of `paths`, as the JSON output prints it.
-fn diagnostics(paths: &[&str]) -> Vec<serde_json::Value> {
-    let mut args = paths.to_vec();
+/// Every diagnostic of `paths`, as the JSON output prints it with `extra`.
+fn diagnostics(paths: &[&str], extra: &[&str]) -> Vec<serde_json::Value> {
+    let mut args = extra.to_vec();
+    args.extend(paths);
     args.extend([
         "--config",
         "tests/fixtures/all-rules.json",
@@ -39,7 +40,7 @@ fn located(d: &serde_json::Value) -> bool {
 
 #[test]
 fn a_write_in_a_concise_memo_body_is_located() {
-    let rows = diagnostics(&["tests/fixtures/located_rows"]);
+    let rows = diagnostics(&["tests/fixtures/located_rows"], &["--info"]);
     let row = rows
         .iter()
         .find(|d| d["rule"] == "cross-setter-in-render")
@@ -50,7 +51,7 @@ fn a_write_in_a_concise_memo_body_is_located() {
 
 #[test]
 fn no_diagnostic_of_any_fixture_or_case_lacks_a_location() {
-    let rows = diagnostics(&["tests/fixtures", "oracle/cases"]);
+    let rows = diagnostics(&["tests/fixtures", "oracle/cases"], &[]);
     assert!(rows.len() > 500, "{} rows", rows.len());
     for d in &rows {
         // A component-level limit is about the component, which has a

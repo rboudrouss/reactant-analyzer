@@ -68,6 +68,31 @@ impl<'a> Visit<'a> for Scan {
     }
 }
 
+/// Whether a function's parameters or body, nested functions included, call
+/// `eval` by that name: a direct `eval` runs code that reads any name of its
+/// scope, the function's parameters included (#485).
+pub(crate) fn calls_eval(params: &FormalParameters, body: &FunctionBody) -> bool {
+    let mut scan = EvalScan::default();
+    scan.visit_formal_parameters(params);
+    scan.visit_function_body(body);
+    scan.found
+}
+
+#[derive(Default)]
+struct EvalScan {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for EvalScan {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        if let AstKind::CallExpression(call) = kind
+            && matches!(&call.callee, Expression::Identifier(id) if id.name == "eval")
+        {
+            self.found = true;
+        }
+    }
+}
+
 /// Whether a function's parameters or body read its own `arguments` (#324):
 /// the name anywhere outside a nested `function`, which binds its own. An
 /// arrow binds none, so one nested here reads this function's.

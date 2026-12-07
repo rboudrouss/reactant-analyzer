@@ -415,8 +415,9 @@ pub fn lower_files_with(
     }
 
     resolve_made_objects(&lowered, &mut consts, &file_imports);
+    let graph = lowered.module_table.re_export_graph();
     let callable = |file: &Path, name: &str| {
-        program_function(&lowered.utilities, &file_imports, file, name)
+        program_function(&lowered.utilities, &file_imports, &graph, file, name)
             .is_some_and(|f| !reads_this(&f.body_cfg))
     };
     let consts = resolve_module_objects(&lowered.module_table, consts, &callable);
@@ -663,9 +664,13 @@ fn resolve_made_objects(
             .or_default()
             .insert(name.clone(), ModuleConstInit::Made(Arc::clone(obj)));
     }
+    let made_here = |f: &Path, n: &str| made.contains_key(&(f.to_path_buf(), n.to_string()));
     for (file, imports) in file_imports {
         for (local, origin) in imports {
-            if let Some(obj) = made.get(&(origin.file.clone(), origin.imported.clone())) {
+            let Some(key) = graph.origin(&origin.file, &origin.imported, &made_here) else {
+                continue;
+            };
+            if let Some(obj) = made.get(&key) {
                 consts
                     .entry(file.clone())
                     .or_default()
@@ -687,6 +692,7 @@ fn resolve_made_objects(
 pub(crate) fn program_function<'f>(
     utilities: &'f [FunctionIR],
     file_imports: &[(PathBuf, HashMap<String, ResolvedImport>)],
+    graph: &crate::ir::module::ReExportGraph,
     file: &Path,
     name: &str,
 ) -> Option<&'f FunctionIR> {
@@ -696,7 +702,9 @@ pub(crate) fn program_function<'f>(
             .iter()
             .find(|(f, _)| f == file)
             .and_then(|(_, imports)| imports.get(name))?;
-        defined(&origin.file, &origin.imported)
+        let defines = |f: &Path, n: &str| defined(f, n).is_some();
+        let (f, n) = graph.origin(&origin.file, &origin.imported, &defines)?;
+        defined(&f, &n)
     })
 }
 
@@ -901,27 +909,31 @@ fn resolve_imported_utilities(
     lowered: &mut LoweredProgram,
     file_imports: &[(PathBuf, HashMap<String, ResolvedImport>)],
 ) {
-    lowered.utility_imports = import_edges(&lowered.utilities, file_imports);
+    let graph = lowered.module_table.re_export_graph();
+    lowered.utility_imports = import_edges(&lowered.utilities, file_imports, &graph);
     // A class is reached by name as a utility is (#335).
-    lowered.class_imports = import_edges(&lowered.classes, file_imports);
+    lowered.class_imports = import_edges(&lowered.classes, file_imports, &graph);
 }
 
 /// The resolved imports that point at one of `defined`: `(importing file,
-/// local name) → (defining file, exported name)`.
+/// local name) → (defining file, name there)`, through the module graph — a
+/// default import reaches the file's default, a name a barrel forwards its
+/// definition; what the graph does not reach is no edge (#495).
 fn import_edges(
     defined: &[FunctionIR],
     file_imports: &[(PathBuf, HashMap<String, ResolvedImport>)],
+    graph: &crate::ir::module::ReExportGraph,
 ) -> Vec<((PathBuf, String), (PathBuf, String))> {
-    let defined: HashSet<(&PathBuf, &String)> =
-        defined.iter().map(|f| (&f.file, &f.name)).collect();
+    let defined: HashSet<(&Path, &str)> = defined
+        .iter()
+        .map(|f| (f.file.as_path(), f.name.as_str()))
+        .collect();
+    let defines = |f: &Path, n: &str| defined.contains(&(f, n));
     let mut edges = Vec::new();
     for (file, imports) in file_imports {
         for (local, origin) in imports {
-            if defined.contains(&(&origin.file, &origin.imported)) {
-                edges.push((
-                    (file.clone(), local.clone()),
-                    (origin.file.clone(), origin.imported.clone()),
-                ));
+            if let Some(target) = graph.origin(&origin.file, &origin.imported, &defines) {
+                edges.push(((file.clone(), local.clone()), target));
             }
         }
     }

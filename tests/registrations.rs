@@ -55,25 +55,27 @@ fn comp<'a>(
 /// The slot-writer walk used to keep its own `DEFERRING_GLOBALS` /
 /// `DEFERRING_METHODS` beside the native rules' `REGISTRARS`, overlapping on
 /// timers and promise continuations and free to drift. One list now, and this
-/// pins that every name the walk deferred is still deferred by it.
+/// pins that every name the walk deferred is still deferred by it: a timer to
+/// a later turn, a promise continuation or `queueMicrotask` to a microtask of
+/// the registering code's turn (#506).
 #[test]
 fn every_former_deferring_name_is_a_deferred_registrar() {
-    for name in [
-        "setTimeout",
-        "setInterval",
-        "setImmediate",
-        "queueMicrotask",
-        "requestAnimationFrame",
-        "requestIdleCallback",
-        "then",
-        "catch",
-        "finally",
+    for (name, timing) in [
+        ("setTimeout", Timing::Deferred),
+        ("setInterval", Timing::Deferred),
+        ("setImmediate", Timing::Deferred),
+        ("requestAnimationFrame", Timing::Deferred),
+        ("requestIdleCallback", Timing::Deferred),
+        ("queueMicrotask", Timing::Microtask),
+        ("then", Timing::Microtask),
+        ("catch", Timing::Microtask),
+        ("finally", Timing::Microtask),
     ] {
         let row = REGISTRARS
             .iter()
             .find(|r| r.name == name)
             .unwrap_or_else(|| panic!("{name} is not in the unified table"));
-        assert_eq!(row.timing, Timing::Deferred, "{name}");
+        assert_eq!(row.timing, timing, "{name}");
     }
 }
 

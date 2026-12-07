@@ -45,9 +45,12 @@ pub enum Firing {
 /// registration argument used to fall to ⊤ in the slot-writer walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timing {
-    /// A timer, a microtask, a promise continuation: the callback runs on a
-    /// later turn of the event loop, provably outside every React phase.
+    /// A timer: the callback runs on a later turn of the event loop,
+    /// provably outside every React phase.
     Deferred,
+    /// A microtask, a promise continuation: outside the registering code,
+    /// after it, but in its turn — before the event loop yields (#506).
+    Microtask,
     /// An external event. The DOM has no synchronous dispatch from
     /// `addEventListener`, so the callback provably does not run during the
     /// registering call — and, while no dispatch of the program may fire
@@ -180,7 +183,7 @@ pub const REGISTRARS: &[Registrar] = &[
         cb_arg: 0,
         firing: Firing::Once,
         method_only: false,
-        timing: Timing::Deferred,
+        timing: Timing::Microtask,
         teardown: &[],
         teardown_takes: TeardownArg::Handle,
     },
@@ -189,7 +192,7 @@ pub const REGISTRARS: &[Registrar] = &[
         cb_arg: 0,
         firing: Firing::Once,
         method_only: true,
-        timing: Timing::Deferred,
+        timing: Timing::Microtask,
         teardown: &[],
         teardown_takes: TeardownArg::Handle,
     },
@@ -198,7 +201,7 @@ pub const REGISTRARS: &[Registrar] = &[
         cb_arg: 0,
         firing: Firing::Once,
         method_only: true,
-        timing: Timing::Deferred,
+        timing: Timing::Microtask,
         teardown: &[],
         teardown_takes: TeardownArg::Handle,
     },
@@ -207,7 +210,7 @@ pub const REGISTRARS: &[Registrar] = &[
         cb_arg: 0,
         firing: Firing::Once,
         method_only: true,
-        timing: Timing::Deferred,
+        timing: Timing::Microtask,
         teardown: &[],
         teardown_takes: TeardownArg::Handle,
     },

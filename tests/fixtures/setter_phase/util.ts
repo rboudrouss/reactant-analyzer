@@ -1,3 +1,2 @@
-export function compose(f: () => void) {
-  return f;
-}
+export let compose = (f: () => void) => f;
+compose = (f: () => void) => f;

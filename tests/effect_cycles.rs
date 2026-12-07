@@ -2726,8 +2726,10 @@ fn a_setter_stored_and_never_called_writes_nothing() {
 
 /// The closure runs in the effect, every run: through the array's entries an
 /// array method passes its callback, or through the parameter a local
-/// function is called with. Neither call is surely of that one closure, so
-/// the loop is a Warning; so is its conditional twin.
+/// function is called with. The first call is not surely of that one
+/// closure, so the loop is a Warning; so is its conditional twin. The local
+/// function is handed the closure and nothing else is (#485): its parameter's
+/// call is surely of it, an Error.
 #[test]
 fn a_closure_run_through_an_array_or_a_parameter_feeds_the_loop() {
     let src = r#"
@@ -2756,7 +2758,7 @@ export function Guarded({ on }: { on: boolean }) {
   return <div>{n}</div>;
 }
 "#;
-    for c in ["Named", "Literal", "Param", "Guarded"] {
+    for c in ["Named", "Literal", "Guarded"] {
         let diags = infinite_loop_diags(src, c);
         assert!(
             diags.iter().any(|(_, s, _)| *s == Severity::Warning)
@@ -2764,6 +2766,11 @@ export function Guarded({ on }: { on: boolean }) {
             "{c}: {diags:?}"
         );
     }
+    let diags = infinite_loop_diags(src, "Param");
+    assert!(
+        diags.iter().any(|(_, s, _)| *s == Severity::Error),
+        "Param: {diags:?}"
+    );
 }
 
 /// The negative: the closures the array holds write a constant.

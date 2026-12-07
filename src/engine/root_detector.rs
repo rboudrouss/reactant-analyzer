@@ -152,14 +152,18 @@ fn collect_called_hooks(
             name,
             import_source,
             resolved_file,
+            callee,
             ..
         } = entry
         else {
             continue;
         };
-        let Some(hook) =
-            hooks.resolve_call(name, import_source.as_deref(), resolved_file.as_deref())
-        else {
+        let Some(hook) = hooks.resolve_call(
+            name,
+            *callee,
+            import_source.as_deref(),
+            resolved_file.as_deref(),
+        ) else {
             continue;
         };
         if !seen.insert((hook.file.clone(), hook.name.clone())) {

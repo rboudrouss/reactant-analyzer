@@ -252,7 +252,9 @@ pub fn splice_callee_into_cfg(
     let unbound: Vec<Expr> = match arguments_of(&callee_block_map) {
         // The callee binds its arguments (a rest parameter, `arguments`,
         // #324): each unbound one is evaluated once, into a temp the array
-        // literals they stand for read, and handed off as before.
+        // literals they stand for read, which is all that receives it
+        // (#435). A spread still hands off its source, whose iterator the
+        // call runs.
         Some(id) => {
             let (temps, unbound) = bind_unbound(&args[bound..], bound, id, call_span);
             param_lets.extend(temps);
@@ -267,6 +269,9 @@ pub fn splice_callee_into_cfg(
                 }
             }
             unbound
+                .into_iter()
+                .filter(|arg| matches!(arg, Expr::Spread(_)))
+                .collect()
         }
         // A body that binds no `arguments` and no rest parameter reads no
         // argument past its parameters (ECMA-262 §10.2.11

@@ -1172,12 +1172,16 @@ impl ImportCtx<'_> {
                             file,
                             specifier,
                             imported,
+                            default,
                         } => ResolvedHookCall {
                             origin_name: imported.clone(),
                             is_react: false,
                             specifier: Some(specifier.clone()),
                             resolved_file: Some(file.clone()),
-                            callee: HookCallee::Named,
+                            callee: match default {
+                                true => HookCallee::Default,
+                                false => HookCallee::Named,
+                            },
                         },
                         HookOrigin::Package {
                             specifier,
@@ -2327,6 +2331,7 @@ mod tests {
                 file: PathBuf::from("/pkg/react-router/index.ts"),
                 specifier: "react-router".to_string(),
                 imported: "useSearchParams".to_string(),
+                default: false,
             },
         )]);
         let names = HashSet::new();

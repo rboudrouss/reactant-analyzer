@@ -294,7 +294,9 @@ impl SetterInRender {
         let (result, component) = (ctx.program(), ctx.component());
         let comp_result = &result.components[&component];
         let names = ctx.source_names();
-        let rows: Vec<&SlotWriter> = render_rows(comp_result).collect();
+        let rows: Vec<&SlotWriter> = render_rows(comp_result)
+            .chain(microtask_rows(comp_result, WriterRegion::Render))
+            .collect();
         if rows.is_empty() {
             return vec![];
         }
@@ -333,6 +335,9 @@ impl SetterInRender {
         let all = rows.clone();
         let judge = |w: &SlotWriter| -> Option<Diagnostic> {
             let sync = w.phase == WriterPhase::Render;
+            if w.microtask && microtask_settles(w, result, component) {
+                return None;
+            }
             // Unconditional write ⟹ a `Certified` proof — the only path to
             // Error. The row is placed only where it runs synchronously in
             // the render, at least once per pass of its block, through a call
@@ -422,11 +427,20 @@ impl SetterInRender {
                 return Some(dispatch_row(ctx, w, &wording, at));
             }
             let setter = wording.setter();
-            let handed = (!sync)
+            let handed = (!sync && !w.microtask)
                 .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                 .flatten();
             let warned = is_warned(w.handover, ctx);
             let (rule_name, message) = match (w.owner, &wording.through, &handed) {
+                (owner, _, _) if w.microtask => (
+                    microtask_rule(owner),
+                    microtask_message(
+                        &wording,
+                        owner.map(|p| result.display_name(p)).as_deref(),
+                        &result.display_name(component),
+                        "the render",
+                    ),
+                ),
                 // Handed to code with no timing summary: the row of its site
                 // (`group_hand_overs`).
                 (_, _, Some(h)) => (
@@ -476,19 +490,14 @@ impl SetterInRender {
                         }
                     ),
                 ),
-                (Some(parent), _, _) => {
-                    let (accessor, verb) = wording.accessor().unwrap_or_default();
-                    (
-                        "cross-setter-in-render",
-                        format!(
-                            "{} is called{} in {accessor}. If the render {verb} it, `{}` \
-                             re-renders its parent on every render",
-                            wording.of_parent(&result.display_name(parent)),
-                            wording.through_link(),
-                            result.display_name(component)
-                        ),
-                    )
-                }
+                (Some(parent), _, _) => (
+                    "cross-setter-in-render",
+                    cross_accessor_message(
+                        &wording,
+                        &result.display_name(parent),
+                        &result.display_name(component),
+                    ),
+                ),
             };
             let mut d = row(rule_name, proof, handed, w.handover, warned, message);
             d = match w.owner {
@@ -579,19 +588,27 @@ impl SetterInRender {
                 if w.writes_store() {
                     return None;
                 }
-                // A deferred or handler row runs on another turn; ⊤ may run
-                // in the memo's own run, but a listener's, which every
-                // dispatch claims where it is made (#402, #407).
+                // A deferred or handler row runs on another turn, but a
+                // microtask's, which runs before the render that recomputed
+                // the memo can be the last (#506); ⊤ may run in the memo's
+                // own run, but a listener's, which every dispatch claims
+                // where it is made (#402, #407).
                 let sync = match w.phase {
                     WriterPhase::Memo => true,
                     WriterPhase::Unknown if crate::engine::setters::dispatch_claims(w) => {
                         return None;
                     }
                     WriterPhase::Unknown => false,
+                    WriterPhase::Deferred if w.microtask => {
+                        if microtask_settles(w, result, component) {
+                            return None;
+                        }
+                        false
+                    }
                     _ => return None,
                 };
                 let rerun = comp_result.rerun(memo);
-                let handed_on = !sync && w.accessor.is_none();
+                let handed_on = !sync && w.accessor.is_none() && !w.microtask;
                 if !handed_on && rerun == Some(Rerun::MountOnly) {
                     return None;
                 }
@@ -627,11 +644,20 @@ impl SetterInRender {
                 if let Some(at) = &w.dispatch {
                     return Some(dispatch_row(ctx, w, &wording, at));
                 }
-                let handed = (!sync && w.owner.is_none())
-                    .then(|| wording.handed(w, None))
+                let handed = (!sync && !w.microtask)
+                    .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                     .flatten();
                 let warned = is_warned(w.handover, ctx);
                 let (rule_name, message) = match (w.owner, &handed) {
+                    (owner, _) if w.microtask => (
+                        microtask_rule(owner),
+                        microtask_message(
+                            &wording,
+                            owner.map(|p| result.display_name(p)).as_deref(),
+                            &result.display_name(component),
+                            "a useMemo body",
+                        ),
+                    ),
                     (_, Some(h)) => (
                         hand_over_rule(h),
                         hand_over_message(
@@ -654,6 +680,14 @@ impl SetterInRender {
                         ),
                     ),
                     (None, _) => ("setter-in-render", unknown_accessor_message(&wording)),
+                    (Some(parent), _) if !sync => (
+                        "cross-setter-in-render",
+                        cross_accessor_message(
+                            &wording,
+                            &result.display_name(parent),
+                            &result.display_name(component),
+                        ),
+                    ),
                     (Some(parent), _) => (
                         "cross-setter-in-render",
                         format!(
@@ -697,6 +731,65 @@ fn unknown_accessor_message(wording: &Wording) -> String {
          every render",
         wording.setter(),
         wording.through_link()
+    )
+}
+
+/// The rule a microtask's write of the slot of `owner` is judged by.
+fn microtask_rule(owner: Option<crate::ir::ComponentId>) -> &'static str {
+    match owner {
+        None => "setter-in-render",
+        Some(_) => "cross-setter-in-render",
+    }
+}
+
+/// A write on a microtask `scheduler` (the render of `component`, or one
+/// of its `useMemo` bodies) schedules (#506): of the slot of `parent` when
+/// that is not the component's own.
+fn microtask_message(
+    wording: &Wording,
+    parent: Option<&str>,
+    component: &str,
+    scheduler: &str,
+) -> String {
+    let (setter, renders) = match parent {
+        None => (
+            wording.setter(),
+            "this re-renders on every render".to_string(),
+        ),
+        Some(p) => (
+            wording.of_parent(p),
+            format!(
+                "`{component}` re-renders its parent whenever it stores a value the parent's state does not hold"
+            ),
+        ),
+    };
+    format!(
+        "{setter} is called{} in a promise continuation or a microtask {scheduler} schedules, \
+         which runs before the render can be the last one: {renders}",
+        wording.through_link(),
+    )
+}
+
+/// The rows of `region` whose write runs on a microtask the region
+/// schedules (#506), each a write the region causes at every run of it.
+fn microtask_rows(
+    comp: &crate::engine::AnalysisResult<crate::domains::StateValue>,
+    region: WriterRegion,
+) -> impl Iterator<Item = &SlotWriter> {
+    comp.slot_writers
+        .iter()
+        .filter(move |w| w.region == region && w.microtask && !w.writes_store())
+}
+
+/// [`unknown_accessor_message`] for a write of the slot of `parent`, a
+/// parent of `component`.
+fn cross_accessor_message(wording: &Wording, parent: &str, component: &str) -> String {
+    let (accessor, verb) = wording.accessor().unwrap_or_default();
+    format!(
+        "{} is called{} in {accessor}. If the render {verb} it, `{component}` \
+         re-renders its parent on every render",
+        wording.of_parent(parent),
+        wording.through_link(),
     )
 }
 
@@ -1164,6 +1257,46 @@ fn render_pass_slots(
         })
         .map(|w| w.slot)
         .collect()
+}
+
+/// The microtask write `w` (#506), an ordinary update React drops when it
+/// stores what the slot holds (the eager bailout), settles: it stores the
+/// slot's own content, or one value known in advance while no other write
+/// that recurs at every render — in a render pass, or on a microtask a
+/// render or a memo body schedules — may move the slot away from it.
+fn microtask_settles(
+    w: &SlotWriter,
+    result: &crate::engine::ProgramAnalysisResult,
+    component: crate::ir::ComponentId,
+) -> bool {
+    let recurring = |o: &&SlotWriter| {
+        o.slot == w.slot
+            && (in_render_pass(o)
+                || (o.microtask
+                    && matches!(o.region, WriterRegion::Render | WriterRegion::Memo(_))))
+    };
+    let sole = || {
+        let own = result.components[&component]
+            .slot_writers
+            .iter()
+            .filter(|o| o.owner.is_none())
+            .filter(recurring)
+            .count();
+        let others = result
+            .components
+            .iter()
+            .filter(|(c, _)| **c != component)
+            .flat_map(|(_, r)| &r.slot_writers)
+            .filter(|o| o.owner == Some(component))
+            .filter(recurring)
+            .count();
+        own == 1 && others == 0
+    };
+    match w.written.change {
+        Change::Never => true,
+        Change::Once => w.owner.is_none() && sole(),
+        Change::May | Change::Must => false,
+    }
 }
 
 /// Slot `label` of `component` has exactly one write that may run in a

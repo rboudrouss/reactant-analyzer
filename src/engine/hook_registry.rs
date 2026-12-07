@@ -61,6 +61,7 @@ impl HookRegistry {
     pub fn resolve_call(
         &self,
         name: &Symbol,
+        callee: crate::ir::hooks::HookCallee,
         import_source: Option<&str>,
         resolved_file: Option<&Path>,
     ) -> Option<&HookIR> {
@@ -68,7 +69,11 @@ impl HookRegistry {
             (Some(file), _) => {
                 let defines =
                     |f: &Path, n: &str| self.hooks.contains(&(f.to_path_buf(), n.to_string()));
-                let key = self.re_exports.origin(file, name, &defines)?;
+                let asked = match callee {
+                    crate::ir::hooks::HookCallee::Default => "default",
+                    _ => name.as_str(),
+                };
+                let key = self.re_exports.origin(file, asked, &defines)?;
                 self.hooks.get(&key)
             }
             (None, Some(_)) => None,
@@ -100,6 +105,7 @@ impl HookRegistry {
 mod tests {
 
     use super::*;
+    use crate::ir::hooks::HookCallee;
     use crate::ir::{cfg::CFG, hook_ir::HookIR};
 
     fn trivial_cfg() -> CFG {
@@ -152,9 +158,13 @@ mod tests {
     fn an_unresolved_package_import_never_binds_by_name() {
         let reg = HookRegistry::from_hooks(vec![hook_in("/a/useThing.ts", "useThing")]);
         let name = "useThing".to_string();
-        assert!(reg.resolve_call(&name, Some("@pkg/x"), None).is_none());
         assert!(
-            reg.resolve_call(&name, None, None).is_some(),
+            reg.resolve_call(&name, HookCallee::Named, Some("@pkg/x"), None)
+                .is_none()
+        );
+        assert!(
+            reg.resolve_call(&name, HookCallee::Named, None, None)
+                .is_some(),
             "no import: the ADR-013 name fallback"
         );
     }
@@ -165,15 +175,26 @@ mod tests {
     fn an_unimported_name_binds_only_a_unique_hook() {
         let name = "useThing".to_string();
         let one = HookRegistry::from_hooks(vec![hook_in("/a/useThing.ts", "useThing")]);
-        assert!(one.resolve_call(&name, None, None).is_some());
+        assert!(
+            one.resolve_call(&name, HookCallee::Named, None, None)
+                .is_some()
+        );
         let two = HookRegistry::from_hooks(vec![
             hook_in("/a/useThing.ts", "useThing"),
             hook_in("/b/useThing.ts", "useThing"),
         ]);
-        assert!(two.resolve_call(&name, None, None).is_none());
         assert!(
-            two.resolve_call(&name, None, Some(Path::new("/b/useThing.ts")))
-                .is_some_and(|h| h.file == Path::new("/b/useThing.ts")),
+            two.resolve_call(&name, HookCallee::Named, None, None)
+                .is_none()
+        );
+        assert!(
+            two.resolve_call(
+                &name,
+                HookCallee::Named,
+                None,
+                Some(Path::new("/b/useThing.ts"))
+            )
+            .is_some_and(|h| h.file == Path::new("/b/useThing.ts")),
             "an import still settles the collision"
         );
     }
@@ -202,11 +223,16 @@ mod tests {
         ])
         .with_re_exports(table.re_export_graph());
         let hit = reg
-            .resolve_call(&name, None, Some(Path::new("/lib/index.ts")))
+            .resolve_call(
+                &name,
+                HookCallee::Named,
+                None,
+                Some(Path::new("/lib/index.ts")),
+            )
             .expect("the barrel's target");
         assert_eq!(hit.file, PathBuf::from("/lib/useThing.ts"));
         assert!(
-            reg.resolve_call(&name, None, Some(Path::new("/other.ts")))
+            reg.resolve_call(&name, HookCallee::Named, None, Some(Path::new("/other.ts")))
                 .is_none(),
             "a file that neither defines nor re-exports the hook settles nothing"
         );

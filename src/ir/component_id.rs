@@ -60,6 +60,12 @@ impl ComponentId {
     /// range.
     pub const MODULE_OBJECTS: ComponentId = ComponentId(u32::MAX - 3);
 
+    /// The owner of the functions of the program a component names (#485),
+    /// put in its heap as closures of no component, from their captures
+    /// alone, as [`Self::MODULE_OBJECTS`]'s methods are. It numbers no sites
+    /// either.
+    pub const MODULE_FUNCTIONS: ComponentId = ComponentId(u32::MAX - 4);
+
     /// A raw id, for a unit-test fixture that needs several distinct
     /// components without building a table. Production ids come only from
     /// [`ComponentTable::intern`], which is what keeps an id and the table

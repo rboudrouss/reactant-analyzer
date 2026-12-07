@@ -1,9 +1,10 @@
 // oracle: react=loop
-// oracle: default=disclosed
+// oracle: default=tp
 // oracle: warnUnfollowedHandOvers=tp
 // #347, #452. The child calls `map` of a program class's instance its
 // parent keeps in state: the method, not the array builtin, runs, and calls
-// the parent's setter in the child's render.
+// the parent's setter, the parameter property `s` (#502), in the child's
+// render.
 import { useState } from "react";
 
 type S = (f: (c: number) => number) => void;

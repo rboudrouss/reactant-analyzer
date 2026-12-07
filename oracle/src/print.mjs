@@ -140,8 +140,10 @@ export function stmt(s) {
           throw new Error(`print: wrap ${s.wrap}`);
       }
     }
+    // A helper of the `return` form is called at an operand, where the
+    // lowering does not splice it: the call runs its body (#485).
     case "helpercall":
-      return `${s.helper}(${s.target}, ${expr(s.arg)});`;
+      return `${s.operand ? "0 + " : ""}${s.helper}(${s.target}, ${expr(s.arg)});`;
     case "call":
       return `${callCall(s)};`;
     case "if":

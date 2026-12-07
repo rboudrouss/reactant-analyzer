@@ -24,12 +24,14 @@ pub fn detect_utilities<'a>(program: &'a Program<'a>) -> Vec<UtilityCandidate<'a
 }
 
 /// A function is a utility iff its name is neither a hook nor a component,
-/// its body creates no JSX (a function creating elements renders them) and
-/// the component detector does not take it (`function _Item()` calling a
-/// hook, #410).
+/// its body creates no JSX (a function creating elements renders them), it
+/// calls no direct `eval`, which reads its parameters by a name the analysis
+/// does not see (#485), and the component detector does not take it
+/// (`function _Item()` calling a hook, #410).
 fn classify(item: &FnItem) -> bool {
     is_utility(item.name)
         && !scan_body(&item.body.statements).jsx
+        && !super::body_scan::calls_eval(item.params, item.body)
         && !super::component_detector::is_component(
             item.name,
             &item.body.statements,

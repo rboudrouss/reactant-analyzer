@@ -263,6 +263,9 @@ pub enum HookCallee {
     /// What the call's import settles, or its bare name.
     #[default]
     Named,
+    /// The default export of the file the call's default import names,
+    /// whatever its name there (#495).
+    Default,
     /// A member whose receiver no import settles (`api.useX()`,
     /// `props.useX()`): the program hook of its name, or code the analysis
     /// does not see.
