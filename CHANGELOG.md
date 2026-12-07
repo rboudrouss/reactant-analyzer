@@ -119,6 +119,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   call is a write placed in it, a hand-on to code the analysis does not
   follow is a hand-over at that inner call. A spread argument, and any
   argument of a body that calls `eval`, are still handed over at the call.
+- An argument a utility takes through a rest parameter, or one past its
+  parameters, at a statement-level call (`const l = count(setN, 1)`) is the
+  body's `arguments`, not a hand-over (#435).
 - **A function of the program runs where a call hands it a setter, a closure
   or an object reaching one** (#52, #358): an operand, a memo's concise
   return, a closure, a custom hook's body or effect, a builtin's callback

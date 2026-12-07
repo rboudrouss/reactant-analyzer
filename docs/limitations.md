@@ -210,7 +210,9 @@ that writes it (see *Cross-file limits*).
   (fail closed). A call whose every body the analysis runs hands its arguments to those
   bodies and to no other code: a call of a parameter, a store, a return are recorded there, and a
   hand-on to code it does not follow is a hand-over at that inner call
-  [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485). A spread argument still hands
+  [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485); an argument a rest parameter
+  takes, or one past the parameters, is the body's `arguments`, at a spliced call too
+  [#435](https://github.com/rboudrouss/reactant-analyzer/issues/435). A spread argument still hands
   its source over at the call, its iterator being code the analysis does not run, and so does any
   argument of a body that calls `eval` directly, which reads its parameters by a name the analysis
   does not see [#500](https://github.com/rboudrouss/reactant-analyzer/issues/500). A setter
