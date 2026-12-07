@@ -189,6 +189,9 @@ pub(crate) struct WriterTables<'a> {
     /// The component's refs bound only to its own host elements, with those
     /// elements' props sites ([`host_refs`]).
     host_refs: HashMap<Var, Vec<crate::ir::types::ExprId>>,
+    /// The package imports a summary names a store writer
+    /// ([`AnalysisResult::store_exports`]).
+    store_exports: &'a HashMap<Var, Expr>,
 }
 
 /// The names the render binds, once and in no other body, to a `useRef`
@@ -443,6 +446,7 @@ impl<'a> WriterTables<'a> {
         component: ComponentId,
         listeners: &'a Listeners,
         module_consts: &'a HashMap<Var, crate::ir::ModuleConstInit>,
+        store_exports: &'a HashMap<Var, Expr>,
     ) -> Self {
         let mut shadowed: HashSet<Var> = HashSet::new();
         for cfg in std::iter::once(render).chain(hooks.iter().filter_map(|h| h.body_cfg())) {
@@ -475,6 +479,7 @@ impl<'a> WriterTables<'a> {
             listeners,
             module_consts,
             host_refs: host_refs(render, hooks),
+            store_exports,
         }
     }
 
@@ -487,6 +492,7 @@ impl<'a> WriterTables<'a> {
             comp.component,
             &comp.listeners,
             &comp.module_consts,
+            &comp.store_exports,
         )
     }
 
@@ -601,9 +607,12 @@ impl<'a> WriterTables<'a> {
             read_vars: channels.reads,
             wrappers: &wrappers,
             path: Vec::new(),
-            store_scopes: channels
-                .stores
-                .then(|| vec![crate::ir::bindings::local_bindings(self.tables.render)]),
+            store_scopes: channels.stores.then(|| {
+                vec![crate::engine::store::bindings(
+                    self.tables.render,
+                    self.store_exports,
+                )]
+            }),
             scopes: vec![Scope::root(cfg)],
             calls,
             cleanup,
@@ -2078,6 +2087,7 @@ pub(crate) fn collect_slot_writers(
     dispatches: &Dispatches,
     listeners: &Listeners,
     module_consts: &HashMap<Var, crate::ir::ModuleConstInit>,
+    store_exports: &HashMap<Var, Expr>,
 ) -> (Vec<SlotWriter>, Heard) {
     // What every call writes and runs is the call relation's (ADR-047): a
     // site is keyed by the slot it writes, with its owner, whatever name it
@@ -2118,6 +2128,7 @@ pub(crate) fn collect_slot_writers(
         envs.component,
         listeners,
         module_consts,
+        store_exports,
     );
     drop(profile);
     let heard = RefCell::new(Heard::default());

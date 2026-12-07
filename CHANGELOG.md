@@ -477,6 +477,18 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   element whose name a re-export or a React wrapper (`const D = memo(Dee)`) resolves no longer
   counts as one the analysis cannot place, so the other components of its file can be proven
   mounted: an effect loop there may now be an Error (#494).
+- A library's own mutator wrote nothing: an effect on `useSWR`'s `data` that calls its `mutate`
+  looped in React through the cache under "no issues found". The registry now names the mutators
+  of SWR (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRConfig`, `useSWRMutation`, and
+  the package's own `mutate` under any import name) and
+  TanStack Query (the `QueryClient`'s cache writes, a query's `refetch`, a mutation's `mutate`):
+  a call of one outside a handler writes the library
+  store, and an effect that re-runs on the library's value and calls it is a possible loop, a
+  Warning. A component that calls one of these libraries' reading hooks (`useSWR`, `useQuery`,
+  `useMutation`, …) re-renders on a write of the store, so a child it remounts on
+  the library's value whose mount-only effect writes the store is a possible loop too (#499).
+  jotai, react-redux and zustand are not declared: their writers are still assumed not to write
+  ([#512](https://github.com/rboudrouss/reactant-analyzer/issues/512)).
 
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or

@@ -365,9 +365,9 @@ fn summary_value(sv: &crate::ir::expr::SummaryValue) -> StateValue {
         // only promises per member.
         crate::ir::expr::SummaryValue::Shape { .. } => StateValue::top(),
         crate::ir::expr::SummaryValue::Held => StateValue::top(),
-        // What a navigator does when called is the convergence proof's
-        // business; value-wise it is a function, stable or not.
-        crate::ir::expr::SummaryValue::Navigator { stable } => {
+        // What a store writer does when called is the store's business;
+        // value-wise it is a function, stable or not.
+        crate::ir::expr::SummaryValue::StoreWriter { stable } => {
             if *stable {
                 StateValue::reference(Stability::Stable)
             } else {

@@ -319,3 +319,321 @@ fn a_write_through_window_location_or_history_writes_the_store() {
         );
     }
 }
+
+/// A library's own mutator writes its store (#499): an effect on the
+/// library's value that calls it loops in React (`scratch/S68/cases`, the
+/// SWR, jotai and redux shapes, and TanStack's under real timers). Each
+/// import line and body below is one such program.
+#[test]
+fn a_library_mutator_in_an_effect_on_its_value_loops() {
+    for (imports, body) in [
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data, mutate } = useSWR("/k", null);
+               useEffect(() => { mutate({ on: Math.random() }, false); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data, mutate } = useSWR("/k", null);
+               useEffect(() => { mutate(); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const res = useSWR("/k", null);
+               useEffect(() => { res.mutate({ on: Math.random() }, false); }, [res.data]);"#,
+        ),
+        (
+            r#"import useSWR, { useSWRConfig } from "swr";"#,
+            r#"const { data } = useSWR("/k", null);
+               const { mutate } = useSWRConfig();
+               useEffect(() => { mutate("/k", { on: Math.random() }, false); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRImmutable from "swr/immutable";"#,
+            r#"const { data, mutate } = useSWRImmutable("/k", null);
+               useEffect(() => { mutate({ on: Math.random() }, false); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRInfinite from "swr/infinite";"#,
+            r#"const { data, setSize } = useSWRInfinite((i: number) => "/k/" + i, null);
+               useEffect(() => { setSize((s: number) => s + 1); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRMutation from "swr/mutation";"#,
+            r#"const { data, trigger } = useSWRMutation("/k", null);
+               useEffect(() => { trigger(); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery, useQueryClient } from "@tanstack/react-query";"#,
+            r#"const qc = useQueryClient();
+               const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { qc.setQueryData(["k"], { on: Math.random() }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery, useQueryClient } from "@tanstack/react-query";"#,
+            r#"const queryClient = useQueryClient();
+               const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { queryClient.invalidateQueries({ queryKey: ["k"] }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query";"#,
+            r#"const { data, refetch } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { refetch(); }, [data]);"#,
+        ),
+        (
+            r#"import { useMutation } from "@tanstack/react-query";"#,
+            r#"const m = useMutation({ mutationFn: async () => 1 });
+               useEffect(() => { m.mutate(); }, [m.data]);"#,
+        ),
+    ] {
+        assert_store_loop(
+            &format!(
+                r#"
+                import {{ useEffect }} from "react";
+                {imports}
+                export function C() {{
+                  {body}
+                  return null;
+                }}
+                "#
+            ),
+            "C",
+        );
+    }
+}
+
+/// jotai's setters and redux's `dispatch` write one store per atom or per
+/// reducer, which the one store slot would read as a loop through every
+/// effect that reads one atom and writes another (#512): held until atoms
+/// are cells. React loops on each of these programs, so #512 flips this test
+/// to `assert_store_loop`.
+#[test]
+fn jotai_and_redux_writers_in_an_effect_on_their_value_are_not_claimed_yet() {
+    for (imports, body) in [
+        (
+            r#"import { atom, useAtom } from "jotai";
+               const a = atom(0);"#,
+            r#"const [n, setN] = useAtom(a);
+               useEffect(() => { setN(n + 1); }, [n]);"#,
+        ),
+        (
+            r#"import { atom, useAtomValue, useSetAtom } from "jotai";
+               const a = atom(0);"#,
+            r#"const n = useAtomValue(a);
+               const setN = useSetAtom(a);
+               useEffect(() => { setN((c: number) => c + 1); }, [n]);"#,
+        ),
+        (
+            r#"import { atom, useAtomValue, useStore } from "jotai";
+               const a = atom(0);"#,
+            r#"const n = useAtomValue(a);
+               const store = useStore();
+               useEffect(() => { store.set(a, n + 1); }, [n]);"#,
+        ),
+        (
+            r#"import { useDispatch, useSelector } from "react-redux";"#,
+            r#"const n = useSelector((s: any) => s.n);
+               const dispatch = useDispatch();
+               useEffect(() => { dispatch({ type: "inc" }); }, [n]);"#,
+        ),
+    ] {
+        assert_silent(
+            &format!(
+                r#"
+                import {{ useEffect }} from "react";
+                {imports}
+                export function C() {{
+                  {body}
+                  return null;
+                }}
+                "#
+            ),
+            "C",
+        );
+    }
+}
+
+/// The mutator from a click handler is a user event's write, and a
+/// mount-only effect of a component nothing remounts runs once: both settle
+/// in React and stay silent.
+#[test]
+fn a_library_mutator_in_a_handler_or_a_mount_only_effect_stays_silent() {
+    for body in [
+        r#"return <button onClick={() => mutate({ on: Math.random() }, false)}>{String(data)}</button>;"#,
+        r#"useEffect(() => { mutate({ on: Math.random() }, false); }, []);
+           return <p>{String(data)}</p>;"#,
+    ] {
+        assert_silent(
+            &format!(
+                r#"
+                import {{ useEffect }} from "react";
+                import useSWR from "swr";
+                export function C() {{
+                  const {{ data, mutate }} = useSWR("/k", null);
+                  {body}
+                }}
+                "#
+            ),
+            "C",
+        );
+    }
+}
+
+/// A parent that reads a library's value re-renders on every write of its
+/// store, so a child it remounts on that value, whose mount-only effect
+/// writes the store, mounts again after each write: a ping-pong React loops
+/// on (`scratch/S68/cases/ping-pong-*`). Reading the parent as subscribed to
+/// the store is what moves the child's props with it.
+#[test]
+fn a_child_remounted_on_a_library_value_that_writes_it_on_mount_loops() {
+    assert_store_loop(
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        function A() {
+          const { mutate } = useSWR("/k", null);
+          useEffect(() => { mutate((d: any) => ({ on: !d?.on }), { revalidate: false }); }, []);
+          return <i />;
+        }
+        export function App() {
+          const { data } = useSWR("/k", null);
+          return <main>{data?.on ? <A key="x" /> : <A key="y" />}</main>;
+        }
+        "#,
+        "A",
+    );
+}
+
+/// The jotai form of that ping-pong loops in React too, and is held with the
+/// rest of jotai's writers (#512): #512 flips this test to `assert_store_loop`
+/// on `A` and `B`.
+#[test]
+fn a_jotai_child_remounted_on_an_atom_that_writes_it_on_mount_is_not_claimed_yet() {
+    let src = r#"
+        import { useEffect } from "react";
+        import { atom, useAtomValue, useSetAtom } from "jotai";
+        const a = atom(0);
+        function A() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <i />; }
+        function B() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <b />; }
+        export function App() {
+          const v = useAtomValue(a);
+          return <main>{v % 2 === 0 ? <A /> : <B />}</main>;
+        }
+        "#;
+    assert_silent(src, "A");
+    assert_silent(src, "B");
+}
+
+/// The same child kept mounted writes once: React settles, and so does the
+/// analysis, with jotai's writers claimed or not (#512).
+#[test]
+fn a_child_kept_mounted_that_writes_a_library_store_on_mount_stays_silent() {
+    assert_silent(
+        r#"
+        import { useEffect } from "react";
+        import { atom, useAtomValue, useSetAtom } from "jotai";
+        const a = atom(0);
+        function A() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <i />; }
+        export function App() {
+          const v = useAtomValue(a);
+          return <main>{v}<A /></main>;
+        }
+        "#,
+        "A",
+    );
+}
+
+/// The `infinite-loop` rows, `rule:severity`, of the program `src` run
+/// through the binary: a package's export is read off the file's imports,
+/// which only a run of the whole pipeline collects.
+fn binary_loops(src: &str) -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "reactant-stores-{}-{}",
+        std::process::id(),
+        src.len() as u64 * 31 + src.bytes().map(u64::from).sum::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.tsx"), src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reactant"))
+        .arg(&dir)
+        .args([
+            "--config",
+            "tests/fixtures/all-rules.json",
+            "--format",
+            "json",
+            "--fail-on",
+            "never",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run reactant binary");
+    std::fs::remove_dir_all(&dir).ok();
+    let doc: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("JSON");
+    doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["rule"] == "infinite-loop")
+        .map(|d| {
+            format!(
+                "{}:{}",
+                d["rule"].as_str().unwrap(),
+                d["severity"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+/// SWR's own `mutate` export writes the cache the hook reads, under any
+/// import name; called from a click it is a user event's write (#499).
+#[test]
+fn the_package_mutate_export_writes_the_store() {
+    for (import, call) in [
+        ("{ mutate }", "mutate"),
+        ("{ mutate as revalidate }", "revalidate"),
+    ] {
+        let found = binary_loops(&format!(
+            r#"
+            import {{ useEffect }} from "react";
+            import useSWR, {import} from "swr";
+            export function Page() {{
+              const {{ data }} = useSWR("/k", null);
+              useEffect(() => {{ {call}("/k", {{ on: Math.random() }}, false); }}, [data]);
+              return <main>{{String(data)}}</main>;
+            }}
+            "#
+        ));
+        assert_eq!(found, vec!["infinite-loop:warning"], "{import}");
+    }
+    let found = binary_loops(
+        r#"
+        import useSWR, { mutate } from "swr";
+        export function Page() {
+          const { data } = useSWR("/k", null);
+          return <button onClick={() => mutate("/k", { on: Math.random() }, false)}>{String(data)}</button>;
+        }
+        "#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
+/// so does a write of a value deep-equal to the cached one; a store write is
+/// never killed (ADR-046), so both keep the Warning: a tolerated false
+/// positive.
+#[test]
+fn a_guarded_library_mutator_keeps_its_warning() {
+    assert_store_loop(
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        export function C() {
+          const { data, mutate } = useSWR("/k", null);
+          useEffect(() => { if (!data) mutate({ on: Math.random() }, false); }, [data]);
+          return null;
+        }
+        "#,
+        "C",
+    );
+}
