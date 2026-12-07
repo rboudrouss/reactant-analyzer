@@ -1531,6 +1531,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         };
         let config = Config {
             widen_threshold: 1,
@@ -1601,6 +1602,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         };
         let config = Config {
             widen_threshold: 3,
@@ -1729,6 +1731,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     }
 
@@ -2095,6 +2098,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     }
 

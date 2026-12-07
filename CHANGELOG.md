@@ -483,6 +483,17 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   the hand-over of the constructor's argument reported the setter. The
   constructor now writes each one on `this` as it starts, after `super(…)` in
   a derived class (#502).
+- A program function an element renders by name is followed whatever its body: one that creates
+  no element and calls no hook (`function Beacon({ api }) { api.tick(); return null; }`) was not
+  analysed, so a loop through it was only a hand-over row at its parent; the call is now the
+  placed row of its body, and the parent's hand-over row goes. Such a function runs only where an
+  element names it, never as a root (#492).
+- An element's default import renders the file's default export: it was looked up under the
+  importing name, so a binding the file also exports under that name ran in its place, and a
+  loop through the default was missed. A name asked through `export *` is never a default. An
+  element whose name a re-export or a React wrapper (`const D = memo(Dee)`) resolves no longer
+  counts as one the analysis cannot place, so the other components of its file can be proven
+  mounted: an effect loop there may now be an Error (#494).
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or
   `dispatch(…)` stores) called through a read of the slot ran nothing: a

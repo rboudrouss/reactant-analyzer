@@ -14,12 +14,24 @@ pub fn detect_components<'a>(program: &'a Program<'a>) -> Vec<ComponentCandidate
     detector::detect_fns(program, classify, Some(default), Some(&wrappers))
 }
 
+/// Every other top-level function an element may name: React renders it
+/// where an element's type is it, whatever its body, so it is lowered as a
+/// component the analysis runs only there
+/// ([`ComponentIR::rendered_only`](crate::ir::component::ComponentIR::rendered_only)).
+pub fn detect_rendered_only<'a>(program: &'a Program<'a>) -> Vec<ComponentCandidate<'a>> {
+    detector::detect_fns(program, rendered_only, Some(default), None)
+}
+
 /// A function is a component iff React renders it as one — it is the
 /// argument of a `memo` or `forwardRef` (#64), whatever its name and body —
 /// or [`is_component`] accepts its name, body (for the JSX-return rule) and
 /// return type (for the TS annotation rule).
 fn classify(item: &FnItem) -> bool {
     item.wrapped.is_some() || is_component(item.name, &item.body.statements, item.return_type)
+}
+
+fn rendered_only(item: &FnItem) -> bool {
+    !classify(item) && super::is_reference_name(item.name) && !super::is_hook_name(item.name)
 }
 
 /// `export default function App()` / `export default () => <.../>` — the most
@@ -257,6 +269,37 @@ mod tests {
             .into_iter()
             .map(|c| c.name)
             .collect()
+    }
+
+    fn rendered_only_names(src: &str) -> Vec<String> {
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, src, SourceType::tsx())
+            .with_options(ParseOptions::default())
+            .parse();
+        assert!(ret.diagnostics.is_empty(), "{:?}", ret.diagnostics);
+        detect_rendered_only(&ret.program)
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    }
+
+    /// #492: React renders any function an element's type is. One whose
+    /// body gives no sign is a component the analysis runs only there; the
+    /// ones the body proves, a hook, a host-tag name and a reassigned binding
+    /// are not among them.
+    #[test]
+    fn a_reference_named_function_with_no_sign_is_rendered_only() {
+        let src = "function SeenCalls({ api }) { api.tick(); return null; }\n\
+                   const _Loud = (p) => { p.onPick(1); return null; };\n\
+                   export default function Wrap({ children }) { return children; }\n\
+                   function Shown() { return <i/>; }\n\
+                   function Mount() { useEffect(() => {}); return null; }\n\
+                   function useThing() { return null; }\n\
+                   function helper(f) { f(); }\n\
+                   let Moved = () => null;\n\
+                   Moved = Other;";
+        assert_eq!(rendered_only_names(src), vec!["SeenCalls", "_Loud", "Wrap"]);
+        assert_eq!(names(src), vec!["Shown", "Mount"]);
     }
 
     #[test]

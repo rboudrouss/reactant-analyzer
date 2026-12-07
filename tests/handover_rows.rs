@@ -563,7 +563,7 @@ fn a_package_import_is_the_packages_unless_the_program_writes_into_one() {
         ("alias_write", vec!["warning"]),
         ("let_alias_write", vec!["info"]),
         ("alias_cross_file_write", vec!["warning"]),
-        ("shadowed", vec!["warning"]),
+        ("shadowed", vec![]),
         ("call_result", vec!["warning"]),
         ("primitive_write", vec!["info"]),
         ("param_shadow_write", vec!["info"]),
@@ -578,6 +578,17 @@ fn a_package_import_is_the_packages_unless_the_program_writes_into_one() {
     ] {
         assert_eq!(member_levels(dir), levels, "{dir}");
     }
+    let placed: Vec<(String, String)> = rows("members/shadowed")
+        .iter()
+        .filter(|d| d["rule"] == "cross-setter-in-render")
+        .map(|d| {
+            (
+                d["severity"].as_str().unwrap().to_string(),
+                d["component"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(placed, [("warning".to_string(), "Child".to_string())]);
 }
 
 /// The closing line of a run (the user's rule, 2026-11-24): the tick only

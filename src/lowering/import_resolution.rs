@@ -204,17 +204,18 @@ pub fn build_resolved_imports(
 ) -> HashMap<String, ResolvedImport> {
     import_bindings(program, current_file, resolver)
         .into_iter()
-        .filter_map(|(local, resolved)| Some((local, resolved?)))
+        .filter_map(|(local, resolved, _)| Some((local, resolved?)))
         .collect()
 }
 
 /// Every named and default import binding of `program`, with the definition
-/// it resolves to — `None` when the resolver maps its specifier to no file.
+/// it resolves to — `None` when the resolver maps its specifier to no file —
+/// and whether it is the default import.
 fn import_bindings(
     program: &Program,
     current_file: &Path,
     resolver: &dyn ImportResolver,
-) -> Vec<(String, Option<ResolvedImport>)> {
+) -> Vec<(String, Option<ResolvedImport>, bool)> {
     let mut out = Vec::new();
     for stmt in &program.body {
         let Statement::ImportDeclaration(decl) = stmt else {
@@ -225,12 +226,12 @@ fn import_bindings(
         };
         let resolved = resolver.resolve(current_file, decl.source.value.as_str());
         for spec in specifiers {
-            let (local, imported) = match spec {
+            let (local, imported, default) = match spec {
                 ImportDeclarationSpecifier::ImportSpecifier(s) => {
-                    (s.local.name.as_str(), s.imported.name().to_string())
+                    (s.local.name.as_str(), s.imported.name().to_string(), false)
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                    (s.local.name.as_str(), s.local.name.to_string())
+                    (s.local.name.as_str(), s.local.name.to_string(), true)
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => continue,
             };
@@ -239,6 +240,7 @@ fn import_bindings(
                 resolved
                     .clone()
                     .map(|file| ResolvedImport { file, imported }),
+                default,
             ));
         }
     }
@@ -344,11 +346,16 @@ pub fn build_jsx_origins(
             })),
         );
     }
-    for (local, resolved) in import_bindings(program, current_file, resolver) {
+    // A default import renders the file's `default`, never a binding the
+    // file exports under the importing name (#492).
+    for (local, resolved, default) in import_bindings(program, current_file, resolver) {
         let origin = match resolved {
             Some(r) => ElementOrigin::Program(CompOrigin {
                 file: r.file,
-                name: r.imported,
+                name: match default {
+                    true => "default".to_string(),
+                    false => r.imported,
+                },
             }),
             None => ElementOrigin::Unseen,
         };

@@ -50,6 +50,69 @@ fn wrapper_aliases(
     }
 }
 
+/// The binding the module's `export default` is, which a default import of
+/// it asks for (#492): a declared function or class (`DefaultExport` for an
+/// anonymous function, the name the component detector gives it), a name the
+/// module binds or imports, the function literal one of React's wrappers
+/// holds, or a local name exported `as default`. `None` for any other value
+/// (a call's result, a wrapper of a name, which [`wrapper_aliases`] reads):
+/// what a default import of it renders is not seen.
+fn own_default(
+    program: &Program,
+    file: &Path,
+    bindings: &HashMap<String, super::ResolvedImport>,
+) -> Option<(PathBuf, String)> {
+    let here = |name: &str| (file.to_path_buf(), name.to_string());
+    let named = |name: &str| match bindings.get(name) {
+        Some(r) => (r.file.clone(), r.imported.clone()),
+        None => here(name),
+    };
+    let function =
+        |f: &Function| here(f.id.as_ref().map_or("DefaultExport", |id| id.name.as_str()));
+    for stmt in &program.body {
+        match stmt {
+            Statement::ExportDefaultDeclaration(exp) => {
+                return match &exp.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => Some(function(f)),
+                    ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+                        c.id.as_ref().map(|id| here(id.name.as_str()))
+                    }
+                    ExportDefaultDeclarationKind::ArrowFunctionExpression(_) => {
+                        Some(here("DefaultExport"))
+                    }
+                    other => {
+                        let e = other.as_expression()?;
+                        match super::react_wrappers::ReactWrappers::of(program).peel(e) {
+                            Some(w) => match w.inner {
+                                Expression::FunctionExpression(f) => Some(function(f)),
+                                Expression::ArrowFunctionExpression(_) => {
+                                    Some(here("DefaultExport"))
+                                }
+                                _ => None,
+                            },
+                            None => match e.get_inner_expression() {
+                                Expression::Identifier(id) => Some(named(id.name.as_str())),
+                                _ => None,
+                            },
+                        }
+                    }
+                };
+            }
+            Statement::ExportNamedDeclaration(decl) if decl.source.is_none() => {
+                if let Some(spec) = decl
+                    .specifiers
+                    .iter()
+                    .find(|s| s.exported.name() == "default")
+                {
+                    return Some(named(spec.local.name().as_str()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Read `file`'s directive prologue and its resolved module edges.
 ///
 /// Edges are **value** imports only: `import type { T } from "./t"` is erased
@@ -134,6 +197,9 @@ pub fn collect_module_facts(
         }
     }
     wrapper_aliases(program, file, &bindings, &mut re_exports.named);
+    if !re_exports.named.iter().any(|(e, _, _)| e == "default") {
+        re_exports.own_default = own_default(program, file, &bindings);
+    }
     // A name the module declares is its own: never a star target's, and
     // never its default, which a default import asks for under any name.
     if !re_exports.star.is_empty() || re_exports.named.iter().any(|(e, _, _)| e == "default") {
@@ -2038,6 +2104,55 @@ mod tests {
             ]
         );
         assert!(r.declared.contains("Cell") && r.declared.contains("MemoPkg"));
+    }
+
+    /// #494: a module's own `export default` is the binding it names, which a
+    /// default import asks for; a call's result names none, and a wrapper of
+    /// a name stays a forwarded edge.
+    #[test]
+    fn the_default_export_is_the_binding_it_names() {
+        let default = |src: &str| -> Vec<(PathBuf, String)> {
+            facts_of(src).re_exports.own_default.into_iter().collect()
+        };
+        let at = |n: &str, name: &str| vec![(PathBuf::from(format!("/root/{n}.tsx")), name.into())];
+        assert_eq!(
+            default("export default function Page() { return null; }"),
+            at("a", "Page")
+        );
+        assert_eq!(
+            default("export default () => null;"),
+            at("a", "DefaultExport")
+        );
+        assert_eq!(
+            default("function Loud2() { return null; }\nexport default Loud2;"),
+            at("a", "Loud2")
+        );
+        assert_eq!(
+            default(
+                "import { memo } from 'react';\nexport default memo(function Card() { return null; });"
+            ),
+            at("a", "Card")
+        );
+        assert_eq!(
+            default("const Row = () => null;\nexport { Row as default };"),
+            at("a", "Row")
+        );
+        assert_eq!(
+            default("import { Row } from './row';\nexport default Row;"),
+            at("row", "Row")
+        );
+        assert!(default("export default connect(x)(Y);").is_empty());
+        let wrapped = facts_of(
+            "import { memo } from 'react';\nfunction Row() { return null; }\nexport default memo(Row);",
+        );
+        assert_eq!(wrapped.re_exports.own_default, None);
+        assert!(
+            wrapped
+                .re_exports
+                .named
+                .iter()
+                .any(|(e, _, n)| e == "default" && n == "Row")
+        );
     }
 
     #[test]

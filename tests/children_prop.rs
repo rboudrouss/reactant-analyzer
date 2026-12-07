@@ -64,20 +64,23 @@ export function App() {{
 
 const CALLS: &str = "props.children(1)";
 
+/// The element the child function returns is rendered: `Loud`, which the
+/// analysis follows (#492), calls the setter in its own render (line 3).
 #[test]
 fn a_function_child_is_the_children_prop_the_child_calls() {
     let loud = "<Form>{() => <Loud onCheckedChange={setC} />}</Form>";
     assert_eq!(
         rows("loud", &program(CALLS, loud)),
-        ["cross-setter-in-render:warning:8"]
+        ["cross-setter-in-render:warning:3"]
     );
     // Written as a named `children` prop: the same reading.
     let named = "<Form children={() => <Loud onCheckedChange={setC} />} />";
     assert_eq!(
         rows("named", &program(CALLS, named)),
-        ["cross-setter-in-render:warning:8"]
+        ["cross-setter-in-render:warning:3"]
     );
-    // A package's element: the hand-over is an Info.
+    // A package's element: the hand-over, where `Form` calls the child
+    // function, is an Info.
     let unseen = "<Form>{() => <Unseen onCheckedChange={setC} />}</Form>";
     assert_eq!(
         rows("unseen", &program(CALLS, unseen)),
@@ -85,22 +88,26 @@ fn a_function_child_is_the_children_prop_the_child_calls() {
     );
 }
 
+/// A child function `Form` never calls hands nothing over. (An element the
+/// analysis follows is read as mounted wherever it is built, so `Loud` there
+/// keeps the row of its render.)
 #[test]
 fn a_function_child_that_settles_is_not_claimed() {
     let quiet = "<Form>{() => <Quiet onCheckedChange={setC} />}</Form>";
     assert!(rows("quiet", &program(CALLS, quiet)).is_empty());
-    let loud = "<Form>{() => <Loud onCheckedChange={setC} />}</Form>";
-    assert!(rows("uncalled", &program("null", loud)).is_empty());
+    let unseen = "<Form>{() => <Unseen onCheckedChange={setC} />}</Form>";
+    assert!(rows("uncalled", &program("null", unseen)).is_empty());
 }
 
 #[test]
 fn several_children_are_an_array_of_them() {
     // Read as the same array written as a named prop: the child's input,
     // whose body calls one (#472).
-    let two = "<Form>{() => null}{() => <Loud onCheckedChange={setC} />}</Form>";
-    let named = "<Form children={[() => null, () => <Loud onCheckedChange={setC} />]} />";
+    let two = "<Form>{() => null}{() => <Unseen onCheckedChange={setC} />}</Form>";
+    let named = "<Form children={[() => null, () => <Unseen onCheckedChange={setC} />]} />";
     let calls = "props.children[1](1)";
     let found = rows("two", &program(calls, two));
     assert_eq!(found, rows("two-named", &program(calls, named)));
-    assert!(found.contains(&"cross-setter-in-render:warning:8".to_string()));
+    assert!(found.contains(&"cross-setter-in-render:info:8".to_string()));
+    assert!(rows("two-first", &program("props.children[0](1)", two)).is_empty());
 }

@@ -229,6 +229,11 @@ pub struct ComponentIR {
     /// expressions) are excluded: those are components/utilities/handlers
     /// with their own machinery.
     pub module_consts: Arc<HashMap<Var, ModuleConstInit>>,
+    /// Nothing in the function's body says it is a component (no JSX, no
+    /// hook, no component type, no React wrapper), but its name may be an
+    /// element's type, and React renders it there. The analysis runs it only
+    /// as the child an element resolves to: never as a root.
+    pub rendered_only: bool,
 }
 
 impl ComponentIR {

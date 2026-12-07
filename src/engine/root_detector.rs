@@ -98,9 +98,12 @@ impl RootStrategy {
                 for r in &refs {
                     referenced.extend(r.candidates(table));
                 }
-                table.ids().filter(|id| !referenced.contains(id)).collect()
+                registry
+                    .own_entries()
+                    .filter(|id| !referenced.contains(id))
+                    .collect()
             }
-            RootStrategy::AllComponents => registry.table().ids().collect(),
+            RootStrategy::AllComponents => registry.own_entries().collect(),
             RootStrategy::Explicit(names) => {
                 let mut ids: Vec<ComponentId> = names
                     .iter()
@@ -243,6 +246,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     }
 
@@ -279,6 +283,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     }
 
@@ -375,6 +380,22 @@ mod tests {
         ]);
         let roots = RootStrategy::Heuristic.detect(&reg, &HookRegistry::new());
         assert_eq!(names(&reg, &roots), vec!["A".to_string(), "C".to_string()]);
+    }
+
+    /// #492: a function React renders only where an element names it runs
+    /// only there, under every strategy but an explicit entry.
+    #[test]
+    fn a_rendered_only_component_is_never_a_root_of_its_own() {
+        let mut quiet = component("Quiet");
+        quiet.rendered_only = true;
+        let reg = registry(vec![component("App"), quiet]);
+        for strategy in [RootStrategy::Heuristic, RootStrategy::AllComponents] {
+            let roots = strategy.detect(&reg, &HookRegistry::new());
+            assert_eq!(names(&reg, &roots), vec!["App".to_string()]);
+        }
+        let roots =
+            RootStrategy::Explicit(vec!["Quiet".to_string()]).detect(&reg, &HookRegistry::new());
+        assert_eq!(names(&reg, &roots), vec!["Quiet".to_string()]);
     }
 
     #[test]
