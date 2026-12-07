@@ -321,7 +321,8 @@ that writes it (see *Cross-file limits*).
   zustand store's `setState` and actions (its `useStore` hook is unknown, an Info that withholds
   the green tick), Apollo's client and hooks (unknown too), a mutator read off a namespace import
   (`import * as swr from "swr"`) or re-exported through a program file, a package's function
-  that calls one — and neither does a router object handed down as a
+  that calls one [#509](https://github.com/rboudrouss/reactant-analyzer/issues/509) — and neither
+  does a router object handed down as a
   prop; the convergence proof reads a held value as holding still across the loop when no body
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
