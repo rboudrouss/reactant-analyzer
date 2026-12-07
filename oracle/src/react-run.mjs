@@ -324,7 +324,11 @@ function load(source, clock) {
     if (id === "react-dom") return require("react-dom");
     if (id === "react-dom/client") return ReactDOMClient;
     if (id === "ext") return ext;
-    if (packageOf(id)) return library(id);
+    const pkg = packageOf(id);
+    if (pkg) {
+      run.packages.add(pkg);
+      return library(id);
+    }
     if (id.startsWith("./")) {
       const base = id.slice(2);
       const name = [base, `${base}.tsx`, `${base}.ts`].find((n) => files.has(n));
@@ -347,7 +351,7 @@ export async function runProgram(source, { root = "App" } = {}) {
   const warnings = [];
   runs += 1;
   const errors = [];
-  run = { renders: {}, total: 0, step: 0, stepRenders: {}, errors };
+  run = { renders: {}, total: 0, step: 0, stepRenders: {}, errors, packages: new Set() };
 
   const origError = console.error;
   const origWarn = console.warn;
@@ -358,7 +362,8 @@ export async function runProgram(source, { root = "App" } = {}) {
     console.error = origError;
     console.warn = origWarn;
     const inLoop = verdict === "loop" ? Object.keys(run.stepRenders).filter((k) => run.stepRenders[k] >= IN_LOOP).sort() : [];
-    const out = { verdict, via, renders: run.renders, total: run.total, inLoop, warnings: summarizeWarnings(warnings) };
+    const packages = [...run.packages];
+    const out = { verdict, via, renders: run.renders, total: run.total, inLoop, warnings: summarizeWarnings(warnings), packages };
     run = null;
     return out;
   };

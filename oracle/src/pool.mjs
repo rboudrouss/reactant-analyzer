@@ -2,7 +2,8 @@
 // A worker that exceeds the time limit is killed and replaced: a program the
 // budgets did not stop (a synchronous `while (true)`) costs one worker, not the
 // run. So is a worker whose realm a program changed (a getter on
-// `Object.prototype`): the next program must not run in it.
+// `Object.prototype`), or whose program imported a package: the next program
+// must not run in it.
 
 import { Worker } from "node:worker_threads";
 import { availableParallelism } from "node:os";
@@ -54,12 +55,16 @@ export class ReactPool {
         return this.spawn();
       };
       // The result of a program that changed the realm is still its own verdict (it ran in
-      // the pristine realm); only the worker is not fit for the next one.
+      // the pristine realm); only the worker is not fit for the next one. Nor is one whose
+      // program imported a package: a package keeps state of its own (SWR's cache), which the
+      // realm check does not see and the next program must not read.
       const onMessage = (m) => {
         if (m.id !== id) return;
-        if (!m.realmChanged?.length) return done(m.result, w);
-        this.respawned += 1;
-        done({ ...m.result, realmChanged: m.realmChanged }, replace());
+        if (m.realmChanged?.length) {
+          this.respawned += 1;
+          return done({ ...m.result, realmChanged: m.realmChanged }, replace());
+        }
+        done(m.result, m.result.packages?.length ? replace() : w);
       };
       const onError = (e) => done({ verdict: "crash", via: `worker: ${e.message}`, renders: {}, total: 0, warnings: [] }, replace());
       const timer = setTimeout(() => done({ verdict: "timeout", via: `${this.timeoutMs} ms`, renders: {}, total: 0, warnings: [] }, replace()), this.timeoutMs);
