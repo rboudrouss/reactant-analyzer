@@ -385,6 +385,31 @@ fn a_library_mutator_in_an_effect_on_its_value_loops() {
             r#"const m = useMutation({ mutationFn: async () => 1 });
                useEffect(() => { m.mutate(); }, [m.data]);"#,
         ),
+    ] {
+        assert_store_loop(
+            &format!(
+                r#"
+                import {{ useEffect }} from "react";
+                {imports}
+                export function C() {{
+                  {body}
+                  return null;
+                }}
+                "#
+            ),
+            "C",
+        );
+    }
+}
+
+/// jotai's setters and redux's `dispatch` write one store per atom or per
+/// reducer, which the one store slot would read as a loop through every
+/// effect that reads one atom and writes another (#512): held until atoms
+/// are cells. React loops on each of these programs, so #512 flips this test
+/// to `assert_store_loop`.
+#[test]
+fn jotai_and_redux_writers_in_an_effect_on_their_value_are_not_claimed_yet() {
+    for (imports, body) in [
         (
             r#"import { atom, useAtom } from "jotai";
                const a = atom(0);"#,
@@ -412,7 +437,7 @@ fn a_library_mutator_in_an_effect_on_its_value_loops() {
                useEffect(() => { dispatch({ type: "inc" }); }, [n]);"#,
         ),
     ] {
-        assert_store_loop(
+        assert_silent(
             &format!(
                 r#"
                 import {{ useEffect }} from "react";
@@ -461,28 +486,6 @@ fn a_library_mutator_in_a_handler_or_a_mount_only_effect_stays_silent() {
 /// the store is what moves the child's props with it.
 #[test]
 fn a_child_remounted_on_a_library_value_that_writes_it_on_mount_loops() {
-    let result = analyze(
-        r#"
-        import { useEffect } from "react";
-        import { atom, useAtomValue, useSetAtom } from "jotai";
-        const a = atom(0);
-        function A() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <i />; }
-        function B() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <b />; }
-        export function App() {
-          const v = useAtomValue(a);
-          return <main>{v % 2 === 0 ? <A /> : <B />}</main>;
-        }
-        "#,
-    );
-    for c in ["A", "B"] {
-        let found = loops(&result, c);
-        assert!(
-            found
-                .iter()
-                .any(|(r, s, _)| r == "infinite-loop" && *s == Severity::Warning),
-            "{c}: {found:?}"
-        );
-    }
     assert_store_loop(
         r#"
         import { useEffect } from "react";
@@ -501,8 +504,28 @@ fn a_child_remounted_on_a_library_value_that_writes_it_on_mount_loops() {
     );
 }
 
+/// The jotai form of that ping-pong loops in React too, and is held with the
+/// rest of jotai's writers (#512): #512 flips this test to `assert_store_loop`
+/// on `A` and `B`.
+#[test]
+fn a_jotai_child_remounted_on_an_atom_that_writes_it_on_mount_is_not_claimed_yet() {
+    let src = r#"
+        import { useEffect } from "react";
+        import { atom, useAtomValue, useSetAtom } from "jotai";
+        const a = atom(0);
+        function A() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <i />; }
+        function B() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <b />; }
+        export function App() {
+          const v = useAtomValue(a);
+          return <main>{v % 2 === 0 ? <A /> : <B />}</main>;
+        }
+        "#;
+    assert_silent(src, "A");
+    assert_silent(src, "B");
+}
+
 /// The same child kept mounted writes once: React settles, and so does the
-/// analysis.
+/// analysis, with jotai's writers claimed or not (#512).
 #[test]
 fn a_child_kept_mounted_that_writes_a_library_store_on_mount_stays_silent() {
     assert_silent(

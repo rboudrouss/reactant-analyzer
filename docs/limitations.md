@@ -307,19 +307,22 @@ that writes it (see *Cross-file limits*).
   `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`, and the
   package's own `mutate` export, read off the file's named imports;
   TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
-  `mutate`, `mutateAsync` and `reset`; jotai's `useAtom` setter, `useSetAtom` and
-  `useStore().set`; react-redux's `useDispatch()`) — `history.*`, `location.assign`, a write to
+  `mutate`, `mutateAsync` and `reset`) — `history.*`, `location.assign`, a write to
   `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. A component whose render reads a
   held value, or calls a library hook that reads the store (`useSWR` and its variants, TanStack's
-  queries, `useMutation`, `useIsFetching`, `useIsMutating`, jotai's `useAtom` and
-  `useAtomValue`), re-renders on a write of it and hands its children new props. An effect on a
+  queries, `useMutation`, `useIsFetching`, `useIsMutating`), re-renders on a write of it and hands
+  its children new props. An effect on a
   held value that navigates, or on a library's value that calls its mutator, is a possible loop,
   a Warning, never an Error [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298),
   [#499](https://github.com/rboudrouss/reactant-analyzer/issues/499); a write its own guard stops
   (`if (!data) mutate(x)`) or one of an equal value keeps the Warning, since a store write is
-  never killed. Assumed: any other call the analysis cannot see into does not write the store — a
-  zustand store's `setState` and actions (its `useStore` hook is unknown, an Info that withholds
-  the green tick), Apollo's client and hooks (unknown too), a mutator read off a namespace import
+  never killed. Assumed: any other call the analysis cannot see into does not write the store —
+  jotai's setters (`useAtom`'s, `useSetAtom`, `useStore().set`), react-redux's `dispatch` and a
+  zustand store's `setState` and actions, which wait for atoms and stores to be cells of their own
+  ([#512](https://github.com/rboudrouss/reactant-analyzer/issues/512): declared as writers of the
+  one store slot, jotai's setters cost +221 rows on twenty, effects that read one atom and write
+  another; `useDispatch` is not registered and `useSelector` is an unknown hook, an Info that
+  withholds the green tick, as zustand's `useStore` is), Apollo's client and hooks (unknown too), a mutator read off a namespace import
   (`import * as swr from "swr"`) or re-exported through a program file, a package's function
   that calls one [#509](https://github.com/rboudrouss/reactant-analyzer/issues/509) — and neither
   does a router object handed down as a

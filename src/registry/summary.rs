@@ -198,10 +198,6 @@ impl SummaryRegistry {
             "@tanstack/react-query",
             Box::new(ShapeSummary("useMutation", TANSTACK_MUTATION_MEMBERS)),
         );
-        // react-redux 9.2.0 `dist/react-redux.mjs:942-954`: `useDispatch()`
-        // returns `store.dispatch`, whose identity is the store's, a prop of
-        // `<Provider>`.
-        r.register_for_package("react-redux", Box::new(WriterSummary("useDispatch", false)));
         r.register_for_package(
             "@mantine/form",
             Box::new(ShapeSummary("useForm", MANTINE_FORM_MEMBERS)),
@@ -209,20 +205,13 @@ impl SummaryRegistry {
         // jotai. The setter slot of `useAtom`'s tuple, and the setter
         // `useSetAtom` returns outright — both documented stable for the
         // lifetime of the atom, which is why jotai's own docs omit them from
-        // deps arrays. `useAtomValue` is the value and gets no claim. Both
-        // setters write the atom's store: jotai 2.11.0 `esm/react.mjs:137-158`,
-        // `useSetAtom` calls `store.set(atom, …)` and `useAtom` returns it
-        // second.
+        // deps arrays. `useAtomValue` is the value and gets no claim.
         r.register_for_package(
             "jotai",
             Box::new(ShapeSummary("useAtom", JOTAI_ATOM_MEMBERS)),
         );
-        r.register_for_package("jotai", Box::new(WriterSummary("useSetAtom", true)));
-        r.register_many_for_package("jotai", &["useAtomValue"]);
-        r.register_for_package(
-            "jotai",
-            Box::new(ShapeSummary("useStore", JOTAI_STORE_MEMBERS)),
-        );
+        r.register_for_package("jotai", Box::new(StableRefSummary("useSetAtom")));
+        r.register_many_for_package("jotai", &["useAtomValue", "useStore"]);
         // Known, and nothing more. `useDebouncedCallback` is documented to
         // return a memoized callback, but the corpus offers one site to check
         // it against — not enough to write down a stability claim, and a claim
@@ -388,6 +377,18 @@ impl HookSummary for IdSummary {
     }
 }
 
+/// A hook whose return is a reference-stable value.
+struct StableRefSummary(&'static str);
+
+impl HookSummary for StableRefSummary {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn summarize(&self, _args: &[StateValue]) -> StateValue {
+        StateValue::reference(crate::domains::impls::Stability::Stable)
+    }
+}
+
 /// A hook whose return object has a published per-member contract.
 ///
 /// The container itself stays ⊤: what these libraries document is that certain
@@ -494,15 +495,9 @@ const MANTINE_FORM_MEMBERS: &[(&str, SummaryValue)] =
 /// member (#37). Position `0` is the atom's value and is deliberately absent —
 /// changing is what an atom is for.
 ///
-/// `useSetAtom` returns the setter directly and is a stable writer above;
+/// `useSetAtom` returns the setter directly and is a plain `StableRef` below;
 /// `useAtomValue` returns the value and stays ⊤.
-const JOTAI_ATOM_MEMBERS: &[(&str, SummaryValue)] =
-    &[("1", SummaryValue::StoreWriter { stable: true })];
-
-/// jotai's `useStore()`: the store of the nearest `Provider`, or the default
-/// one (jotai 2.11.0 `esm/react.mjs:8-11`), whose `set` writes an atom
-/// (`esm/vanilla.mjs:373-380`, `set: writeAtom` at `:479`).
-const JOTAI_STORE_MEMBERS: &[(&str, SummaryValue)] = &[("set", WRITER)];
+const JOTAI_ATOM_MEMBERS: &[(&str, SummaryValue)] = &[("1", SummaryValue::StableRef)];
 
 /// SWR (2.4.2) `useSWR`, `useSWRConfig`, `useSWRImmutable`. `data`, `error`
 /// and `isLoading` are the whole point of the hook changing, so they stay ⊤.
@@ -590,9 +585,8 @@ const TANSTACK_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
 /// 5.99.0: the queries through `useBaseQuery` (`build/modern/useBaseQuery.js:56-60`)
 /// or `useQueries` (`useQueries.js:59-61`), `useMutation` (`useMutation.js:23-25`),
 /// `useIsFetching` (`useIsFetching.js:10`), `useIsMutating` through
-/// `useMutationState` (`useMutationState.js:7-12`, `:29`). jotai 2.11.0:
-/// `useAtomValue` re-renders on `store.sub` (`esm/react.mjs:95-136`), and
-/// `useAtom` calls it (`:151-156`).
+/// `useMutationState` (`useMutationState.js:7-12`, `:29`). jotai's
+/// hooks wait for atoms to be cells (#512).
 const STORE_HOOKS: &[(&str, &[&str])] = &[
     ("swr", &["useSWR"]),
     ("swr/immutable", &["useSWRImmutable"]),
@@ -612,7 +606,6 @@ const STORE_HOOKS: &[(&str, &[&str])] = &[
             "useIsMutating",
         ],
     ),
-    ("jotai", &["useAtom", "useAtomValue"]),
 ];
 
 // ── Known library hook lists ──────────────────────────────────────────────────
@@ -838,8 +831,8 @@ mod tests {
     }
 
     /// A library's mutators write its store (#499), and each keeps the
-    /// identity claim it had: SWR's `mutate` and jotai's setters stay
-    /// stable, the members that read ⊤ claim nothing.
+    /// identity claim it had: SWR's `mutate` stays stable, the members that
+    /// read ⊤ claim nothing.
     #[test]
     fn library_mutators_are_store_writers() {
         let r = SummaryRegistry::new_with_common();
@@ -883,16 +876,22 @@ mod tests {
         for name in ["mutate", "mutateAsync"] {
             assert_eq!(member(tq, "useMutation", name), unclaimed, "{name}");
         }
-        assert_eq!(member("jotai", "useAtom", "1"), stable);
-        assert_eq!(member("jotai", "useStore", "set"), unclaimed);
-        assert_eq!(
-            r.get("useSetAtom", Some("jotai")).unwrap().writer(),
-            Some(true)
-        );
-        assert_eq!(
-            r.get("useDispatch", Some("react-redux")).unwrap().writer(),
-            Some(false)
-        );
+    }
+
+    /// jotai's setters and `useStore` are plain known hooks, and redux's
+    /// `useDispatch` is not registered: neither writes a store until atoms
+    /// are cells (#512), so their setters keep only the identity claim they
+    /// had.
+    #[test]
+    fn jotai_and_redux_store_writers_are_not_claimed_yet() {
+        let r = SummaryRegistry::new_with_common();
+        let atom = r.get("useAtom", Some("jotai")).unwrap();
+        assert_eq!(atom.members(), &[("1", SummaryValue::StableRef)]);
+        assert!(atom.writer().is_none());
+        for hook in ["useSetAtom", "useAtomValue", "useStore"] {
+            assert!(r.get(hook, Some("jotai")).unwrap().writer().is_none());
+        }
+        assert!(r.get("useDispatch", Some("react-redux")).is_none());
     }
 
     /// The hooks that read a library's store subscribe their component to
@@ -908,17 +907,16 @@ mod tests {
             (tq, "useQuery"),
             (tq, "useMutation"),
             (tq, "useIsFetching"),
-            ("jotai", "useAtom"),
-            ("jotai", "useAtomValue"),
         ] {
             assert!(r.get(hook, Some(pkg)).unwrap().reads_store(), "{hook}");
         }
         for (pkg, hook) in [
             ("swr", "useSWRConfig"),
             (tq, "useQueryClient"),
+            ("jotai", "useAtom"),
+            ("jotai", "useAtomValue"),
             ("jotai", "useSetAtom"),
             ("jotai", "useStore"),
-            ("react-redux", "useDispatch"),
         ] {
             assert!(!r.get(hook, Some(pkg)).unwrap().reads_store(), "{hook}");
         }
