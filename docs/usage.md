@@ -644,12 +644,12 @@ or does not follow included — says so instead of the tick (#394, #480):
 
 ```
 ⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 1 limit(s),
-   1 setter(s) handed to code the analysis does not follow (1 site(s)); rerun with --info
+   1 setter(s) reached by code the analysis does not follow (1 site(s)); rerun with --info
    to list them (--warn-unfollowed-hand-overs shows the ones in program code as warnings).
 ```
 
 With findings shown, the line under the summary counts what `--info` would
-add: `   2 setter(s) handed to code the analysis does not follow (2 site(s), 1 of
+add: `   2 setter(s) reached by code the analysis does not follow (2 site(s), 1 of
 them in package code) are not shown, rerun with --info to list them`.
 
 #### Hand-overs to code the analysis does not see or follow

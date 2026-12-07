@@ -117,7 +117,7 @@ fn the_default_output_counts_the_dispatch_rows_it_hides_with_the_hand_overs() {
     let human = run(&[]);
     assert!(
         human.contains(
-            "2 setter(s) handed to code the analysis does not follow (2 site(s), 1 of them in \
+            "2 setter(s) reached by code the analysis does not follow (2 site(s), 1 of them in \
              package code) are not shown, rerun with --info to list them"
         ),
         "{human}"

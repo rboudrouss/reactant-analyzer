@@ -101,8 +101,8 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   small repos and mantine 2,755 → 2,754. A write a covered closure hands to code the analysis does
   not follow is no longer claimed by a dispatch row and is shown on its own, so a program can show
   more rows with both than with the first alone (twenty 2,047 → 2,092).
-- The default output says what `--info` would add: the human summary ends with "N setter(s) handed
-  to package code the analysis does not see (M site(s)) and K other info finding(s) are not shown,
+- The default output says what `--info` would add: the human summary ends with "N setter(s) reached
+  by package code the analysis does not see (M site(s)) and K other info finding(s) are not shown,
   rerun with --info to list them", and the JSON `summary` gains `hidden_infos`, the number of Info
   rows left out (0 under `--info`), and `hidden_hand_overs` / `hidden_hand_over_setters`, the
   hand-over rows among them and their setters (#394).
@@ -114,7 +114,7 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   rows saying "handed to a callee with no timing summary" (an element type it
   does not resolve, a call past the inlining budget, a builtin it does not
   model) were Warnings and are now Infos like the ones to a package's code,
-  hidden without `--info` and counted in the summary ("N setter(s) handed to
+  hidden without `--info` and counted in the summary ("N setter(s) reached by
   code the analysis does not follow (M site(s), P of them in package code)").
   `--fail-on warning` no longer fails on them. `--warn-unfollowed-hand-overs`
   (config: `warnUnfollowedHandOvers`) brings them back as Warnings, with today's
@@ -137,7 +137,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   "sits in code handed to code of the program the analysis does not follow";
   `--warn-unfollowed-hand-overs` brings it back as a Warning with today's
   message, and one handed to a package's code is an Info in both readings.
-  `--fail-on warning` no longer fails on these rows. A dispatch the render
+  Such a row counts as one site and as the setters its listeners may call, so
+  the summary says "N setter(s) reached by code the analysis does not follow"
+  where it said "handed to". `--fail-on warning` no longer fails on these rows. A dispatch the render
   itself makes and every `infinite-loop` row keep their level. On the corpus
   103 of the last run's rows leave the default view (mantine 41, twenty 30,
   dub 12, chakra-ui 7, ai-chatbot 4, excalidraw 3, memos 3, next-shadcn 3;

@@ -1090,7 +1090,7 @@ carries an Error.
     "sits in code handed to …" (#507). A tsconfig alias the run could not load also maps to no file, so its imports
     read as a package's; the run then reports the alias as a blind spot.
 
-  Without `--info` the human summary ends with "N setter(s) handed to code the analysis does not
+  Without `--info` the human summary ends with "N setter(s) reached by code the analysis does not
   follow (M site(s), P of them in package code) … are not shown", and names the option; a run that
   shows nothing but hid Info rows does not print "no issues found": it says the analysis is not
   exhaustive and names what it met. The JSON's `summary.hidden_infos`, `hidden_hand_overs` and
