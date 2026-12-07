@@ -363,6 +363,7 @@ pub fn run_check(
             file_table: lowered.file_table,
             blind_spots: blind,
             assumptions: opts.assumptions.clone(),
+            warn_unfollowed_hand_overs: registry.warns_unfollowed_hand_overs(),
             followed: opts.follow_imports.then(|| Followed {
                 files: followed_files.len(),
                 examples: followed_files.iter().take(3).map(|p| display(p)).collect(),
@@ -407,7 +408,7 @@ pub fn run_check(
             "[verbose] cache hits: {}, misses: {}",
             program_result.stats.cache_hits, program_result.stats.cache_misses
         );
-        // Why a hand-over to a package's code is a Warning in this run
+        // Why no hand-over is read as one to a package's code in this run
         // ([`crate::engine::Handover`]).
         let mut paths: Vec<&PathBuf> = program_result.module_table.paths().collect();
         paths.sort();
@@ -550,6 +551,7 @@ pub fn run_check(
         file_table: program_result.file_table,
         blind_spots: blind,
         assumptions: opts.assumptions.clone(),
+        warn_unfollowed_hand_overs: registry.warns_unfollowed_hand_overs(),
         followed: opts.follow_imports.then(|| Followed {
             files: followed_files.len(),
             examples: followed_files.iter().take(3).map(|p| display(p)).collect(),
@@ -614,6 +616,10 @@ pub fn run_help(color: bool) -> String {
     ];
     const OPTIONS: &[(&str, &str)] = &[
         ("--info", "show Info diagnostics and the checks that passed"),
+        (
+            "--warn-unfollowed-hand-overs",
+            "show setters handed to program code the analysis does not follow as warnings",
+        ),
         ("--show-clean", "show components with no findings"),
         ("--trace", "show each finding's causal chain"),
         (

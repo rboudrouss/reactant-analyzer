@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #340, a looping twin: `Object.assign` gives the literal the member it
 // did not hold, which the optional call then runs with the setter, at every
 // render.

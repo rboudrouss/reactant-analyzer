@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #433. The innermost `forEach` sits past the inlining budget: its callback
 // is not run there, so what `forEach` passes it, the setter, is handed over
 // at the call. React calls `local(setN)` in the render.

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #453's eighth neighbour: the handler a listener in `render` calls also
 // reaches the receiver by another road, as a plain prop it calls while it
 // renders.

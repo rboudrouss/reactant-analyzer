@@ -92,7 +92,9 @@ must not depend on them.
 [`docs/semantics.md`](../docs/semantics.md) §5. `disclosed` is a program React
 loops on where the only row on a component of the loop is an Info hand-over
 row of `setter-in-render` / `cross-setter-in-render` (one that carries
-`setters`: a setter handed to code the analysis proves is a package's). It is no loop
+`setters`: a setter handed to code the analysis does not see, a package's, or does not follow,
+the program's; under `--warn-unfollowed-hand-overs` the second kind is a Warning, a loop claim, so
+`cases` reads every case in both ways, see `docs/semantics.md` §6). It is no loop
 claim, so it is not a `tp`, and it names the setter and where it went, so it
 is not an `fn`: the fuzz tally counts it apart, and `fn` stays "React loops
 and nothing covers it". `ext` exports `EffectCalls` and `ClickCalls`, two

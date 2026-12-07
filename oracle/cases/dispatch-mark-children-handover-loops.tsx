@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #439: `Inner` hands its parent's setter, inside the closure it passes as
 // `children`, to a child it renders through a value the analysis does not
 // resolve; that child calls it while it renders. A dispatching call elsewhere

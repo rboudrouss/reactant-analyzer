@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #330: the render-phase `reduce` returns its callback's value, the closure.
 import { useState } from "react";
 

@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // `ui.tsx` aliases a package's object (`export const Dialog = ext`), and this
 // file writes a program component into it through the alias, then renders it
 // by member. The component calls the prop during its render: React loops. A

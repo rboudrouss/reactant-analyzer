@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #340, a looping twin: the program writes a data member on
 // `Object.prototype` under the name the literal does not hold, so the read
 // finds it and the optional call runs it with the setter, at every render.

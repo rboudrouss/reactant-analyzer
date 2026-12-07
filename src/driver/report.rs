@@ -52,6 +52,9 @@ pub struct CheckReport {
     /// The assumptions this run declared (ADR-048): the premises its findings
     /// were computed under, stated in every format whatever the findings.
     pub assumptions: Assumptions,
+    /// `warnUnfollowedHandOvers` was on: the hand-overs to program code the
+    /// analysis does not follow are Warnings in this run, not hidden Infos.
+    pub warn_unfollowed_hand_overs: bool,
     /// Set by `--follow-imports`: what the run pulled in beyond the paths the
     /// user named, and what it found there but is not showing (#138).
     pub followed: Option<Followed>,
@@ -66,10 +69,15 @@ pub struct Hidden {
     /// Every hidden Info row.
     pub infos: usize,
     /// Of those, the hand-over rows (#377): one per site that hands setters
-    /// to code the analysis does not see.
+    /// to code the analysis does not see or does not follow.
     pub hand_overs: usize,
     /// The setters those rows list, each counted once per row.
     pub setters: usize,
+    /// Of the hand-over rows, those whose code is a package's; the others
+    /// are the program's, which `warnUnfollowedHandOvers` shows as Warnings.
+    pub package_hand_overs: usize,
+    /// The setters the package rows list.
+    pub package_setters: usize,
 }
 
 /// The `--follow-imports` accounting (#138).

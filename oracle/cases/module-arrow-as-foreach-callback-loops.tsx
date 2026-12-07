@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #433. `forEach` calls the module `const` arrow with the setter, which calls
 // it in the render.
 import { useState } from "react";

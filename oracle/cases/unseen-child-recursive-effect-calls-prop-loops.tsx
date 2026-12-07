@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #325. `Tree` renders itself: the analysis does not run the inner `Tree` with
 // what this element hands it (a recursion cutoff), so the closure is handed to
 // code it does not run there, at an unknown time. The inner effect calls it

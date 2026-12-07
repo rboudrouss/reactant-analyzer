@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #330, the neighbour that settles: the bound function is only called from a
 // click handler. `bind` is no builtin the analysis models, so `h` is handed
 // to it and may run at any time, a render included: a false positive by

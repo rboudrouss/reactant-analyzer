@@ -110,6 +110,14 @@
         "null"
       ],
       "default": null
+    },
+    "warnUnfollowedHandOvers": {
+      "description": "Show a setter handed to program code the analysis does not follow\n(an element type it does not resolve, a call past the inlining\nbudget, a builtin it does not model) as a Warning instead of an Info.\nA setter handed to a package's code stays an Info.",
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "default": null
     }
   },
   "additionalProperties": false,

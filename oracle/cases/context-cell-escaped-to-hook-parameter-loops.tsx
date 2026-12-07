@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #28: the context object is handed to a function as a value (a hook that
 // reads whatever context it is given): not a use of React's API alone, so
 // the context is not read through a cell and the provider's value keeps

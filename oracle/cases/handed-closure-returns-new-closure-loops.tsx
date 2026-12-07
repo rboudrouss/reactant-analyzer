@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #425: a closure handed to a component the analysis does not resolve
 // returns a closure it allocates, which calls the setter; the receiver calls
 // it while it renders.

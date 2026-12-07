@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #340, a looping twin: the program installs a getter on `Object.prototype`
 // under the name the literal does not hold, so the read runs it and the
 // optional call runs what it returns with the setter, at every render.

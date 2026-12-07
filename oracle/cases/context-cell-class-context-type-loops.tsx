@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #28: a class reads the context through `static contextType`: the context
 // object is read as a value, so it is not read through a cell, and the
 // provider's value keeps today's reading. The class calls the closure after

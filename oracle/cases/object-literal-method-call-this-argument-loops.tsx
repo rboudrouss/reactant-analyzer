@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A method extracted and called with `call`: the receiver is an argument of a
 // builtin the analysis does not model, so what it holds escapes there (#338).
 import { useState } from "react";

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #453's first neighbour: the literal's `render` calls the named closure in
 // its own body. The receiver calls `render` while it renders: a write of a
 // new value at every render.

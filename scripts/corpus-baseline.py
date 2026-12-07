@@ -46,6 +46,8 @@ HIDDEN = {
     "hidden_infos": "infos",
     "hidden_hand_overs": "hand_overs",
     "hidden_hand_over_setters": "setters",
+    "hidden_package_hand_overs": "package_hand_overs",
+    "hidden_package_hand_over_setters": "package_setters",
 }
 
 

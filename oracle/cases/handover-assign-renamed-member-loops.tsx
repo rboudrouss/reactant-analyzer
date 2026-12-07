@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // `Object.assign` destructured off `Object` under another name: the scan,
 // which knows the writers by name, would not recognise `merge(…)`, so the
 // destructuring itself counts (#403). React loops through the program

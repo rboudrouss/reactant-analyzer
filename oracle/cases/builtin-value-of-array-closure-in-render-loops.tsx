@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #330: `valueOf` is no own member of the array literal: it is
 // `Object.prototype`'s, a builtin the analysis does not model, which returns
 // the receiver. The receiver escapes there.

@@ -235,11 +235,27 @@ pub fn may_change_of(val: &StateValue) -> May<bool> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RuleConfig {
     options: serde_json::Map<String, serde_json::Value>,
+    warn_unfollowed_hand_overs: bool,
 }
 
 impl RuleConfig {
     pub fn new(options: serde_json::Map<String, serde_json::Value>) -> Self {
-        RuleConfig { options }
+        RuleConfig {
+            options,
+            warn_unfollowed_hand_overs: false,
+        }
+    }
+
+    /// The run's `warnUnfollowedHandOvers` setting, which every rule's config
+    /// carries: a hand-over to program code the analysis does not follow is a
+    /// Warning instead of an Info ([`crate::rules::RuleOverrides`]).
+    pub fn with_warn_unfollowed_hand_overs(mut self, on: bool) -> Self {
+        self.warn_unfollowed_hand_overs = on;
+        self
+    }
+
+    pub fn warn_unfollowed_hand_overs(&self) -> bool {
+        self.warn_unfollowed_hand_overs
     }
 
     pub fn option(&self, key: &str) -> Option<&serde_json::Value> {

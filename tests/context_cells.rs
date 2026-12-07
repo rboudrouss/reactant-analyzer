@@ -12,7 +12,7 @@ use reactant::engine::{Config, RootStrategy};
 use reactant::resolver::{
     DefaultImportResolver, LoweredProgram, MemFileSystem, analyze_lowered, lower_files_with,
 };
-use reactant::rules::{RuleCtx, Severity, all_rules};
+use reactant::rules::{RuleConfig, RuleCtx, Severity, all_rules};
 
 fn lower(files: &[(&str, &str)]) -> LoweredProgram {
     let mem =
@@ -35,10 +35,15 @@ fn closed(files: &[(&str, &str)]) -> Vec<String> {
 }
 
 /// `rule message` of every Warning or Error of the loop rules on
-/// `component`.
+/// `component`, with `warnUnfollowedHandOvers` on: a hand-over to program code
+/// is a Warning, the claim these tests look for.
 fn claims(files: &[(&str, &str)], component: &str) -> Vec<String> {
     let r = analyze_lowered(lower(files), RootStrategy::Heuristic, Config::default());
-    let ctx = RuleCtx::new(&r, r.component_named(component).unwrap());
+    let ctx = RuleCtx::with_config(
+        &r,
+        r.component_named(component).unwrap(),
+        RuleConfig::default().with_warn_unfollowed_hand_overs(true),
+    );
     all_rules()
         .iter()
         .filter(|rule| {
@@ -204,6 +209,26 @@ export function App() {
     assert!(
         app.iter().any(|c| c.contains("handed to a callee")),
         "{app:?}"
+    );
+    // By default the same hand-over is an Info that says whose code it is.
+    let r = analyze_lowered(
+        lower(&files(&v)),
+        RootStrategy::Heuristic,
+        Config::default(),
+    );
+    let ctx = RuleCtx::new(&r, r.component_named("App").unwrap());
+    let infos: Vec<String> = all_rules()
+        .iter()
+        .filter(|rule| rule.name() == "setter-in-render")
+        .flat_map(|rule| rule.check(&ctx))
+        .filter(|d| d.severity() == Severity::Info)
+        .map(|d| d.message)
+        .collect();
+    assert!(
+        infos
+            .iter()
+            .any(|m| m.contains("code of the program the analysis does not follow")),
+        "{infos:?}"
     );
 }
 

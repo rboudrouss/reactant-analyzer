@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #468: a memo with an empty deps array runs once, but what its body hands
 // to code the analysis does not follow (`make` is a binding the program
 // assigns) is kept there: the render calls what that code returned, which

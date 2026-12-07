@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A parameter shadows a package import of the same name: `Inner`'s
 // `<D/>` is the closure its parent passes, which calls the prop in its
 // render. The package's `ClickCalls`, which `App` renders under that name

@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A function declared in the component's body after the element is in
 // scope there (hoisting): `<Quiet/>` is that local `Quiet`, which calls the
 // prop in its render, not the imported `./Quiet`, which settles.

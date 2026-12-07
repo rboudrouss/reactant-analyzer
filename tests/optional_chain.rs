@@ -27,6 +27,7 @@ fn findings() -> Vec<(String, String, String)> {
         "json",
         "--fail-on",
         "never",
+        "--warn-unfollowed-hand-overs",
     ]);
     let doc: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout))
         .expect("stdout must be valid JSON");

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #425: a closure handed to a component the analysis does not resolve
 // returns the setter; the receiver calls what it gets back while it renders.
 import { useState } from "react";

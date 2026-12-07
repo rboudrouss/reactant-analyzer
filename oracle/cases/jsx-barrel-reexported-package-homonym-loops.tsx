@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #389. The barrel re-exports a package's component (React's `Profiler`, as
 // `Trans`), which calls `onRender` after every commit. The import leads to
 // code the analysis does not see, never to the program's own `Trans`, which

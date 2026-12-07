@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #339: a closure written into the global object escaped there, but no row
 // read it: the render calls it back through that object.
 import { useState } from "react";

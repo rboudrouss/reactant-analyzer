@@ -35,9 +35,10 @@ use crate::rules::{
 ///   for a parent's setter, the write stores a new reference at every call:
 ///   React drops a parent's update that stores what its slot holds (#447).
 /// - `Warning` conditional path or nested FnLit (dominance unknowable).
-/// - `Info`    a setter handed to a package's code (a hand-over the walk
-///   proves goes there, `row`): a limit of the analysis, behind `--info`.
-///   A hand-over to any other callee with no timing summary is a Warning.
+/// - `Info`    a setter handed to code the analysis does not see (a package's,
+///   which the walk proves) or does not follow (the program's, `row`): a
+///   limit of the analysis, behind `--info`. A hand-over to the program's
+///   code is a Warning under `warnUnfollowedHandOvers`.
 ///
 /// Silence: the sanctioned "adjust state during render" idiom — a
 /// **conditional local** call whose dominating guards read the slot it
@@ -88,9 +89,10 @@ impl Rule for SetterInRender {
 /// values to one unseen callee, and the setters those values carry are what
 /// it hands, not separate findings — every other row, a setter called
 /// during render included, keeps one row per setter. A row with no site is
-/// never grouped. The level is in the key too: a site that hands one setter
-/// to a package's code (Info) and another to code the walk cannot prove is
-/// one (Warning) is two rows, so a group never shows a Warning's setter at
+/// never grouped. The level and whose code the setters went to are in the
+/// key too: a site that hands one setter to a package's code and another to
+/// code the walk cannot prove is one is two rows, each saying what its
+/// setters were handed to, and a group never shows a Warning's setter at
 /// Info. The setters are listed in their sorted order, each once; `var`,
 /// `hook_label` and the witness are the first one's, its peers' distinct
 /// witness steps follow.
@@ -104,6 +106,7 @@ fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
         std::borrow::Cow<'static, str>,
         crate::ir::SourceRange,
         u8,
+        Option<Handover>,
         Option<crate::rules::DispatchRef>,
     );
     let mut out: Vec<Diagnostic> = Vec::with_capacity(rows.len());
@@ -118,6 +121,7 @@ fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
             d.rule.clone(),
             range,
             d.severity().rank(),
+            d.handed_to,
             d.dispatch.clone(),
         )) {
             std::collections::hash_map::Entry::Occupied(g) => groups[*g.get()].push(d),
@@ -145,11 +149,16 @@ fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
                 }
             }
         }
-        // An Info hand-over is one to a package's code (`row`).
-        let package = row.severity() == crate::rules::Severity::Info;
-        row.message = match &row.dispatch {
-            Some(at) => dispatch_message(at, &row.setters, package),
-            None => hand_over_message(&row.setters, component, package),
+        let package = row.handed_to == Some(Handover::Package);
+        row.message = match (&row.dispatch, row.handed_to) {
+            (Some(at), _) => dispatch_message(at, &row.setters, package),
+            (None, Some(to)) => hand_over_message(
+                &row.setters,
+                component,
+                to,
+                row.severity() == crate::rules::Severity::Warning,
+            ),
+            (None, None) => row.message,
         };
         out.push(row);
     }
@@ -189,6 +198,9 @@ fn dispatch_row(
         false => Diagnostic::warn(rule, message),
     }
     .with_setter(setter);
+    if unknown {
+        d = d.with_handed_to(w.handover);
+    }
     d = match w.owner {
         None => d.with_label(w.slot),
         Some(_) => d.with_var(w.setter.clone()),
@@ -415,7 +427,7 @@ impl SetterInRender {
             let handed = (!sync)
                 .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                 .flatten();
-            let package = w.handover == Handover::Package;
+            let warned = is_warned(w.handover, ctx);
             let (rule_name, message) = match (w.owner, &wording.through, &handed) {
                 // Handed to code with no timing summary: the row of its site
                 // (`group_hand_overs`).
@@ -424,7 +436,8 @@ impl SetterInRender {
                     hand_over_message(
                         std::slice::from_ref(h),
                         &result.display_name(component),
-                        package,
+                        w.handover,
+                        warned,
                     ),
                 ),
                 // A write in an accessor's body the render's read or write
@@ -479,7 +492,7 @@ impl SetterInRender {
                     )
                 }
             };
-            let mut d = row(rule_name, proof, handed, package, message);
+            let mut d = row(rule_name, proof, handed, w.handover, warned, message);
             d = match w.owner {
                 None => d.with_label(w.slot),
                 Some(_) => d.with_var(w.setter.clone()),
@@ -519,7 +532,7 @@ impl SetterInRender {
             };
             match out.iter_mut().find(|(k, _)| *k == key) {
                 None => out.push((key, d)),
-                Some((_, kept)) if d.severity().rank() > kept.severity().rank() => {
+                Some((_, kept)) if strength(&d) > strength(kept) => {
                     *kept = d;
                 }
                 Some(_) => {}
@@ -619,14 +632,15 @@ impl SetterInRender {
                 let handed = (!sync && w.owner.is_none())
                     .then(|| wording.handed(w, None))
                     .flatten();
-                let package = w.handover == Handover::Package;
+                let warned = is_warned(w.handover, ctx);
                 let (rule_name, message) = match (w.owner, &handed) {
                     (_, Some(h)) => (
                         hand_over_rule(h),
                         hand_over_message(
                             std::slice::from_ref(h),
                             &result.display_name(component),
-                            package,
+                            w.handover,
+                            warned,
                         ),
                     ),
                     (None, _) if sync => (
@@ -656,7 +670,7 @@ impl SetterInRender {
                         ),
                     ),
                 };
-                let mut d = row(rule_name, proof, handed, package, message);
+                let mut d = row(rule_name, proof, handed, w.handover, warned, message);
                 d = match w.owner {
                     None => d.with_label(w.slot),
                     Some(_) => d.with_var(w.setter.clone()),
@@ -688,32 +702,49 @@ fn unknown_accessor_message(wording: &Wording) -> String {
     )
 }
 
+/// Is a hand-over to `handover` shown as a Warning in this run? Only one to
+/// program code the analysis does not follow ([`Handover::Other`]) under
+/// `warnUnfollowedHandOvers`: a package's code is never one.
+fn is_warned(handover: Handover, ctx: &RuleCtx) -> bool {
+    handover == Handover::Other && ctx.config().warn_unfollowed_hand_overs()
+}
+
+/// How strong a site's finding is, the order a slot keeps its strongest in:
+/// the level it is shown at, except a hand-over to the program's code, which
+/// is a Warning's strength whether or not `warnUnfollowedHandOvers` shows it
+/// as one, so that the option moves no row's anchor.
+fn strength(d: &Diagnostic) -> u8 {
+    match d.handed_to {
+        Some(Handover::Other) => crate::rules::Severity::Warning.rank(),
+        _ => d.severity().rank(),
+    }
+}
+
 /// A row of these two rules at its level, decided here alone: an Error from
-/// a proof that the write runs on every render; an Info for a hand-over
-/// (`handed`, carried as the row's setter) to code the walk proves is a
-/// package's (`package`, [`Handover::Package`]); a Warning otherwise, a
-/// hand-over to anything else included. Package code is code the analysis
-/// does not see: a limit of the analysis, which is what Info means
+/// a proof that the write runs on every render; for a hand-over (`handed`,
+/// carried as the row's setter) an Info, or a Warning when `warned`
+/// ([`is_warned`]); a Warning for a setter seen called during render. Code
+/// the analysis does not see (a package's) and code of the program it does
+/// not follow (a builtin it does not model, an unplaced heap object, a
+/// cutoff) are both limits of the analysis, which is what Info means
 /// (CLAUDE.md), behind `--info` and counted by the default output — the
-/// user's decision of 2026-11-24 (#394). A hand-over to program code the
-/// analysis did not follow (a builtin it does not model, an unplaced heap
-/// object, a cutoff) is a possible defect of the program, so it keeps its
-/// Warning, as does a setter seen called during render; a cycle through any
-/// such callee is still `infinite-loop`'s Warning.
+/// user's decisions of 2026-11-24 (#394) and 2026-12-06 (#480). A cycle
+/// through any such callee is still `infinite-loop`'s Warning.
 fn row<E>(
     rule: &'static str,
     proof: Option<crate::rules::Certified<E>>,
     handed: Option<SetterRef>,
-    package: bool,
+    handover: Handover,
+    warned: bool,
     message: String,
 ) -> Diagnostic {
     let d = match (proof, &handed) {
         (Some(proof), _) => Diagnostic::error(rule, proof, message),
-        (None, Some(_)) if package => Diagnostic::info(rule, message),
+        (None, Some(_)) if !warned => Diagnostic::info(rule, message),
         (None, _) => Diagnostic::warn(rule, message),
     };
     match handed {
-        Some(setter) => d.with_setter(setter),
+        Some(setter) => d.with_setter(setter).with_handed_to(handover),
         None => d,
     }
 }
@@ -737,9 +768,16 @@ fn hand_over_rule(setter: &SetterRef) -> &'static str {
 /// [`SetterRef::NAMED`] listed (the row's `setters` holds them all). What
 /// they went through is said once when they share it. `component` is the
 /// component the rule runs on, which a parent's setter re-renders the
-/// parent from. `package`: the callee is provably a package's code
-/// ([`Handover::Package`]), which the message then says it is.
-fn hand_over_message(setters: &[SetterRef], component: &str, package: bool) -> String {
+/// parent from. `handover` says whose code the setters went to: a package's
+/// ([`Handover::Package`]) or the program's, which the message then says the
+/// analysis does not follow; `warned`: the row is a Warning, which keeps the
+/// sentence of a callee with no timing summary for the program's.
+fn hand_over_message(
+    setters: &[SetterRef],
+    component: &str,
+    handover: Handover,
+    warned: bool,
+) -> String {
     let through = setters.first().and_then(|s| s.through.as_ref());
     let shared = setters.iter().all(|s| s.through.as_ref() == through);
     let through = through.filter(|_| shared);
@@ -788,19 +826,24 @@ fn hand_over_message(setters: &[SetterRef], component: &str, package: bool) -> S
             format!(" ({list})")
         }
     };
-    let (to, callee) = match (package, through) {
-        (false, t) => (
+    let via = || through.map_or_else(String::new, |t| format!("through `{t}` "));
+    let (to, callee) = match (handover, warned) {
+        (Handover::Other, true) => (
             format!(
                 "to a callee{} with no timing summary",
-                t.map_or_else(String::new, |t| format!(" through `{t}`,"))
+                through.map_or_else(String::new, |t| format!(" through `{t}`,"))
             ),
             "callee",
         ),
-        (true, t) => (
+        (Handover::Other, false) => (
             format!(
-                "{}to package code the analysis does not see",
-                t.map_or_else(String::new, |t| format!("through `{t}` "))
+                "{}to code of the program the analysis does not follow",
+                via()
             ),
+            "code",
+        ),
+        (Handover::Package, _) => (
+            format!("{}to package code the analysis does not see", via()),
             "code",
         ),
     };
@@ -1178,14 +1221,37 @@ mod tests {
     fn a_hand_over_names_one_setter_as_a_write_does_and_counts_several() {
         // #377: one setter reads as the row of its write.
         assert_eq!(
-            hand_over_message(&[handed(Some("setN"), Some("P"), None)], "C", false),
+            hand_over_message(
+                &[handed(Some("setN"), Some("P"), None)],
+                "C",
+                Handover::Other,
+                true
+            ),
             "prop `setN` (a state setter of parent `P`) is handed to a callee with no timing \
              summary. If that callee runs it during render, `C` re-renders its parent on every \
              render; if it runs it only from event handlers, there is nothing to fix"
         );
+        // To the program's code the analysis does not follow, the message says so.
+        assert_eq!(
+            hand_over_message(
+                &[handed(Some("setN"), Some("P"), None)],
+                "C",
+                Handover::Other,
+                false
+            ),
+            "prop `setN` (a state setter of parent `P`) is handed to code of the program the \
+             analysis does not follow. If that code runs it during render, `C` re-renders its \
+             parent on every render; if it runs it only from event handlers, there is nothing \
+             to fix"
+        );
         // To a package's code, the message says so.
         assert_eq!(
-            hand_over_message(&[handed(Some("setN"), None, None)], "C", true),
+            hand_over_message(
+                &[handed(Some("setN"), None, None)],
+                "C",
+                Handover::Package,
+                false
+            ),
             "setter `setN` is handed to package code the analysis does not see. If that code \
              runs it during render, this re-renders on every render; if it runs it only from \
              event handlers, there is nothing to fix"
@@ -1196,20 +1262,28 @@ mod tests {
             handed(None, None, Some("payload")),
         ];
         assert!(
-            hand_over_message(&shared, "C", false).starts_with(
+            hand_over_message(&shared, "C", Handover::Other, true).starts_with(
                 "2 setters are handed to a callee through `payload`, with no timing summary \
                  (`setA` and a state setter). If that callee runs one of them"
             ),
             "{}",
-            hand_over_message(&shared, "C", false)
+            hand_over_message(&shared, "C", Handover::Other, true)
         );
         assert!(
-            hand_over_message(&shared, "C", true).starts_with(
+            hand_over_message(&shared, "C", Handover::Other, false).starts_with(
+                "2 setters are handed through `payload` to code of the program the analysis \
+                 does not follow (`setA` and a state setter). If that code runs one of them"
+            ),
+            "{}",
+            hand_over_message(&shared, "C", Handover::Other, false)
+        );
+        assert!(
+            hand_over_message(&shared, "C", Handover::Package, false).starts_with(
                 "2 setters are handed through `payload` to package code the analysis does not \
                  see (`setA` and a state setter). If that code runs one of them"
             ),
             "{}",
-            hand_over_message(&shared, "C", true)
+            hand_over_message(&shared, "C", Handover::Package, false)
         );
         // Else on each, and past three, counted.
         let mixed = [
@@ -1220,14 +1294,14 @@ mod tests {
             handed(Some("setE"), Some("Q"), None),
         ];
         assert!(
-            hand_over_message(&mixed, "C", false).starts_with(
+            hand_over_message(&mixed, "C", Handover::Other, true).starts_with(
                 "5 state setters of parent components are handed to a callee with no timing \
                  summary (`setA` of `P` through `o`, `setB` of `P`, `setC` of `Q` and 2 more). \
                  If that callee runs one of them during render, `C` re-renders that setter's \
                  parent on every render"
             ),
             "{}",
-            hand_over_message(&mixed, "C", false)
+            hand_over_message(&mixed, "C", Handover::Other, true)
         );
     }
 

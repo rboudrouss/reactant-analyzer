@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // The settling twin of `literal-member-named-handler-loops`: the receiver
 // calls the literal's `onEdit` only from a click, which nothing fires. The
 // hand-over row stays (a tolerated fp): the analysis does not see the

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #366: `Object` passed to a function that installs a getter on its
 // `prototype` through its parameter: the literal's read of the member it does
 // not hold runs it, and the optional call runs what it returns with the

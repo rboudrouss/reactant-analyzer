@@ -7,7 +7,7 @@ use reactant::engine::{
     WriterPhase, analyze_program,
 };
 use reactant::lowering::lower_program;
-use reactant::rules::{Rule, RuleCtx, SetterInRender, Severity};
+use reactant::rules::{Rule, RuleConfig, RuleCtx, SetterInRender, Severity};
 
 fn parse_and_analyze(src: &str) -> ProgramAnalysisResult {
     use oxc_allocator::Allocator;
@@ -41,12 +41,18 @@ fn comp<'a>(r: &'a ProgramAnalysisResult, name: &str) -> &'a AnalysisResult<Stat
     &r.components[&r.component_named(name).unwrap()]
 }
 
-/// The levels of `setter-in-render`'s rows on `name`: a callback a package's
-/// hook receives with no timing is handed to that package's code, an Info.
+/// The levels of `setter-in-render`'s rows on `name` with
+/// `warnUnfollowedHandOvers` on, where the level says whose code the setter
+/// is handed to: a callback a package's hook receives with no timing is
+/// handed to that package's code, an Info.
 fn setter_in_render(r: &ProgramAnalysisResult, name: &str) -> Vec<Severity> {
     let id = r.component_named(name).unwrap();
     SetterInRender
-        .check(&RuleCtx::new(r, id))
+        .check(&RuleCtx::with_config(
+            r,
+            id,
+            RuleConfig::default().with_warn_unfollowed_hand_overs(true),
+        ))
         .into_iter()
         .map(|d| d.severity())
         .collect()

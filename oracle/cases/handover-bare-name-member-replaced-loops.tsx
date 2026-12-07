@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A bare imported name whose member the program replaced through the default
 // import: module interop reads `format` off the package's exports object at
 // every call, so `format` (which calls nothing) now runs its argument. A

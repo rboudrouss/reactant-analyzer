@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A program binding named `Array` whose `isArray` calls its argument: the
 // render's `Array.isArray(cb)` runs the closure, and React loops. Only the
 // language's global is the builtin (#391): a name the program binds anywhere

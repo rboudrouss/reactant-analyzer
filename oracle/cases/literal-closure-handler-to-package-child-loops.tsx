@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // oracle: assume=packagePropsRunOnEvents fn
 // oracle: assume=packagePropsRunOnEvents,programEventsMissPackageHandlers fn
 // #453's fourth neighbour, package side: `render` hands a closure calling the

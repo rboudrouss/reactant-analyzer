@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #472's neighbour: the component the inline object is handed to passes it on
 // to an element type the analysis does not resolve, which calls the closure
 // while it renders: a hand-over row at that component's own element.

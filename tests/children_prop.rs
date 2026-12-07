@@ -20,6 +20,7 @@ fn rows(name: &str, src: &str) -> Vec<String> {
             "--fail-on",
             "never",
             "--info",
+            "--warn-unfollowed-hand-overs",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()

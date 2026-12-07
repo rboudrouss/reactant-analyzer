@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // The neighbour of `handover-package-alias-callee-loops`: the `const`
 // aliases a member of a PROGRAM object that calls its argument. React loops;
 // no package's code is involved, so the call stays the program's (#404).

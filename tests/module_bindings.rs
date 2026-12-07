@@ -15,6 +15,7 @@ fn reactant(dir: &std::path::Path) -> Output {
             "json",
             "--fail-on",
             "never",
+            "--warn-unfollowed-hand-overs",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()

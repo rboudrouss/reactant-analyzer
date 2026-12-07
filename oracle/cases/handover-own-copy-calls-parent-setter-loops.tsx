@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #390: `Child` and `Other` splice one hook, whose read of a member the
 // argument literal does not hold runs a getter installed on
 // `Object.prototype`; the getter calls the literal's `run`. `Child`'s copy

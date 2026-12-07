@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #419. A nested object of the constant, bound to another name and written
 // through it: the member read off the constant is the function written.
 import { useState } from "react";

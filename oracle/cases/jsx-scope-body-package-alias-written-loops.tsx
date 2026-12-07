@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A local `const` aliases a package's member that calls `fn` after every
 // commit, and the program writes a function into it through the alias: as for
 // a module alias (#404), that write may install program code in the package's

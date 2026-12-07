@@ -121,6 +121,8 @@ struct Options {
     #[serde(default)]
     trace: bool,
     #[serde(default)]
+    warn_unfollowed_hand_overs: bool,
+    #[serde(default)]
     verbose: bool,
     #[serde(default)]
     all_roots: bool,
@@ -210,8 +212,10 @@ fn run_inner(input_json: &str) -> Output {
             }
         }
     }
-    let overrides =
+    let mut overrides =
         config::resolve_overrides(&cfg, &input.options.rule, &input.options.ignore_rule);
+    overrides.warn_unfollowed_hand_overs =
+        input.options.warn_unfollowed_hand_overs || cfg.warn_unfollowed_hand_overs.unwrap_or(false);
     if let Err(e) = registry.set_overrides(overrides) {
         return usage(format!("[error] {e}\n"));
     }
@@ -271,6 +275,7 @@ fn check_options(o: &Options, cfg: &config::ReactantConfig) -> Result<CheckOptio
         info: o.info,
         show_clean: o.show_clean,
         trace: o.trace,
+        warn_unfollowed_hand_overs: o.warn_unfollowed_hand_overs,
         verbose: o.verbose,
         all_roots: o.all_roots,
         entry: o.entry.clone(),
