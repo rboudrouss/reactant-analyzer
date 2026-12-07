@@ -137,6 +137,10 @@ pub struct CtorScope {
     /// The call that initializes the instance fields on `this`, which a
     /// derived class runs when its `super(…)` returns.
     pub fields: Option<Expr>,
+    /// The constructor's parameters TypeScript declares as properties
+    /// (`constructor(private s: S)`), each written on `this` under its name
+    /// before the fields are initialized.
+    pub properties: Vec<String>,
 }
 
 impl LowerCtx {
@@ -1568,10 +1572,9 @@ pub(super) fn build_construct_cfg(
     for m in methods {
         builder.push_stmt(m);
     }
-    let scope = ctx.ctor.clone();
-    let derived = scope.as_ref().is_some_and(|s| s.parent.is_some());
-    if !derived && let Some(fields) = scope.as_ref().and_then(|s| s.fields.clone()) {
-        builder.push_stmt(Stmt::ExprStmt(fields, None));
+    let derived = ctx.ctor.as_ref().is_some_and(|s| s.parent.is_some());
+    if !derived {
+        init_instance(None, &mut builder);
     }
     match body {
         Some(body) => lower_stmts(&body.statements, &mut builder),
@@ -1628,8 +1631,9 @@ pub(super) fn super_call(
     builder: &mut BlockBuilder,
 ) -> Expr {
     use crate::ir::expr::THIS;
-    let scope = builder.ctx.ctor.clone();
-    let parent = scope
+    let parent = builder
+        .ctx
+        .ctor
         .as_ref()
         .and_then(|s| s.parent.clone())
         .unwrap_or(Expr::SummaryVal(SummaryValue::Top));
@@ -1645,10 +1649,30 @@ pub(super) fn super_call(
         },
         span,
     });
-    if let Some(fields) = scope.and_then(|s| s.fields.clone()) {
-        builder.push_stmt(Stmt::ExprStmt(fields, span));
-    }
+    init_instance(span, builder);
     Expr::Var(THIS.to_string())
+}
+
+/// Initialize the instance `this` holds, as the class's constructor does
+/// first, or when its `super(…)` returns: each parameter TypeScript
+/// declares as a property is written on it, then the fields are.
+fn init_instance(span: Option<crate::ir::SourceRange>, builder: &mut BlockBuilder) {
+    use crate::ir::expr::THIS;
+    let Some(scope) = builder.ctx.ctor.clone() else {
+        return;
+    };
+    for name in &scope.properties {
+        builder.push_stmt(Stmt::MemberWrite {
+            id: builder.next_call_id(),
+            obj: Expr::Var(THIS.to_string()),
+            key: crate::ir::stmt::MemberKey::Field(name.clone()),
+            rhs: Expr::Var(name.clone()),
+            span,
+        });
+    }
+    if let Some(fields) = &scope.fields {
+        builder.push_stmt(Stmt::ExprStmt(fields.clone(), span));
+    }
 }
 
 /// `return e;` in a constructor (#335): `new` evaluates to `e` when it is an

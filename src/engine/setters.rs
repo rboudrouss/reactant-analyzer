@@ -1613,6 +1613,11 @@ pub struct SlotWriter {
     /// a read (a getter) or a write (a setter) of that member, wherever one
     /// happens.
     pub accessor: Option<AccessorOf>,
+    /// A `Deferred` write on a microtask its region schedules (#506): a
+    /// promise reaction, the rest of an `async` body after an `await`,
+    /// `queueMicrotask`. It may run before the event loop yields, so a render
+    /// that schedules it is re-run before it can be the last one.
+    pub microtask: bool,
     /// What the write stores (ADR-042 §2).
     pub written: Written,
 }
@@ -2019,7 +2024,7 @@ impl Reachability {
 fn class_phase(class: WalkClass, region: WriterRegion) -> WriterPhase {
     match class {
         WalkClass::Sync => region.sync_phase(),
-        WalkClass::Deferred => WriterPhase::Deferred,
+        WalkClass::Deferred | WalkClass::Microtask => WriterPhase::Deferred,
         WalkClass::Handler => WriterPhase::Handler,
         WalkClass::Cleanup => WriterPhase::Cleanup,
         WalkClass::Unknown(_) => WriterPhase::Unknown,
@@ -2371,6 +2376,7 @@ pub(crate) fn collect_slot_writers(
                 listener: site.listener,
                 dispatch: site.dispatch,
                 accessor: site.accessor,
+                microtask: site.class == WalkClass::Microtask,
                 written,
             });
         }
@@ -2399,6 +2405,7 @@ pub(crate) fn collect_slot_writers(
                 listener: false,
                 dispatch: None,
                 accessor: None,
+                microtask: site.class == WalkClass::Microtask,
                 written: written::carried(),
             });
         }
@@ -2719,6 +2726,11 @@ pub(crate) enum WalkClass {
     Sync,
     /// Proved deferred by a callee summary.
     Deferred,
+    /// Deferred to a microtask (#506): a promise reaction, the rest of an
+    /// `async` body after an `await`, `queueMicrotask`. It runs in the turn
+    /// of the code that schedules it, after that code, so it takes that
+    /// code's class past a synchronous one ([`Self::under`]).
+    Microtask,
     /// A listener registered on an event target.
     Handler,
     /// An effect's returned cleanup function.
@@ -2739,6 +2751,8 @@ impl WalkClass {
         match (self, mode) {
             (WalkClass::Sync, m) => m,
             (WalkClass::Unknown(a), WalkClass::Unknown(b)) => WalkClass::Unknown(a.and(b)),
+            (WalkClass::Microtask, WalkClass::Sync) => WalkClass::Microtask,
+            (WalkClass::Microtask, m) => m,
             (c, _) => c,
         }
     }
@@ -3230,6 +3244,7 @@ impl<'a> SetterWalk<'a> {
                 let ear = Ear::on(self.root(id).kinds(), hears.clone());
                 return match reg.timing.in_program(self.dispatches.reach_on(&ear)) {
                     Timing::Deferred => WalkClass::Deferred,
+                    Timing::Microtask => WalkClass::Microtask,
                     Timing::Handler => WalkClass::Handler,
                     Timing::Unknown => WalkClass::UNKNOWN,
                 };
@@ -3428,10 +3443,10 @@ impl<'a> SetterWalk<'a> {
         // caller's, or a helper's the walk pulled in.
         let reach = self.facts.reach(cfg);
         // Blocks this body reaches only across an `await` (#117, ADR-035). A
-        // write there runs on a later turn of the event loop, so it is
-        // `Deferred` however the walk entered the body — the same summary a
-        // `.then` continuation gets, and for the same reason. Empty for a body
-        // with no `await`, which is one edge scan to establish.
+        // write there runs on a microtask, after the code that ran the body
+        // (#506) — the same summary a `.then` continuation gets, and for the
+        // same reason. Empty for a body with no `await`, which is one edge
+        // scan to establish.
         let post_await = cfg.post_await_blocks();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
@@ -3440,9 +3455,9 @@ impl<'a> SetterWalk<'a> {
 
         while let Some(bid) = queue.pop_front() {
             // Only a sync walk can be deferred by an await: a body already
-            // classified `Deferred`, `Handler` or ⊤ does not become more so.
+            // classified `Deferred`, `Handler` or ⊤ keeps its class.
             let mode = if mode == WalkClass::Sync && post_await.contains(&bid) {
-                WalkClass::Deferred
+                WalkClass::Microtask
             } else {
                 mode
             };

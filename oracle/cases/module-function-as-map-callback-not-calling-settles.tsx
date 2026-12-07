@@ -1,9 +1,8 @@
 // oracle: react=converges
 // oracle: default=tn
-// oracle: warnUnfollowedHandOvers=fp
+// oracle: warnUnfollowedHandOvers=tn
 // #433's neighbour. The module function `map` calls never calls the setter
-// it is passed. The pass does not run it: the setter is handed over there
-// (a tolerated false positive).
+// it is passed. The pass runs it (#485): nothing is handed over.
 import { useState } from "react";
 
 type S = (f: (c: number) => number) => void;
