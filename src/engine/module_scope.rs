@@ -51,6 +51,8 @@ pub struct ModuleScope {
     /// The globals of the builtin table some file of the program binds or
     /// writes into ([`crate::ir::ModuleFacts::globals_shadowed`]).
     globals_shadowed: std::collections::HashSet<Var>,
+    /// The contexts only the program reads and provides (#28).
+    contexts: crate::engine::contexts::ProgramContexts,
 }
 
 impl ModuleScope {
@@ -132,6 +134,7 @@ impl ModuleScope {
             aliases,
             install,
             globals_shadowed,
+            contexts: Default::default(),
         }
     }
 
@@ -198,6 +201,16 @@ impl ModuleScope {
     /// ([`crate::resolver::LoweredProgram::module_consts`]).
     pub fn with_consts(self, consts: HashMap<PathBuf, Arc<HashMap<Var, ModuleConstInit>>>) -> Self {
         ModuleScope { consts, ..self }
+    }
+
+    /// This scope, with the program's closed contexts (#28).
+    pub fn with_contexts(self, contexts: crate::engine::contexts::ProgramContexts) -> Self {
+        ModuleScope { contexts, ..self }
+    }
+
+    /// The contexts only the program reads and provides (#28).
+    pub fn contexts(&self) -> &crate::engine::contexts::ProgramContexts {
+        &self.contexts
     }
 
     /// The module `const`s of `file`, when it is an analysed file.

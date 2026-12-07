@@ -144,6 +144,38 @@ pub trait QueryContext {
     fn resolves_children(&self) -> bool {
         false
     }
+
+    /// The cell the hook `label` reads: React's `useContext` of a context
+    /// only the program reads and provides (#28).
+    fn context_read(
+        &self,
+        _label: crate::ir::types::HookLabel,
+    ) -> Option<&crate::engine::contexts::ContextCell> {
+        None
+    }
+
+    /// The context an element `element` (stamped `origin`) provides, when
+    /// only the program reads it (#28): `<X.Provider>`, or `<X>`.
+    fn provided_context(
+        &self,
+        _element: &str,
+        _origin: Option<&crate::ir::ElementOrigin>,
+    ) -> Option<&crate::ir::ContextId> {
+        None
+    }
+
+    /// A provider element of `context` that `component` builds, at `at`, is
+    /// given `val`, whose objects `heap` holds: what the context's cell is
+    /// filled from.
+    fn provide(
+        &self,
+        _context: &crate::ir::ContextId,
+        _component: ComponentId,
+        _at: Option<crate::ir::SourceRange>,
+        _val: &EnvVal<StateValue>,
+        _heap: Heap,
+    ) {
+    }
 }
 
 // ── NullCtx ───────────────────────────────────────────────────────────────────
@@ -622,9 +654,60 @@ pub struct FixpointCtx<'a> {
     pub modules: &'a crate::engine::ModuleScope,
     /// See `QueryContext::resolves_children`.
     pub resolves_children: bool,
+    /// See `QueryContext::context_read`.
+    pub context_reads: &'a std::collections::HashMap<
+        crate::ir::types::HookLabel,
+        &'a crate::engine::contexts::ContextCell,
+    >,
+    /// The module `const`s the component's names denote, splices included:
+    /// what an element's name is (`QueryContext::provided_context`).
+    pub consts: &'a std::collections::HashMap<crate::ir::types::Var, crate::ir::ModuleConstInit>,
+    /// The cells of the program's closed contexts.
+    pub cells: &'a crate::engine::contexts::ContextCells,
 }
 
 impl QueryContext for FixpointCtx<'_> {
+    fn context_read(
+        &self,
+        label: crate::ir::types::HookLabel,
+    ) -> Option<&crate::engine::contexts::ContextCell> {
+        self.context_reads.get(&label).copied()
+    }
+
+    fn provided_context(
+        &self,
+        element: &str,
+        origin: Option<&crate::ir::ElementOrigin>,
+    ) -> Option<&crate::ir::ContextId> {
+        use crate::ir::{ElementOrigin, ModuleConstInit};
+        if matches!(
+            origin,
+            Some(ElementOrigin::Local(_) | ElementOrigin::Unseen)
+        ) {
+            return None;
+        }
+        let base = crate::engine::render_deps::provided_context_name(element);
+        match self.consts.get(base) {
+            Some(ModuleConstInit::Context(id))
+                if self.cells.read_by_program(self.modules.contexts(), id) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    fn provide(
+        &self,
+        context: &crate::ir::ContextId,
+        component: ComponentId,
+        at: Option<crate::ir::SourceRange>,
+        val: &EnvVal<StateValue>,
+        heap: Heap,
+    ) {
+        self.cells.provide(context, component, at, val, heap);
+    }
+
     fn callback_body(
         &self,
         label: crate::ir::types::HookLabel,

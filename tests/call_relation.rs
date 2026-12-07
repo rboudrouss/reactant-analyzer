@@ -39,7 +39,12 @@ fn analyze(src: &str) -> ProgramAnalysisResult {
         ..Default::default()
     };
     // What the file's accessors define and supply, as a run reads it.
-    let facts = collect_module_facts(&ret.program, path, &NoImports);
+    let facts = collect_module_facts(
+        &ret.program,
+        path,
+        &NoImports,
+        &reactant::ir::SourceMap::empty(),
+    );
     analyze_program_defining(
         ComponentRegistry::from_components(components),
         HookRegistry::from_hooks(hooks),

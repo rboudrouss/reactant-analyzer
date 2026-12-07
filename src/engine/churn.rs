@@ -696,6 +696,10 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
         versioned: HashSet<QualifiedSlot>,
         /// A dep may move with the props: `P_c` is a trigger (#207).
         props: bool,
+        /// A dep is read from a context that moves when a provider of it
+        /// renders: the props node of each component building one is a
+        /// trigger (#423).
+        providers: Vec<ComponentId>,
         writes: Vec<&'a SlotWriter>,
     }
     /// One write site of a slot, with the body it sits in (module doc,
@@ -808,6 +812,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                             .is_some_and(|i| i.kind == HookKind::Effect)
                     })
                     .all(|t| t.slot.0 == comp || t.slot == STORE_SLOT)
+                    && comp_result.effect_providers.is_empty()
                     && props_in[&comp].iter().all(|s| *s == STORE_SLOT),
                 exit: comp_result.exit_env(),
             },
@@ -964,6 +969,11 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 exact_local,
                 versioned,
                 props: comp_result.effect_props.contains(label),
+                providers: comp_result
+                    .effect_providers
+                    .get(label)
+                    .map(|p| p.iter().copied().collect())
+                    .unwrap_or_default(),
                 writes,
             });
         }
@@ -1198,6 +1208,10 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                 triggers_of(&r.effect_triggers, l).any(|t| store_written || t.slot != STORE_SLOT)
                     || (r.effect_props.contains(&l)
                         && props_in.get(&s.comp).is_none_or(|p| !p.is_empty()))
+                    || r.effect_providers.get(&l).is_some_and(|by| {
+                        by.iter()
+                            .any(|p| props_in.get(p).is_none_or(|i| !i.is_empty()))
+                    })
             }
         }
     }
@@ -1502,6 +1516,16 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
             let no_slot_in = p_in.iter().all(|s| *s == STORE_SLOT);
             let reads_props = reads.as_ref().is_none_or(|r| r.props);
             let from_props: &[QualifiedSlot] = if reads_props { p_in } else { &[] };
+            // The props nodes of the components building a provider of a
+            // context a dep reads (#423): what the write reads of the
+            // context is no prop of its own component, so it stays.
+            let from_providers: Vec<QualifiedSlot> = f
+                .providers
+                .iter()
+                .filter_map(|p| props_in.get(p))
+                .flatten()
+                .copied()
+                .collect();
             // An effect that re-runs after every render: a change of anything
             // the write reads re-runs it (a handler row was dropped above), so
             // each slot it reads is an edge into its own, and a write that
@@ -1549,6 +1573,9 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
                     push(x, EdgeStrength::May, false, None, Trigger::Props);
                 }
             }
+            for &x in &from_providers {
+                push(x, EdgeStrength::May, false, None, Trigger::Props);
+            }
             // A re-run that is only possible adds May edges beside the rows'
             // own, which keep their partition on a tie (pushed first).
             if always.is_some_and(|a| !a.surely) {
@@ -1563,7 +1590,7 @@ pub fn build_edges(result: &ProgramAnalysisResult) -> Vec<ChurnEdge> {
             // write's edges come from what it reads, trigger or not (#204),
             // the props node included.
             if let Some(r) = &reads
-                && (!f.triggers.is_empty() || f.props)
+                && (!f.triggers.is_empty() || f.props || !from_providers.is_empty())
             {
                 for &l in &r.slots {
                     push((f.comp, l), EdgeStrength::May, false, None, Trigger::Read);

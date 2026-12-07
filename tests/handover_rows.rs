@@ -240,8 +240,9 @@ fn handed(component: &str, line: u64, severity: &str) -> (String, u64, String) {
 /// a function or a namespace member imported from a specifier the resolver
 /// maps to no file, a component imported so (#389) or a member element of a
 /// namespace imported so. A function the program declares, a builtin the
-/// analysis does not model, a program context's provider, a name a body
-/// rebinds: Warnings, as before the Info level.
+/// analysis does not model, a name a body rebinds: Warnings, as before the
+/// Info level. A provider of a context only the program reads hands its
+/// value to no code at all (#28): no row.
 #[test]
 fn only_a_hand_over_to_package_code_is_an_info() {
     assert_eq!(
@@ -256,7 +257,6 @@ fn only_a_hand_over_to_package_code_is_an_info() {
             handed("ToPackageMember", 51, "info"),
             handed("ToProgram", 32, "warning"),
             handed("ToProgram", 33, "warning"),
-            handed("ToProgramProvider", 58, "warning"),
         ]
     );
     // The Info says where the setter went; the Warning keeps S39's words.
