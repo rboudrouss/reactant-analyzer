@@ -1,11 +1,8 @@
 // oracle: react=loop
-// oracle: default=disclosed
-// oracle: warnUnfollowedHandOvers=tp
 // #440: a package component calls its `children` while it renders (a
 // render prop), whose element calls the owner's setter while it renders.
-// The setter, held by a closure handed to package code, is claimed where
-// the closure is written (the same row as on main, which read the child as
-// an array).
+// `Loud`, which the analysis follows wherever an element names it (#492),
+// claims the call in its own render.
 import { useState } from "react";
 import { RenderProp } from "ext";
 
