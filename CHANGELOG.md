@@ -473,6 +473,14 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A state write the render schedules on a microtask — a promise reaction, the
+  rest of an `async` body after an `await`, `queueMicrotask` — was read as a
+  later turn, like a timer's, and nothing was reported though React loops: the
+  microtask runs before the render can be the last one. It is a
+  `setter-in-render` (or `cross-setter-in-render`) Warning now, in a `useMemo`
+  body and in a function the analysis runs alike, unless it stores what the
+  slot holds; a microtask scheduled by code handed to a callee the analysis
+  does not follow is that hand-over's (#506).
 - A utility that calls `eval` directly (`function run(p) { eval("p()") }`) was
   inlined at a statement-level call and the argument the evaluated code reads
   was lost: React looped with nothing reported. Such a function is no longer a

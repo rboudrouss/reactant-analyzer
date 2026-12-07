@@ -729,6 +729,15 @@ carries an Error.
   `??` or `&&` there lowers to, are ⊤ in the value the write stores; through a helper called by
   name, so is every name the calling body rebinds. `.then(() => setS(c ? 2 : 1))` is then a
   possible loop where it settles [#310](https://github.com/rboudrouss/reactant-analyzer/issues/310).
+- **A write on a microtask the render schedules** — a promise reaction (`.then`, `.catch`,
+  `.finally`), the rest of an `async` body after an `await`, `queueMicrotask`, in the render or a
+  `useMemo` body, directly or in a function the analysis runs — is a `setter-in-render` (or
+  `cross-setter-in-render`) Warning, unless it stores what the slot holds
+  [#506](https://github.com/rboudrouss/reactant-analyzer/issues/506). Whether the promise is
+  settled is not modelled: a reaction to one that settles later (`fetch(u).then(setData)`) runs
+  on a later turn, a re-render at every response rather than a loop, and is reported the same.
+  A timer's write is not (it runs on a later turn, never before the render can be the last),
+  and a microtask code the analysis does not see schedules is that code's hand-over.
 - **No promise and no iterator is modeled.** A call of a generator or an async function is a new
   object whose contents are unknown; what a `yield` or a `return` hands out, and what an `await`
   is given, is handed to code the analysis does not see, and an `await` is ⊤ or a new object.
