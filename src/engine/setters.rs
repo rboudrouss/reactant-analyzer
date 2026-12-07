@@ -613,7 +613,6 @@ impl<'a> WriterTables<'a> {
                     self.store_exports,
                 )]
             }),
-            foreign_from: None,
             scopes: vec![Scope::root(cfg)],
             calls,
             cleanup,
@@ -2188,7 +2187,7 @@ pub(crate) fn collect_slot_writers(
             _ => None,
         };
         let profile = crate::profile::phase("writers:sites");
-        let (mut sites, store_sites, seen) = tables.write_sites(cfg, calls, cleanup, dispatches);
+        let (sites, store_sites, seen) = tables.write_sites(cfg, calls, cleanup, dispatches);
         {
             let mut heard = heard.borrow_mut();
             heard.positions.extend(seen.positions);
@@ -2196,6 +2195,21 @@ pub(crate) fn collect_slot_writers(
         }
         drop(profile);
         let _rows = crate::profile::phase("writers:rows");
+        // A call of a store writer reached as a value — through a name, a
+        // closure, a prop, an object — is a write of the store slot, its
+        // setter's (#508): a store row, unless the call is one the forms
+        // already read as a write.
+        let (store_calls, mut sites): (Vec<WriteSite>, Vec<WriteSite>) =
+            sites.into_iter().partition(|s| s.slot == STORE_SLOT);
+        let store_calls: Vec<WriteSite> = store_calls
+            .into_iter()
+            .filter(|s| {
+                s.span.is_none()
+                    || !store_sites
+                        .iter()
+                        .any(|w| w.span == s.span && w.class == s.class)
+            })
+            .collect();
         // One source site is one row. A local helper called twice pulls its
         // inner write in twice, and both copies name the same source span —
         // the same write, not two. They collapse, but their facts join first:
@@ -2410,6 +2424,40 @@ pub(crate) fn collect_slot_writers(
                 written: written::carried(),
             });
         }
+        for site in store_calls {
+            let at = (site.class == WalkClass::Sync && !site.repeats)
+                .then_some(site.at)
+                .flatten();
+            stores.push(SlotWriter {
+                slot: STORE_SLOT.1,
+                via: via_of(site.prov_block, &site.through),
+                setter: if site.var.is_empty() {
+                    "a store writer".to_string()
+                } else {
+                    format!("{}(…)", site.var)
+                },
+                carried: site.carried,
+                span: site.span,
+                region,
+                phase: class_phase(site.class, region),
+                handover: match site.class {
+                    WalkClass::Unknown(h) => h,
+                    _ => Handover::Other,
+                },
+                updater: Updater::Unknown,
+                same_tick: false,
+                owner: Some(ComponentId::STORE),
+                block: at.map(|(b, _)| b),
+                guard_block: site.prov_block,
+                placed: None,
+                own: None,
+                listener: site.listener,
+                dispatch: site.dispatch,
+                accessor: site.accessor,
+                microtask: site.class == WalkClass::Microtask,
+                written: written::carried(),
+            });
+        }
     };
 
     let mut stores: Vec<SlotWriter> = Vec::new();
@@ -2513,10 +2561,6 @@ struct SetterWalk<'a> {
     /// body on the walk's stack, the render's first, which a mover's name is
     /// resolved through. `None` for every consumer that does not ask.
     store_scopes: Option<Vec<HashMap<&'a str, Vec<&'a Expr>>>>,
-    /// Where, in [`Self::store_scopes`], the bodies of the outermost body
-    /// another component built begin, while the walk is in one: the names
-    /// that body binds, and those of the bodies it entered.
-    foreign_from: Option<usize>,
     /// Every body on the walk's stack, the root's first ([`Scope`]).
     scopes: Vec<Scope<'a>>,
     /// The call relation (ADR-047): what a call runs, what a value handed
@@ -3367,14 +3411,9 @@ impl<'a> SetterWalk<'a> {
             names,
             other_component: matches!(reached, Reached::Other),
         });
-        let foreign = self.foreign_from;
-        if matches!(reached, Reached::Other) && foreign.is_none() {
-            self.foreign_from = self.store_scopes.as_ref().map(Vec::len);
-        }
         let outer = std::mem::replace(&mut self.body_site, site.map(Some));
         self.cfg(body, depth, found, mode, prov, witness);
         self.body_site = outer;
-        self.foreign_from = foreign;
         self.scopes.pop();
     }
 
@@ -3430,28 +3469,6 @@ impl<'a> SetterWalk<'a> {
                 .collect()
         };
         crate::engine::store::call_writes(fn_, &bound, crate::engine::store::Forms::Row)
-    }
-
-    /// Is the call `id` through `fn_` one in a body another component built,
-    /// through a name that body does not bind — its builder's — which the
-    /// call relation resolves to no setter and no body? That name may be a
-    /// store writer the builder binds, which no scope here spells (#508's
-    /// class): read as one, failing closed (#296). A global of the language
-    /// or the page is no builder's name.
-    fn writes_captured(&self, id: crate::ir::types::ExprId, fn_: &'a Expr) -> bool {
-        let (Some(scopes), Some(from)) = (&self.store_scopes, self.foreign_from) else {
-            return false;
-        };
-        let Some(root) = fn_.root_var() else {
-            return false;
-        };
-        let root = root.as_str();
-        !scopes[from..].iter().any(|s| s.contains_key(root))
-            && !crate::engine::purity::page_global(root)
-            && self
-                .calls
-                .targets(id)
-                .is_none_or(|row| row.setters.is_empty() && row.bodies.is_empty())
     }
 
     /// [`Self::cfg`], with `self.body` set to `cfg`.
@@ -3750,9 +3767,7 @@ impl<'a> SetterWalk<'a> {
         }
         // A visible mover writes the store wherever it is written (ADR-046).
         match expr {
-            Expr::Call { id, fn_, .. } | Expr::New { id, fn_, .. }
-                if self.writes_store(fn_) || self.writes_captured(*id, fn_) =>
-            {
+            Expr::Call { fn_, .. } | Expr::New { fn_, .. } if self.writes_store(fn_) => {
                 self.store_site(expr.describe(), found, mode, stmt_span, at, prov);
             }
             Expr::CompApp { name, .. }

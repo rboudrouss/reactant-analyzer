@@ -842,37 +842,101 @@ fn a_cached_value_keyed_by_the_state_its_effect_writes_loops() {
     }
 }
 
-/// A writer handed where the writer walk does not follow its calls — here a
-/// child's effect calling the parent's `mutate` through a prop, which also
-/// writes its own state — may write the store after any write: the cycle
-/// through that state and the store is claimed (#296, #508's class).
+/// A store writer is a value (#508): wherever it goes — a prop, a name a
+/// custom hook returns it under, a ref, a joined value, a member read with a
+/// literal key, an object in a context — a call of it is the store's write
+/// where the call runs. Each program loops in React.
 #[test]
-fn a_store_writer_handed_to_a_child_moves_the_store_with_any_write() {
-    let found = loops(
-        &analyze(
-            r#"
-            import { useEffect, useState } from "react";
-            import useSWR from "swr";
-            function Child({ data, save }: any) {
-              const [, setSeen] = useState(0);
-              useEffect(() => { setSeen((c: number) => c + 1); save({ ...data, t: Math.random() }, false); }, [data]);
-              return null;
-            }
-            export function C() {
-              const { data, mutate } = useSWR("/k", null);
-              return <Child data={data} save={mutate} />;
-            }
-            "#,
-        ),
-        "Child",
-    );
-    assert!(
-        found.iter().any(|(r, s, m)| r == "infinite-loop"
-            && *s == Severity::Warning
-            && m.contains("store writer is handed")),
-        "{found:?}"
-    );
+fn a_store_writer_is_written_where_its_value_is_called() {
+    for src in [
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        function Child({ data, save }: any) {
+          useEffect(() => { save({ ...data, t: Math.random() }, false); }, [data]);
+          return null;
+        }
+        export function Page() {
+          const { data, mutate } = useSWR("/k", null);
+          return <Child data={data} save={mutate} />;
+        }
+        "#,
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        function useThing() { const { data, mutate } = useSWR("/k", null); return { thing: data, update: mutate }; }
+        export function Page() {
+          const { thing, update } = useThing();
+          useEffect(() => { update({ t: Math.random() }, false); }, [thing]);
+          return null;
+        }
+        "#,
+        r#"
+        import { useEffect, useRef } from "react";
+        import useSWR from "swr";
+        export function Page() {
+          const { data, mutate } = useSWR("/k", null);
+          const ref = useRef<any>(null);
+          ref.current = mutate;
+          useEffect(() => { ref.current({ t: Math.random() }, false); }, [data]);
+          return null;
+        }
+        "#,
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        const noop = (..._a: any[]) => {};
+        export function Page({ live }: { live: boolean }) {
+          const { data, mutate } = useSWR("/k", null);
+          const f = live ? mutate : noop;
+          useEffect(() => { f({ t: Math.random() }, false); }, [data]);
+          return null;
+        }
+        "#,
+        r#"
+        import { useEffect } from "react";
+        import useSWR, { useSWRConfig } from "swr";
+        export function Page() {
+          const { data } = useSWR("/k", null);
+          const cfg = useSWRConfig();
+          useEffect(() => { cfg["mutate"]("/k", { t: Math.random() }, false); }, [data]);
+          return null;
+        }
+        "#,
+    ] {
+        assert_eq!(binary_loops(src), vec!["infinite-loop:warning"], "{src}");
+    }
 }
+
+/// The twins: the writer called from a child's click, and a parent's
+/// closure a child's effect runs that calls no writer (`toast`), write no
+/// store.
+#[test]
+fn a_store_writer_called_on_click_or_a_closure_calling_none_stays_silent() {
+    for src in [
+        r#"
+        import useSWR from "swr";
+        function Child({ m }: any) { return <button onClick={() => m({ t: Math.random() }, false)}>go</button>; }
+        export function Page() {
+          const { data, mutate } = useSWR("/k", null);
+          return <main>{String(data)}<Child m={mutate} /></main>;
+        }
+        "#,
+        r#"
+        import { useEffect, useState } from "react";
+        import useSWR from "swr";
+        import { toast } from "some-lib";
+        function Child({ onDone, data }: any) { useEffect(() => { onDone(); }, [data]); return null; }
+        export function Page() {
+          const { data } = useSWR("/k", null);
+          return <Child data={data} onDone={() => toast("done")} />;
+        }
+        "#,
+    ] {
+        assert!(binary_loops(src).is_empty(), "{src}");
+    }
+}
+
 
 /// The writers that move what a held value reads, besides the members of
 /// #499: SWR's `cache` and `useSWRMutation`'s `reset`, a client's default

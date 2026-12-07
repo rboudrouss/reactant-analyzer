@@ -329,9 +329,7 @@ that writes it (see *Cross-file limits*).
   Assumed: a response from the network is an event from outside, which no loop of the program's
   own needs; a TanStack client's default options hold the same functions across renders (a client
   built in a render writes the store); SWR's devtools middleware (`window.__SWR_DEVTOOLS_USE__`)
-  hands back the hook's value. A writer handed on as a value — a prop, an argument, a member of an
-  object handed on, a return — makes any state write of the program a possible write of the
-  store, the reading a value that may differ at any render had. A visible mover is a write of the
+  hands back the hook's value. A visible mover is a write of the
   slot, in every phase but a handler: a call through what a
   summary names a store writer, under any name the bindings reach — a navigator
   (`useNavigate()`'s result, `router.push`/`replace`, the setter of react-router's
@@ -366,12 +364,13 @@ that writes it (see *Cross-file limits*).
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
   the store and a render alone (`navigate(…)` in a render body, no effect), outside the churn graph
   like `setter-in-render`'s; and a store write's effect on a child's props in the convergence and
-  mount proofs, which read the props as holding across it. A closure another component built
-  (`const flip = () => mutate(…)` called by a child's effect) is walked in the calling
-  component's names, which bind none of its builder's: a call there through a name the closure
-  does not bind, that resolves to no setter and no body of the program and is no global, is read
-  as a possible write of the store, failing closed
-  [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508).
+  mount proofs, which read the props as holding across it. A store writer is a value, a setter of
+  the store slot: a call of it wherever the value goes (a prop, a closure a child runs, a ref, an
+  object, a context value, a custom hook's return) is the store's write there, and one handed to
+  code the analysis does not follow is that hand-over, as a state setter's is
+  [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508). Like a setter's, a writer
+  stored in state by a lazy initializer (`useState(() => mutate)`) and called through the
+  slot is not followed.
 - It also assumes a `useMemo` or `useCallback` with an exact deps list over held values hands back
   its cached value. React documents the cache as a performance hint, not a guarantee: a React that
   dropped it would recompute a fresh value the proof reads as held

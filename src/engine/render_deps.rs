@@ -1068,12 +1068,21 @@ impl<'a> Analyzer<'a> {
                     // captures the result (#161).
                     d.impure = false;
                     // A shaped result's held members are read where the dep
-                    // names them, as a whole held result is (#296).
+                    // names them, as a whole held result is (#296); a member
+                    // promised the same at every render is computed from
+                    // nothing, as a setter is.
                     let members: BTreeMap<Symbol, DVal> = match marker {
                         MarkerVal::Summary(SummaryValue::Shape { members, .. }) => members
                             .iter()
-                            .filter(|(_, v)| *v == SummaryValue::Held)
-                            .map(|(k, _)| (k.clone(), DVal::of(store())))
+                            .filter_map(|(k, v)| match v {
+                                SummaryValue::Held => Some((k.clone(), DVal::of(store()))),
+                                SummaryValue::StableRef
+                                | SummaryValue::StoreWriter { stable: true }
+                                | SummaryValue::Wrapper { stable: true } => {
+                                    Some((k.clone(), DVal::empty()))
+                                }
+                                _ => None,
+                            })
                             .collect(),
                         _ => BTreeMap::new(),
                     };

@@ -365,13 +365,21 @@ fn summary_value(sv: &crate::ir::expr::SummaryValue) -> StateValue {
         // only promises per member.
         crate::ir::expr::SummaryValue::Shape { .. } => StateValue::top(),
         crate::ir::expr::SummaryValue::Held => StateValue::top(),
-        // What a store writer does when called is the store's business;
-        // value-wise it is a function, stable or not.
+        // A store writer is a setter of the store slot (ADR-046 §3): the
+        // heap carries it wherever the value goes, and a call of it is the
+        // store's write wherever it happens, as a state setter's is (#508).
+        // A stable one is that setter and nothing else, as React's setters
+        // are; one whose identity is not claimed may be anything besides.
         crate::ir::expr::SummaryValue::StoreWriter { stable } => {
+            let (owner, slot) = crate::engine::store::STORE_SLOT;
+            let store = StateValue::component_setter(owner, slot);
             if *stable {
-                StateValue::reference(Stability::Stable)
+                store
             } else {
-                StateValue::top()
+                StateValue {
+                    setter: store.setter,
+                    ..StateValue::top()
+                }
             }
         }
         crate::ir::expr::SummaryValue::Str => StateValue::str_top(),

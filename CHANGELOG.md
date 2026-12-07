@@ -123,8 +123,7 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   (react-router's `const [searchParams] = useSearchParams()`). Writers added so the store's
   writes stay seen: SWR's `cache` and `useSWRMutation`'s `reset`; a TanStack client's caches and
   default options, its cache writes under their method names off any receiver (a module's client),
-  `clear()` off a client no scope binds, and `new QueryClient()` itself. A writer handed on as a
-  value (a prop, an argument) makes any state write of the program a possible write of the store.
+  `clear()` off a client no scope binds, and `new QueryClient()` itself.
 - **A call of a function the analysis runs hands it its arguments, and no other
   code** (#485): `1 + make(setN)`, `useMemo(() => merge(inProps), …)`, a
   closure's call, `new K(setN)`, a call of a `useCallback`'s value. Every
@@ -510,11 +509,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   default (`function useItems({ opts } = {})`) read as an assignment of a free name: a value
   computed from it read as one that may differ at any render. It is `undefined` now, which its
   default then replaces, as in JavaScript (#296).
-- A store writer called through a closure another component built wrote nothing: a child's effect
-  or mount calling `() => router.push(…)` or `() => mutate(…)` handed down by its parent read those
-  names in the child, which binds none of them, and a loop through the store went unreported. A
-  call in such a body through a name it does not bind, that resolves to no setter and no body of
-  the program, is now a possible write of the store, a Warning when it closes a loop (#508).
+- A store writer reached otherwise than by its own name wrote nothing: `mutate` handed to a child
+  as a prop, a closure `() => router.push(…)` a child's effect or mount runs, a writer a custom
+  hook returns under another name, held by a ref, an object or a context value. A store writer
+  is now a value, a setter of the store slot: wherever the value goes, a call of it is a write
+  of the store where the call runs, as a state setter's is, and one handed to code the analysis
+  does not follow is that hand-over, at the setter's level. A loop through it is a Warning (#508).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the

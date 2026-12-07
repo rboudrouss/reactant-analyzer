@@ -98,45 +98,6 @@ const GLOBALS: &[&str] = &[
     "decodeURI",
 ];
 
-/// The globals of the page and of the language the table does not model:
-/// names a body calls without binding them.
-const PAGE_GLOBALS: &[&str] = &[
-    "console",
-    "window",
-    "document",
-    "globalThis",
-    "self",
-    "navigator",
-    "history",
-    "location",
-    "localStorage",
-    "sessionStorage",
-    "fetch",
-    "setTimeout",
-    "clearTimeout",
-    "setInterval",
-    "clearInterval",
-    "requestAnimationFrame",
-    "cancelAnimationFrame",
-    "queueMicrotask",
-    "structuredClone",
-    "alert",
-    "confirm",
-    "Promise",
-    "Error",
-    "Symbol",
-    "Reflect",
-    "Intl",
-    "crypto",
-    "performance",
-];
-
-/// Is `name`, read free, a global of the language or the page — no
-/// binding any component of the program made?
-pub fn page_global(name: &str) -> bool {
-    PAGE_GLOBALS.contains(&name) || GLOBALS.contains(&name)
-}
-
 /// The kind of a free name nothing in scope binds.
 pub fn global(name: &str) -> Kind {
     GLOBALS

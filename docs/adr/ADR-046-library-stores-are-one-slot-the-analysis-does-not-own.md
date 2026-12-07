@@ -68,13 +68,15 @@ is (§2 no longer keeps `Source::Hook` for it): SWR's and TanStack Query's `data
 summary says which options of a call compute it anew at a render (SWR's `fallbackData`,
 `fallback`, `use`; TanStack's `select`, `placeholderData`) and which package export configures
 every call (SWR's `SWRConfig`): the member is held only at a call none of whose arguments may
-carry one, in a program that never reaches that export. A writer handed on as a value, which no
-row then places, makes every slot of the program an edge into the store.
+carry one, in a program that never reaches that export.
 
-Amended by #508: a closure another component built is walked where it is called, in the caller's
-names, which bind none of its builder's. A call there through a name the closure does not bind,
-that the call relation resolves to no setter and no body and that is no global, may be a writer
-its builder binds: it is read as a write of the store, in the phase it runs in.
+Amended by #508: a store writer is a value, a setter of `STORE_SLOT` (`SetterVal` naming
+`(ComponentId::STORE, 0)`, the slot-writer rows of §3 its rows). The heap carries it as it
+carries a state setter — through names, closures, props, objects, refs, a custom hook's return —
+and the call relation names that slot at each call of it: the writer walk places the store's row
+where the call runs, in that phase, or the hand-over's when the writer is handed to code the
+analysis does not follow. No name is searched for: the syntactic forms of §3 stay for what no
+summary names (a router reached by name, `location`).
 
 ## Alternatives refused
 
