@@ -670,7 +670,9 @@ fix. `--warn-unfollowed-hand-overs` (config: `warnUnfollowedHandOvers`) shows
 the second kind as Warnings, which `--fail-on warning` then fails on; the
 first kind stays an Info, and the output says that the option is on. An
 effect that loops through such a callee is still an `infinite-loop` Warning
-whatever the option says. The JSON summary counts both kinds
+whatever the option says. A dispatching call (`ref.current.focus()`) that sits
+in such code, whose listeners call a setter, is a row of the same kind at the
+same level (#507); one the render itself makes stays a Warning. The JSON summary counts both kinds
 (`hidden_hand_overs`) and, of them, the package ones
 (`hidden_package_hand_overs`).
 

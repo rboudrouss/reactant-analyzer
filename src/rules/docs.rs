@@ -279,8 +279,10 @@ pub const RULE_DOCS: &[RuleDoc] = &[
                       callee is provably a package's code or the program's code the \
                       analysis does not follow; `--warn-unfollowed-hand-overs` \
                       (`warnUnfollowedHandOvers` in the config) shows the ones to the \
-                      program's code as Warnings. An effect that loops through any such \
-                      callee is still `infinite-loop`'s Warning. Or it is \
+                      program's code as Warnings. A dispatching call (`ref.current.focus()`) \
+                      that sits in code handed to such a callee, whose listeners call a \
+                      setter, is a row of the same kind at the same level. An effect that \
+                      loops through any such callee is still `infinite-loop`'s Warning. Or it is \
                       called in a getter or setter, which runs wherever its member is read \
                       or written, the render included (Warning). A write a \
                       known registrar defers (`setTimeout(() => setN(1))`) is proven not to \

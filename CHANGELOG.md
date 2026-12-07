@@ -119,7 +119,8 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `--fail-on warning` no longer fails on them. `--warn-unfollowed-hand-overs`
   (config: `warnUnfollowedHandOvers`) brings them back as Warnings, with today's
   message; the output states when it is on. A row called during render, a
-  dispatch row and every `infinite-loop` row keep their level. The JSON summary
+  dispatch row the render itself makes and every `infinite-loop` row keep
+  their level (a dispatch in handed code follows the hand-overs, #507). The JSON summary
   gains `hidden_package_hand_overs` and `hidden_package_hand_over_setters`.
   On the corpus 2,489 of 5,924 rows leave the default view (mantine 1,135,
   twenty 847, dub 211, chakra-ui 227; predicted from the last corpus run, the
@@ -127,6 +128,20 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   ways: 102 of 1,098 cases go from `tp` to `disclosed` by default (16 from `fp`
   to `tn`), and stay `tp` with the option; fuzz seed 1 × 1,000 has 0
   false negatives and 0 unsound Errors in both readings.
+- **A dispatching call in code handed to a callee the analysis does not
+  follow is an Info by default** (breaking, #507): a `setter-in-render` or
+  `cross-setter-in-render` row saying "this `ref.current.focus()` sits in code
+  handed to a callee with no timing summary" states the same ignorance as a
+  setter handed there, and takes its level: hidden without `--info` and counted
+  with the hand-overs in the summary and the JSON (`hidden_hand_overs`), worded
+  "sits in code handed to code of the program the analysis does not follow";
+  `--warn-unfollowed-hand-overs` brings it back as a Warning with today's
+  message, and one handed to a package's code is an Info in both readings.
+  `--fail-on warning` no longer fails on these rows. A dispatch the render
+  itself makes and every `infinite-loop` row keep their level. On the corpus
+  103 of the last run's rows leave the default view (mantine 41, twenty 30,
+  dub 12, chakra-ui 7, ai-chatbot 4, excalidraw 3, memos 3, next-shadcn 3;
+  predicted from that run, the nine small repos measured exactly: 10 rows).
 - A context only the program reads and provides (bound by a module to
   React's `createContext`, and used only as `useContext`'s argument, as an
   element's type, `<Ctx.Provider>` or `<Ctx>`, or by a `displayName` write)
