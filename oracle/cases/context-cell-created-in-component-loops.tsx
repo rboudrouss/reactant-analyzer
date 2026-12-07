@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #28: a context `createContext` makes inside a component (once, through a
 // ref) is no module binding: not covered, read as before. The consumer it is
 // handed to calls the provider's closure after every render.
