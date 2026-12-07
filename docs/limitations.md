@@ -1073,7 +1073,13 @@ carries an Error.
     member of a hook's result or any other value, a name a body rebinds, a function the program
     declares. Those are program code the analysis did not follow, a limit of the analysis: if that code
     runs the setter only from event handlers there is nothing to fix, and if it runs it during
-    render the program loops, which is what the option shows. A site that hands one setter each way
+    render the program loops, which is what the option shows. A hand-over row means exactly that
+    the analysis does not run the code the setter goes to: a call in a body it runs — a program
+    function an element renders by name, whatever its body
+    ([#492](https://github.com/rboudrouss/reactant-analyzer/issues/492)), a closure it inlines, a
+    prop's member a child it follows calls — is claimed where it is made, as that body's placed
+    row ("called during render of …", a Warning or an Error whatever the option), and the site
+    that handed it over keeps no row of its own. A site that hands one setter each way
     is two rows, one per kind, and a slot reached both ways is the program's. A tsconfig alias the run could not load also maps to no file, so its imports
     read as a package's; the run then reports the alias as a blind spot.
 
@@ -1356,7 +1362,12 @@ analysis does not tell apart from one that holds still
 [#411](https://github.com/rboudrouss/reactant-analyzer/issues/411). Not bound by any scope, a
 name keeps the file's stamp: the file's own top-level declarations, then its
 imports, alias included, followed through a barrel's re-exports to the
-definition. A name imported from a specifier the resolver cannot map (a
+definition. A default import is the file's `export default` — the function,
+class or name it is, the function in a `memo` / `forwardRef`, or a name
+exported `as default` — never a binding the file exports under the importing
+name; a default that is any other value (a call such as `connect(…)(X)`) is a
+child the analysis does not resolve, and `export *` never forwards a default
+[#494](https://github.com/rboudrouss/reactant-analyzer/issues/494). A name imported from a specifier the resolver cannot map (a
 package, an unknown alias, a missing file) is that package's component, which
 the analysis does not see — never a same-named component of the analysed
 tree, whose body would run in its place
@@ -1487,7 +1498,14 @@ model, which is not planned (#178, same footing as #63 and #65). A function is a
 component when its name is one a JSX element may render by name (not a
 lowercase ASCII first letter: `Item`, `_Item`, `$item`, #410) and its body
 creates JSX anywhere, calls a hook outside a nested function, or carries a
-component return type. A top-level binding the program assigns (`=`, a
+component return type. Any other top-level function with such a name (not a
+hook) is rendered where an element names it, whatever its body (`function
+Beacon({ api }) { api.tick(); return null; }`): the analysis runs it there, as
+the child of that element, and never on its own — never a root, never with
+unknown props [#492](https://github.com/rboudrouss/reactant-analyzer/issues/492).
+A function declared inside another one, or a lowercase-named one rendered
+through an alias, is not followed: its element is a child the analysis does not
+resolve. A top-level binding the program assigns (`=`, a
 compound or logical assignment, `++`, a destructuring or `for … of` target,
 in any function, where no inner scope binds the name) is not the function or
 class it is initialised with: no component, hook, utility or class body,

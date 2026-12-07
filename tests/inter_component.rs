@@ -60,6 +60,7 @@ fn leaf_component(name: &str) -> ComponentIR {
         hook_provenance: vec![],
         module_consts: Default::default(),
         ref_passing: Default::default(),
+        rendered_only: false,
     }
 }
 
@@ -101,6 +102,7 @@ fn heuristic_detects_parent_not_child_as_root() {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
     let child = leaf_component("Child");
@@ -166,6 +168,7 @@ fn analyze_program_populates_call_graph_for_parent_child() {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
     let child = leaf_component("Child");
@@ -262,6 +265,7 @@ fn setter_prop_propagates_to_shared_state() {
             }],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
 
@@ -324,6 +328,7 @@ fn setter_prop_propagates_to_shared_state() {
             }],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
 
@@ -384,6 +389,7 @@ fn recursive_component_does_not_crash() {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
     let reg = ComponentRegistry::from_components(vec![tree_node]);
@@ -895,6 +901,7 @@ fn prop_drilling_direct_ir() {
             }],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
     // Middle: return <Leaf action={props.action} />  param = "props"
@@ -940,6 +947,7 @@ fn prop_drilling_direct_ir() {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
     // Root: const [v, setV] = useState(0); return <Middle action={setV} />
@@ -995,6 +1003,7 @@ fn prop_drilling_direct_ir() {
             }],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     };
 

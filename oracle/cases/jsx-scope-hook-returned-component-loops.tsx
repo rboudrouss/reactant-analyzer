@@ -1,12 +1,11 @@
 // oracle: react=loop
-// oracle: default=disclosed
-// oracle: warnUnfollowedHandOvers=tp
 // #392. A custom hook returns a component it builds with `useCallback`, which
 // renders `Inner` with the hook's setter; `Inner` calls it in its render with
 // a new value each time. The element `<Button/>` takes its type from that
 // value: React calls it while rendering `App`, so the closure, and the setter
-// it captures, is handed to code the analysis does not see — the element's
-// props are not all it hands.
+// it captures, is handed over — the element's props are not all it hands —
+// and runs there; its `<Inner/>`, followed (#492), claims the call in its
+// render.
 import { useCallback, useState } from "react";
 
 function Inner(p: { onPick: (n: number) => void }) {
