@@ -1,9 +1,9 @@
 // oracle: react=loop
-// oracle: default=disclosed
+// oracle: default=tp
 // oracle: warnUnfollowedHandOvers=tp
 // #433. `map` calls the module function `bump` with the setter, which calls
-// it in the render. The pass does not run a module function read as a value:
-// what `map` passes it is handed over at the call.
+// it in the render. The pass runs a module function read as a value on what
+// `map` passes it (#485).
 import { useState } from "react";
 
 type S = (f: (c: number) => number) => void;

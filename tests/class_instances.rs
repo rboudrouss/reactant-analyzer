@@ -99,12 +99,9 @@ fn a_method_of_a_kept_instance_calls_the_setter_its_constructor_kept() {
 #[test]
 fn a_method_that_calls_nothing_writes_nothing() {
     // The method the render calls writes nothing. The memo's `new K(setN)`
-    // hands the setter over, as the same call in the render does (#468):
-    // an argument of a call the lowering does not splice (#485).
-    assert_eq!(
-        findings("class-instance-memo-method-writes-nothing-converges"),
-        ["setter-in-render:warning"]
-    );
+    // hands the setter to the constructor the analysis runs, and to no other
+    // code (#485).
+    assert!(findings("class-instance-memo-method-writes-nothing-converges").is_empty());
 }
 
 #[test]

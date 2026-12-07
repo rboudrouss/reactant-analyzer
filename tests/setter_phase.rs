@@ -71,7 +71,8 @@ fn a_setter_call_inside_a_jsx_prop_value_is_a_render_write() {
 
 #[test]
 fn a_callee_with_no_timing_summary_warns_without_claiming_a_direct_call() {
-    // `compose` is the program's (`./util`): a Warning under
+    // `compose` is the program's (`./util`), a binding its module reassigns,
+    // which the analysis does not follow (#464): a Warning under
     // `--warn-unfollowed-hand-overs`, which a package's callee would not be.
     let out = String::from_utf8_lossy(&reactant(PHASE, &["--warn-unfollowed-hand-overs"]).stdout)
         .into_owned();

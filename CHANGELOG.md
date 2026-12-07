@@ -109,6 +109,30 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **A call of a function the analysis runs hands it its arguments, and no other
+  code** (#485): `1 + make(setN)`, `useMemo(() => merge(inProps), …)`, a
+  closure's call, `new K(setN)`, a call of a `useCallback`'s value. Every
+  argument of a call the lowering did not splice was handed over before, a
+  Warning "called in a useMemo body" in a memo, a hand-over row elsewhere,
+  even to a function that neither calls nor keeps it (chakra-ui's
+  `mergeProps`: 79 rows). The body's run records what it does with them: a
+  call is a write placed in it, a hand-on to code the analysis does not
+  follow is a hand-over at that inner call. A spread argument, and any
+  argument of a body that calls `eval`, are still handed over at the call.
+- An argument a utility takes through a rest parameter, or one past its
+  parameters, at a statement-level call (`const l = count(setN, 1)`) is the
+  body's `arguments`, not a hand-over (#435).
+- A parent's setter a `useMemo` body hands to code the analysis does not
+  follow (`useMemo(() => pkgMerge(inProps), …)`) is the hand-over row, an
+  Info by default and a Warning under `--warn-unfollowed-hand-overs` for the
+  program's code, as the same call in the render body is: it read "called in
+  a useMemo body", a Warning, though no call was seen (#468).
+- **A function of the program runs where a call hands it a setter, a closure
+  or an object reaching one** (#52, #358): an operand, a memo's concise
+  return, a closure, a custom hook's body or effect, a builtin's callback
+  (`[setN].map(bump)`), not only a statement-level call. Its write is a
+  placed row where a hand-over stood, an Error where every step is proven.
+  Any other call of it is one the analysis does not follow, as before.
 - **A setter handed to program code the analysis does not follow is an Info
   by default** (breaking, #480): `setter-in-render` and `cross-setter-in-render`
   rows saying "handed to a callee with no timing summary" (an element type it
@@ -466,6 +490,30 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A state write the render schedules on a microtask — a promise reaction, the
+  rest of an `async` body after an `await`, `queueMicrotask` — was read as a
+  later turn, like a timer's, and nothing was reported though React loops: the
+  microtask runs before the render can be the last one. It is a
+  `setter-in-render` (or `cross-setter-in-render`) Warning now, in a `useMemo`
+  body and in a function the analysis runs alike, unless it stores what the
+  slot holds; a microtask scheduled by code handed to a callee the analysis
+  does not follow is that hand-over's (#506).
+- A default import of a hook, a utility, a class or a module object resolved to
+  a binding the file exports under the importing name, so another body ran in
+  place of the default and a loop through the default was missed. Every
+  import now asks the module graph for what it names — the file's default for
+  a default import, the definition a barrel or a local `export { a as b }`
+  forwards — and what the graph does not reach is not resolved (#495).
+- A utility that calls `eval` directly (`function run(p) { eval("p()") }`) was
+  inlined at a statement-level call and the argument the evaluated code reads
+  was lost: React looped with nothing reported. Such a function is no longer a
+  utility the analysis follows; what it is handed is handed over at its call
+  (#500).
+- A TypeScript parameter property (`constructor(private s: S) {}`) was never
+  written on the instance, so a method calling `this.s(…)` called nothing; only
+  the hand-over of the constructor's argument reported the setter. The
+  constructor now writes each one on `this` as it starts, after `super(…)` in
+  a derived class (#502).
 - A program function an element renders by name is followed whatever its body: one that creates
   no element and calls no hook (`function Beacon({ api }) { api.tick(); return null; }`) was not
   analysed, so a loop through it was only a hand-over row at its parent; the call is now the
@@ -489,7 +537,6 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   the library's value whose mount-only effect writes the store is a possible loop too (#499).
   jotai, react-redux and zustand are not declared: their writers are still assumed not to write
   ([#512](https://github.com/rboudrouss/reactant-analyzer/issues/512)).
-
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or
   `dispatch(…)` stores) called through a read of the slot ran nothing: a

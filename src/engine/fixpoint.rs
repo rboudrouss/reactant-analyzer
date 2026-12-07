@@ -408,10 +408,24 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         spliced: &mut spliced,
         comp_file: &comp_file,
         files: Vec::new(),
+        seeded: HashMap::new(),
     };
     let made_sites = seed_made_objects(&objects, &mut seeding);
     let const_objects =
         seed_const_objects(&objects, &named, &config.function_registry, &mut seeding);
+    // A function of the program a body of the component names is a closure
+    // of the heap the analysis starts from, as a module object's member
+    // naming it is (#419): a call of it anywhere runs its body, its
+    // arguments bound to its parameters (#485).
+    let functions = named_functions(
+        &render_cfg,
+        &hooks,
+        &inline_regions,
+        &comp_file,
+        &config.function_registry,
+    );
+    let roots: Vec<&crate::ir::FunctionIR> = functions.iter().map(|(_, f)| *f).collect();
+    let function_sites = seeding.functions(&config.function_registry, &roots);
     let made_files = seeding.files;
     let renamed_anchors: Vec<(Var, crate::ir::types::ExprId)> = spliced
         .anchors()
@@ -432,6 +446,12 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         }
     };
     let mut initial_env = initial_env;
+    for ((name, _), site) in functions.into_iter().zip(function_sites) {
+        if !initial_env.contains(&name) {
+            initial_env.extend(name.clone(), StateValue::reference(Stability::Stable));
+            initial_env.bind_locs(name, Some(crate::domains::stores::Sites::closed([site])));
+        }
+    }
     // Module consts alone, in their own env: reused below as the entry env of
     // custom-hook argument bodies — a module const has the same value at every
     // program point, so it is the only binding that may be seeded there.
@@ -1572,13 +1592,17 @@ fn writes_provider(comp: &ComponentIR, hooks: &HookRegistry, program: &ProgramFa
                 args,
                 import_source,
                 resolved_file,
+                callee,
                 ..
             } = entry
             {
                 args.iter().for_each(&mut look);
-                if let Some(h) =
-                    hooks.resolve_call(name, import_source.as_deref(), resolved_file.as_deref())
-                    && seen.insert((h.file.clone(), h.name.clone()))
+                if let Some(h) = hooks.resolve_call(
+                    name,
+                    *callee,
+                    import_source.as_deref(),
+                    resolved_file.as_deref(),
+                ) && seen.insert((h.file.clone(), h.name.clone()))
                 {
                     stack.push((h.body_file(), &h.body_cfg, &h.hooks));
                 }
@@ -2110,8 +2134,12 @@ fn expand_custom_hooks(
 
         // The call's own import settles the body, through re-exports; only
         // an unimported name falls back to the name (ADR-013, #226).
-        let hook_ir_opt =
-            reg.resolve_call(&name, import_source.as_deref(), resolved_file.as_deref());
+        let hook_ir_opt = reg.resolve_call(
+            &name,
+            callee,
+            import_source.as_deref(),
+            resolved_file.as_deref(),
+        );
         // A receiver no import settles holds no package's hook a summary
         // could answer for: with no program hook of the name, it is code the
         // analysis does not see (#451).
@@ -2994,6 +3022,8 @@ fn seed_made_objects(
                             &m.params,
                             &m.body_cfg,
                             &m.captures,
+                            &[],
+                            ComponentId::MODULE_OBJECTS,
                             off,
                         );
                         EnvVal::located(
@@ -3068,7 +3098,16 @@ fn seed_const_objects(
                         Some(f) => {
                             let off = seeding.salt.graft(crate::ir::graft_spans(&f.body_cfg, &[]));
                             let site = seeding.salt.alloc_one();
-                            seeding.seed(&f.file, site, &f.params, &f.body_cfg, &[], off);
+                            seeding.seed(
+                                &f.file,
+                                site,
+                                &f.params,
+                                &f.body_cfg,
+                                &[],
+                                &[],
+                                ComponentId::MODULE_OBJECTS,
+                                off,
+                            );
                             EnvVal::located(
                                 Some(crate::domains::stores::Sites::closed([site])),
                                 StateValue::reference(Stability::Stable),
@@ -3100,16 +3139,88 @@ struct ModuleFunctions<'s, 'm> {
     /// The files other than the component's whose bindings a seeded function
     /// reads: module bindings of the analysis.
     files: Vec<std::path::PathBuf>,
+    /// The site of the closure each function of the program seeded so far
+    /// is, by its file and name ([`Self::functions`]).
+    seeded: HashMap<crate::engine::FunctionKey, crate::ir::types::ExprId>,
 }
 
 impl ModuleFunctions<'_, '_> {
+    /// The sites of the closures the functions `roots` of the program are
+    /// (#485): each seeded once per analysis, a closure that binds every
+    /// name its body reads to the function of the program its file binds
+    /// it to, seeded in turn, down to the depth past which no call runs a
+    /// body ([`crate::domains::interp::MAX_INLINE_DEPTH`]): a name of a
+    /// function there holds any value.
+    fn functions<'r>(
+        &mut self,
+        registry: &'r FunctionRegistry,
+        roots: &[&'r crate::ir::FunctionIR],
+    ) -> Vec<crate::ir::types::ExprId> {
+        let mut level = Vec::new();
+        let sites = roots.iter().map(|f| self.site_of(f, &mut level)).collect();
+        let mut depth = 1;
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            for f in std::mem::take(&mut level) {
+                let mut functions = Vec::new();
+                if depth < crate::domains::interp::MAX_INLINE_DEPTH {
+                    let mut names: Vec<Var> = compute_free_vars(&f.body_cfg)
+                        .into_iter()
+                        .filter(|v| !f.params.contains(v))
+                        .collect();
+                    names.sort();
+                    for name in names {
+                        if let Some(g) = program_function(registry, &f.file, &name) {
+                            functions.push((name, self.site_of(g, &mut next)));
+                        }
+                    }
+                }
+                let site = self.seeded[&(f.file.clone(), f.name.clone())];
+                let off = self.salt.graft(crate::ir::graft_spans(&f.body_cfg, &[]));
+                let owner = ComponentId::MODULE_FUNCTIONS;
+                self.seed(
+                    &f.file,
+                    site,
+                    &f.params,
+                    &f.body_cfg,
+                    &[],
+                    &functions,
+                    owner,
+                    off,
+                );
+            }
+            level = next;
+            depth += 1;
+        }
+        sites
+    }
+
+    /// The site of the closure `f` is, a new one put in `fresh` to seed.
+    fn site_of<'r>(
+        &mut self,
+        f: &'r crate::ir::FunctionIR,
+        fresh: &mut Vec<&'r crate::ir::FunctionIR>,
+    ) -> crate::ir::types::ExprId {
+        let key = (f.file.clone(), f.name.clone());
+        if let Some(site) = self.seeded.get(&key) {
+            return *site;
+        }
+        let site = self.salt.alloc_one();
+        self.seeded.insert(key, site);
+        fresh.push(f);
+        site
+    }
+
     /// Put the function of `file` with `params` and body `body` in the heap
-    /// at `site`, a closure of [`ComponentId::MODULE_OBJECTS`] closing over
-    /// `captures`, which hold ⊤, its body grafted at `off`. It reads the
+    /// at `site`, a closure of `owner` (no component: [`ComponentId::MODULE_OBJECTS`]
+    /// or [`ComponentId::MODULE_FUNCTIONS`]) closing over `captures`, which
+    /// hold ⊤, and over each name of `functions`, which holds the closure at
+    /// its site, its body grafted at `off`. It reads the
     /// other bindings of its file: where that is another file than the
     /// component's, a free name either file binds to a module `const` is
     /// renamed and recorded in `spliced` as a spliced body's is (#354), and
     /// the file is one of [`Self::files`].
+    #[allow(clippy::too_many_arguments)]
     fn seed(
         &mut self,
         file: &std::path::Path,
@@ -3117,6 +3228,8 @@ impl ModuleFunctions<'_, '_> {
         params: &[Var],
         body: &CFG,
         captures: &[Var],
+        functions: &[(Var, crate::ir::types::ExprId)],
+        owner: ComponentId,
         off: crate::ir::Offsets,
     ) {
         let isolated = match file == self.comp_file {
@@ -3136,18 +3249,115 @@ impl ModuleFunctions<'_, '_> {
         };
         let mut own = crate::ir::bound_vars(body, params);
         own.extend(captures.iter().cloned());
+        own.extend(functions.iter().map(|(v, _)| v.clone()));
         self.spliced.record(file, &rename, &own);
         let renamed = |v: &Var| rename.get(v).cloned().unwrap_or_else(|| v.clone());
         let mut captured: AbstractEnv<StateValue> = AbstractEnv::new();
         for v in captures {
             captured.extend(renamed(v), StateValue::top());
         }
+        for (v, at) in functions {
+            captured.extend(renamed(v), StateValue::reference(Stability::Stable));
+            captured.bind_locs(
+                renamed(v),
+                Some(crate::domains::stores::Sites::closed([*at])),
+            );
+        }
         let params: Vec<Var> = params.iter().map(renamed).collect();
         let body = crate::ir::rename_vars_cfg(body.clone(), &rename);
         let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
-        self.heap
-            .alloc_fn(site, &params, &body, &captured, ComponentId::MODULE_OBJECTS);
+        self.heap.alloc_fn(site, &params, &body, &captured, owner);
     }
+}
+
+/// The function of the program `name` denotes in `file` ([`FunctionRegistry::resolve`]),
+/// unless it reads `this`, which a call by name leaves unbound.
+fn program_function<'r>(
+    registry: &'r FunctionRegistry,
+    file: &std::path::Path,
+    name: &str,
+) -> Option<&'r crate::ir::FunctionIR> {
+    registry
+        .resolve(file, name)
+        .filter(|f| !crate::resolver::reads_this(&f.body_cfg))
+}
+
+/// The functions of the program the component's bodies name, with the name
+/// (#485): a name no body of the component binds, which each file a body
+/// reading it is written in — a splice's own ([`InlineRegion::from`]) —
+/// binds to one and the same function.
+///
+/// [`InlineRegion::from`]: crate::engine::setters::InlineRegion::from
+fn named_functions<'r>(
+    render_cfg: &CFG,
+    hooks: &[HookEntry],
+    regions: &crate::engine::setters::InlineRegions,
+    comp_file: &std::path::Path,
+    registry: &'r FunctionRegistry,
+) -> Vec<(Var, &'r crate::ir::FunctionIR)> {
+    fn reads<'c>(
+        cfg: &CFG,
+        regions: &'c [crate::engine::setters::InlineRegion],
+        file: &'c std::path::Path,
+        out: &mut HashMap<Var, Vec<&'c std::path::Path>>,
+    ) {
+        for (&bid, block) in &cfg.blocks {
+            let from = regions
+                .iter()
+                .find(|r| r.start <= bid && bid < r.end)
+                .map_or(file, |r| r.from.as_path());
+            let mut used = HashSet::new();
+            block.for_each_expr(&mut |e| crate::ir::free_vars::collect_used_vars(e, &mut used));
+            for name in used {
+                out.entry(name).or_default().push(from);
+            }
+        }
+    }
+    let mut read: HashMap<Var, Vec<&std::path::Path>> = HashMap::new();
+    reads(render_cfg, &regions.render, comp_file, &mut read);
+    let none = Vec::new();
+    for hook in hooks {
+        let label = hook.label();
+        let file = regions.entry_file(label, comp_file);
+        if let Some(body) = hook.body_cfg() {
+            reads(
+                body,
+                regions.bodies.get(&label).unwrap_or(&none),
+                file,
+                &mut read,
+            );
+        }
+        let mut used = HashSet::new();
+        for e in hook.call_exprs() {
+            crate::ir::free_vars::collect_used_vars(e, &mut used);
+        }
+        for name in used {
+            read.entry(name).or_default().push(file);
+        }
+    }
+    let mut bound = HashSet::new();
+    bound_names(render_cfg, &mut bound);
+    for hook in hooks {
+        bound.extend(hook.body_params().iter().cloned());
+        if let Some(body) = hook.body_cfg() {
+            bound_names(body, &mut bound);
+        }
+    }
+    let mut out: Vec<(Var, &crate::ir::FunctionIR)> = read
+        .into_iter()
+        .filter(|(name, _)| !bound.contains(name))
+        .filter_map(|(name, files)| {
+            let mut found = files
+                .iter()
+                .map(|file| program_function(registry, file, &name));
+            let first = found.next()??;
+            found
+                .all(|f| f.is_some_and(|f| f.file == first.file && f.name == first.name))
+                .then_some((name, first))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// Every name a body binds — a `let`, an assignment, a parameter — nested

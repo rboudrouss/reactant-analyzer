@@ -136,10 +136,13 @@ that writes it (see *Cross-file limits*).
   closure reached through a
   local function's parameter (`const f = (g) => g(); f(() => setN(1))`) or an array method's
   callback parameter (`fs.forEach((f) => f())`, the parameter being the array's entries) runs
-  where it is called [#253](https://github.com/rboudrouss/reactant-analyzer/issues/253), a possible
-  write: the call is not proven to be of that one closure. A callback the analysis does not run as
-  a body of the program — a module function or an import read as a value, a prop, a closure past
-  the inlining budget — is handed what the method passes it, the receiver's entries and the
+  where it is called [#253](https://github.com/rboudrouss/reactant-analyzer/issues/253): through
+  the parameter it is the one closure the call hands the function, and nothing else is handed it
+  [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485); through the entries it is a
+  possible write, the call not being proven to be of that one closure. A callback the analysis
+  does not run as a body of the program — a prop no parent's literal places, a function of the
+  program it does not resolve (a default export, #55), a closure past the inlining budget — is
+  handed what the method passes it, the receiver's entries and the
   receiver: a possible write at the call, a Warning, where a callback it runs may give the Error
   [#433](https://github.com/rboudrouss/reactant-analyzer/issues/433). A member call named like a
   builtin (`r.map(f)`, `r.then(f)`) runs the member where the heap places `r` at an object of the
@@ -198,7 +201,21 @@ that writes it (see *Cross-file limits*).
   [#297](https://github.com/rboudrouss/reactant-analyzer/issues/297)'s declarations). A rest parameter (`(...fs)`) and `arguments` are the arrays of the call's arguments
   [#324](https://github.com/rboudrouss/reactant-analyzer/issues/324); from a spread on an argument
   may sit at any position, and `fs.length` / `arguments.length` are not modelled, so a guard on
-  them never rules a write out. Utility *inlining* is statement-position only [#52](https://github.com/rboudrouss/reactant-analyzer/issues/52). A setter
+  them never rules a write out. A function of the program a component's bodies name runs, to the
+  inlining depth, where a call hands it what code may call — a setter, a closure, an object
+  reaching one — at any position: a statement, an operand, a closure, a memo's concise return,
+  and wherever a builtin calls it back [#52](https://github.com/rboudrouss/reactant-analyzer/issues/52).
+  Any other call of it is one the analysis does not follow, its value unknown; a name the
+  component binds, or that two files whose code it runs resolve to two functions, is not resolved
+  (fail closed). A call whose every body the analysis runs hands its arguments to those
+  bodies and to no other code: a call of a parameter, a store, a return are recorded there, and a
+  hand-on to code it does not follow is a hand-over at that inner call
+  [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485); an argument a rest parameter
+  takes, or one past the parameters, is the body's `arguments`, at a spliced call too
+  [#435](https://github.com/rboudrouss/reactant-analyzer/issues/435). A spread argument still hands
+  its source over at the call, its iterator being code the analysis does not run, and so does any
+  argument of a body that calls `eval` directly, which reads its parameters by a name the analysis
+  does not see [#500](https://github.com/rboudrouss/reactant-analyzer/issues/500). A setter
   or a closure called through a call that returns it (`get()(x)`, `makeSetter()(x)`,
   `api.get()(x)`) is written where the call's value is read: off the converged envs of the render,
   an effect or a handler [#46](https://github.com/rboudrouss/reactant-analyzer/issues/46), and off a
@@ -680,11 +697,10 @@ carries an Error.
   resolved to its method; and the other way, an array whose `map` the program replaces (on
   the array or on `Array.prototype`) reads as the builtin's
   [#312](https://github.com/rboudrouss/reactant-analyzer/issues/312).
-- **A setter handed to a program function the analysis runs** is handed over, a Warning, at every
-  call the lowering does not splice in place — nested in an expression (`1 + make(setN)`), in a
-  closure, in a `useMemo` body's concise return — even when the function neither calls nor keeps
-  it; only a statement-level call (`const k = make(setN)`) is exact
-  [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485).
+- **A direct `eval`** is not followed: a function that calls it is no utility the analysis
+  runs, so what it is handed is handed over at its call, but `eval` in a component's own body
+  may call any name of its scope, a setter included, with nothing reported
+  [#501](https://github.com/rboudrouss/reactant-analyzer/issues/501).
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error
@@ -735,6 +751,15 @@ carries an Error.
   `??` or `&&` there lowers to, are ⊤ in the value the write stores; through a helper called by
   name, so is every name the calling body rebinds. `.then(() => setS(c ? 2 : 1))` is then a
   possible loop where it settles [#310](https://github.com/rboudrouss/reactant-analyzer/issues/310).
+- **A write on a microtask the render schedules** — a promise reaction (`.then`, `.catch`,
+  `.finally`), the rest of an `async` body after an `await`, `queueMicrotask`, in the render or a
+  `useMemo` body, directly or in a function the analysis runs — is a `setter-in-render` (or
+  `cross-setter-in-render`) Warning, unless it stores what the slot holds
+  [#506](https://github.com/rboudrouss/reactant-analyzer/issues/506). Whether the promise is
+  settled is not modelled: a reaction to one that settles later (`fetch(u).then(setData)`) runs
+  on a later turn, a re-render at every response rather than a loop, and is reported the same.
+  A timer's write is not (it runs on a later turn, never before the render can be the last),
+  and a microtask code the analysis does not see schedules is that code's hand-over.
 - **No promise and no iterator is modeled.** A call of a generator or an async function is a new
   object whose contents are unknown; what a `yield` or a `return` hands out, and what an `await`
   is given, is handed to code the analysis does not see, and an `await` is ⊤ or a new object.
@@ -1188,7 +1213,7 @@ carries an Error.
   ([ADR-041](adr/ADR-041-render-dependence.md) §2). A handler that writes a module-scope name
   beside a state (`cache.x = …`, `counter++`, `seen.add(k)`) is followed to every render that
   reads that name, in any file. A write or a read hidden behind a call the analysis cannot see into
-  (an imported function, a local utility called in expression position, #52) stays unseen, so a
+  (a package's function, a utility past the inlining depth) stays unseen, so a
   render reading a binding only that way can be reported as unaffected by a write that changes it
   (the residue of [#147](https://github.com/rboudrouss/reactant-analyzer/issues/147)). Names match
   by spelling, so two files' unrelated `cache` bindings count as one: fewer findings, never a wrong
@@ -1335,16 +1360,18 @@ reads `undefined` unless `Object.prototype` may hold it (#340). The hooks it bri
 component name the reducers and classes of the file they are written in, or one it imports (#356);
 a name that file does not bind is a reducer or class the analysis does not see, and so is one the
 component's render binds as a local, whatever the hook's file binds it to. A utility a custom hook
-of any file calls, in its body or in its effects, memos and callbacks, is not inlined: it is a call
-the analysis does not run, and what it is handed escapes there
+of any file calls, in its body or in its effects, memos and callbacks, is not spliced, but runs
+where it is handed what code may call, resolved through the hook's file
 [#358](https://github.com/rboudrouss/reactant-analyzer/issues/358). `node_modules` is never lowered, and the
 `SummaryRegistry` is the supported extension point [#51](https://github.com/rboudrouss/reactant-analyzer/issues/51).
 
-Utility inlining is statement position only [#52](https://github.com/rboudrouss/reactant-analyzer/issues/52), runs once per
-recursive utility [#53](https://github.com/rboudrouss/reactant-analyzer/issues/53), and has a global splice budget of 8. Large
-repositories do reach it, and the truncation is reported as `analysis-limit`
-rather than passed over in silence. It handles no default exports
-[#55](https://github.com/rboudrouss/reactant-analyzer/issues/55) and no nested
+Utility splicing (a statement-level call inlined in place) runs once per
+recursive utility [#53](https://github.com/rboudrouss/reactant-analyzer/issues/53), and has a global splice budget of 8; any
+call of a utility handing it what code may call runs its body there, to the inlining depth
+[#52](https://github.com/rboudrouss/reactant-analyzer/issues/52). Large
+repositories do reach the budget, and the truncation is reported as `analysis-limit`
+rather than passed over in silence. Neither handles default exports
+[#55](https://github.com/rboudrouss/reactant-analyzer/issues/55); splicing handles no nested
 closures [#56](https://github.com/rboudrouss/reactant-analyzer/issues/56), and a returned `FnLit`'s call site stays opaque
 [#57](https://github.com/rboudrouss/reactant-analyzer/issues/57).
 
@@ -1396,7 +1423,11 @@ class or name it is, the function in a `memo` / `forwardRef`, or a name
 exported `as default` — never a binding the file exports under the importing
 name; a default that is any other value (a call such as `connect(…)(X)`) is a
 child the analysis does not resolve, and `export *` never forwards a default
-[#494](https://github.com/rboudrouss/reactant-analyzer/issues/494). A name imported from a specifier the resolver cannot map (a
+[#494](https://github.com/rboudrouss/reactant-analyzer/issues/494). A hook, a utility, a
+class, a module object or binding imported by default resolves the same way, and a name a
+barrel or the file itself forwards under another name (`export { a as b }`) is the definition
+it names; what the module graph does not reach is not resolved, never a same-named binding
+[#495](https://github.com/rboudrouss/reactant-analyzer/issues/495). A name imported from a specifier the resolver cannot map (a
 package, an unknown alias, a missing file) is that package's component, which
 the analysis does not see — never a same-named component of the analysed
 tree, whose body would run in its place
