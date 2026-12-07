@@ -1467,7 +1467,13 @@ pub fn lower_program_with_resolver(
         react_wrappers::ReactWrappers::of(program).forward_ref_targets(program);
     let components = detect_components(program)
         .into_iter()
-        .map(|candidate| {
+        .map(|candidate| (candidate, false))
+        .chain(
+            component_detector::detect_rendered_only(program)
+                .into_iter()
+                .map(|candidate| (candidate, true)),
+        )
+        .map(|(candidate, rendered_only)| {
             let ref_passing = match candidate.wrapped {
                 Some(react_wrappers::Wrapper::ForwardRef) => RefPassing::Argument,
                 _ if forward_ref_targets.contains(candidate.name.as_str()) => RefPassing::Either,
@@ -1497,6 +1503,7 @@ pub fn lower_program_with_resolver(
                 hooks,
                 hook_provenance,
                 module_consts: module_consts.clone(),
+                rendered_only,
             }
         })
         .collect();

@@ -115,6 +115,15 @@ impl ComponentRegistry {
         self.entries.get(&self.key_of(id)?)
     }
 
+    /// The components the analysis may run on its own: every one but those
+    /// React renders only where an element names them
+    /// ([`ComponentIR::rendered_only`]).
+    pub fn own_entries(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.table
+            .ids()
+            .filter(|id| self.ir_of(*id).is_some_and(|c| !c.rendered_only))
+    }
+
     /// Primary lookup: by full `(file, name)` key.
     pub fn get(&self, key: &ComponentKey) -> Option<&ComponentIR> {
         self.entries.get(key)
@@ -202,6 +211,7 @@ mod tests {
             hook_provenance: vec![],
             module_consts: Default::default(),
             ref_passing: Default::default(),
+            rendered_only: false,
         }
     }
 

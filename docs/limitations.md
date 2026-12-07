@@ -1067,6 +1067,11 @@ carries an Error.
     cutoff, a program import that leads to no component), a callee that is a parameter, a prop, a
     member of a hook's result or any other value, a name a body rebinds, a function the program
     declares. Those are program code the analysis did not follow, a possible defect of the program.
+    A hand-over row means exactly that the analysis does not run the code the setter goes to: a
+    call in a body it runs — a program function an element renders by name, whatever its body
+    ([#492](https://github.com/rboudrouss/reactant-analyzer/issues/492)), a closure it inlines, a
+    prop's member a child it follows calls — is claimed where it is made, as that body's placed
+    row ("called during render of …"), and the site that handed it over keeps no row of its own.
     A site that hands one setter each way is two rows, one per level, and a slot reached both ways
     keeps its Warning. A tsconfig alias the run could not load also maps to no file, so its imports
     read as a package's; the run then reports the alias as a blind spot.
@@ -1479,7 +1484,14 @@ model, which is not planned (#178, same footing as #63 and #65). A function is a
 component when its name is one a JSX element may render by name (not a
 lowercase ASCII first letter: `Item`, `_Item`, `$item`, #410) and its body
 creates JSX anywhere, calls a hook outside a nested function, or carries a
-component return type. A top-level binding the program assigns (`=`, a
+component return type. Any other top-level function with such a name (not a
+hook) is rendered where an element names it, whatever its body (`function
+Beacon({ api }) { api.tick(); return null; }`): the analysis runs it there, as
+the child of that element, and never on its own — never a root, never with
+unknown props [#492](https://github.com/rboudrouss/reactant-analyzer/issues/492).
+A function declared inside another one, or a lowercase-named one rendered
+through an alias, is not followed: its element is a child the analysis does not
+resolve. A top-level binding the program assigns (`=`, a
 compound or logical assignment, `++`, a destructuring or `for … of` target,
 in any function, where no inner scope binds the name) is not the function or
 class it is initialised with: no component, hook, utility or class body,
