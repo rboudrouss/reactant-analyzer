@@ -324,7 +324,11 @@ function load(source, clock) {
     if (id === "react-dom") return require("react-dom");
     if (id === "react-dom/client") return ReactDOMClient;
     if (id === "ext") return ext;
-    if (packageOf(id)) return library(id);
+    const pkg = packageOf(id);
+    if (pkg) {
+      run.packages.add(pkg);
+      return library(id);
+    }
     if (id.startsWith("./")) {
       const base = id.slice(2);
       const name = [base, `${base}.tsx`, `${base}.ts`].find((n) => files.has(n));
@@ -336,6 +340,14 @@ function load(source, clock) {
 }
 
 /**
+ * One turn of the event loop. React's update-depth error thrown under a library's `async`
+ * function (SWR's `mutate`) rejects that function's promise, and Node reports the rejection
+ * (`reportUncaught`) only once the microtask queue has drained: the turn lets it in while the
+ * run is still live, before its verdict is read.
+ */
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
  * Renders `root` (default `App`) from `source` and returns the verdict:
  * `loop` (React stopped it, or it rendered past the budget without time
  * advancing), `perpetual` (it kept re-arming timers past the timer budget),
@@ -344,10 +356,36 @@ function load(source, clock) {
  */
 export async function runProgram(source, { root = "App" } = {}) {
   const clock = virtualClock();
+  const restoreTimers = installTimers(clock.api);
+  try {
+    return await runOn(clock, source, root);
+  } finally {
+    restoreTimers();
+  }
+}
+
+/**
+ * The timer functions a library reaches through the global scope, at each call: TanStack
+ * Query notifies its observers through `setTimeout(cb, 0)` (query-core 5.99.0
+ * `build/modern/timeoutManager.js:4-13,62-64`, `notifyManager.js:2,13`). While a program
+ * runs they are its virtual clock, as the program's own are, and the real ones are back once
+ * it is unmounted. Code that kept the real ones from its load (React's scheduler) keeps them.
+ */
+const GLOBAL_TIMERS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval"];
+
+function installTimers(api) {
+  const real = GLOBAL_TIMERS.map((name) => [name, globalThis[name]]);
+  for (const name of GLOBAL_TIMERS) globalThis[name] = api[name];
+  return () => {
+    for (const [name, fn] of real) globalThis[name] = fn;
+  };
+}
+
+async function runOn(clock, source, root) {
   const warnings = [];
   runs += 1;
   const errors = [];
-  run = { renders: {}, total: 0, step: 0, stepRenders: {}, errors };
+  run = { renders: {}, total: 0, step: 0, stepRenders: {}, errors, packages: new Set() };
 
   const origError = console.error;
   const origWarn = console.warn;
@@ -358,7 +396,8 @@ export async function runProgram(source, { root = "App" } = {}) {
     console.error = origError;
     console.warn = origWarn;
     const inLoop = verdict === "loop" ? Object.keys(run.stepRenders).filter((k) => run.stepRenders[k] >= IN_LOOP).sort() : [];
-    const out = { verdict, via, renders: run.renders, total: run.total, inLoop, warnings: summarizeWarnings(warnings) };
+    const packages = [...run.packages];
+    const out = { verdict, via, renders: run.renders, total: run.total, inLoop, warnings: summarizeWarnings(warnings), packages };
     run = null;
     return out;
   };
@@ -396,6 +435,7 @@ export async function runProgram(source, { root = "App" } = {}) {
     } catch (e) {
       errors.push(e);
     }
+    await turn();
     let fired = 0;
     for (;;) {
       const v = verdictFromState();
@@ -410,6 +450,7 @@ export async function runProgram(source, { root = "App" } = {}) {
       } catch (e) {
         errors.push(e);
       }
+      await turn();
     }
     return finish("converges", null);
   } finally {
