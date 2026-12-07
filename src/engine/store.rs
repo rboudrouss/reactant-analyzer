@@ -30,6 +30,7 @@ use crate::ir::{
     cfg::CFG,
     expr::{Expr, MarkerVal, Prim, SummaryValue},
     stmt::{MemberKey, Stmt},
+    types::Var,
 };
 
 /// The store: one slot for every library store and the URL.
@@ -67,6 +68,20 @@ const ELEMENTS: &[&str] = &["Navigate", "Redirect"];
 /// What a name may be bound to where a call is read: every right-hand side
 /// the caller's scopes give it.
 pub(crate) type Bound<'e, 'b> = &'b dyn Fn(&str) -> Vec<&'e Expr>;
+
+/// The outermost scope a mover's name is read in, for a component whose
+/// render is `render`: what the render binds, and the package imports a
+/// summary names a store writer (`exports`, #499).
+pub(crate) fn bindings<'e>(
+    render: &'e CFG,
+    exports: &'e HashMap<Var, Expr>,
+) -> HashMap<&'e str, Vec<&'e Expr>> {
+    let mut out = local_bindings(render);
+    for (name, value) in exports {
+        out.entry(name.as_str()).or_default().push(value);
+    }
+    out
+}
 
 /// The first member read off the root name of the path `e`
 /// (`window.location.href` → `location`).

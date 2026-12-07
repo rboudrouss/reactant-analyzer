@@ -648,7 +648,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             Some((h.label(), program.contexts.cell(id)?))
         })
         .collect();
-    let (module_names, package_names) = {
+    let (module_names, package_names, store_exports) = {
         let spliced = inline_regions
             .render
             .iter()
@@ -662,6 +662,16 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             .chain(classes)
             .chain(made);
         let mut names = program.modules.names(files.clone(), &declared);
+        // The package exports a summary names, as the store's movers read
+        // them (#499).
+        let store_exports: HashMap<Var, Expr> = program
+            .modules
+            .package_imports(files.clone())
+            .filter_map(|(local, package, name)| {
+                let value = config.summary_registry.export(package, name)?;
+                Some((local.clone(), Expr::SummaryVal(value.clone())))
+            })
+            .collect();
         let packages = program.modules.packages(files, &declared);
         // A free name a splice renamed is the binding of its body's file
         // (#354).
@@ -670,7 +680,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 names.entry(name).or_default().push(anchor);
             }
         }
-        (names, packages)
+        (names, packages, store_exports)
     };
     let query = FixpointCtx {
         callbacks: &callback_bodies,
@@ -1184,6 +1194,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         hooks: hooks_clone,
         hook_provenance,
         reads_store,
+        store_exports,
         slot_writers: Vec::new(),
         slot_seeds: Vec::new(),
         registrations: Vec::new(),
@@ -1334,6 +1345,7 @@ fn compute_relations(
         dispatches,
         &listeners,
         &result.module_consts,
+        &result.store_exports,
     );
     // The seed relation rides the same slice: it folds `slot_writers` rows and
     // the effects' declared deps, so it must come after both (#106, ADR-031).

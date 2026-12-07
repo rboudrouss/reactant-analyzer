@@ -462,7 +462,8 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   mounted: an effect loop there may now be an Error (#494).
 - A library's own mutator wrote nothing: an effect on `useSWR`'s `data` that calls its `mutate`
   looped in React through the cache under "no issues found". The registry now names the mutators
-  of SWR (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRConfig`, `useSWRMutation`),
+  of SWR (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRConfig`, `useSWRMutation`, and
+  the package's own `mutate` under any import name),
   TanStack Query (the `QueryClient`'s cache writes, a query's `refetch`, a mutation's `mutate`),
   jotai's setters and `useStore().set`, react-redux's `dispatch`: a call of one outside a handler
   writes the library

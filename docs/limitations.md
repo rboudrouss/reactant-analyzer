@@ -304,7 +304,8 @@ that writes it (see *Cross-file limits*).
   summary names a store writer, under any name the bindings reach — a navigator
   (`useNavigate()`'s result, `router.push`/`replace`, the setter of react-router's
   `useSearchParams` tuple) or a library's mutator (SWR's `mutate` off `useSWR`,
-  `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`;
+  `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`, and the
+  package's own `mutate` export, read off the file's named imports;
   TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
   `mutate`, `mutateAsync` and `reset`; jotai's `useAtom` setter, `useSetAtom` and
   `useStore().set`; react-redux's `useDispatch()`) — `history.*`, `location.assign`, a write to
@@ -317,8 +318,10 @@ that writes it (see *Cross-file limits*).
   [#499](https://github.com/rboudrouss/reactant-analyzer/issues/499); a write its own guard stops
   (`if (!data) mutate(x)`) or one of an equal value keeps the Warning, since a store write is
   never killed. Assumed: any other call the analysis cannot see into does not write the store — a
-  zustand store's `setState` and actions, a mutator re-exported through a program file, a
-  package's function that calls one — and neither does a router object handed down as a
+  zustand store's `setState` and actions (its `useStore` hook is unknown, an Info that withholds
+  the green tick), Apollo's client and hooks (unknown too), a mutator read off a namespace import
+  (`import * as swr from "swr"`) or re-exported through a program file, a package's function
+  that calls one — and neither does a router object handed down as a
   prop; the convergence proof reads a held value as holding still across the loop when no body
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through

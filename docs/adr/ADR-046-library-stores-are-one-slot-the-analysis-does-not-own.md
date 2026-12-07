@@ -53,6 +53,15 @@ proofs read a component's props as holding across a store write, as they did bef
 a node. Which unseen callees to read as writers is the precision question of #296 and is left to a
 later decision.
 
+Amended by #499: a library's own mutators are no unseen callees. The registry names them, as it
+names a navigator (`SummaryValue::StoreWriter`, which `Navigator` became): members of SWR's,
+TanStack Query's and jotai's hook results, react-redux's `useDispatch()`, and a package export
+(SWR's `mutate`), each cited from the library's source; `store::call_writes` reads them through
+the same bindings. The registry also names the hooks that subscribe their component to the store
+(`useSWR`, TanStack's queries, jotai's `useAtomValue`, …): a write of the store re-renders that
+component as it does one whose render reads a held value. The assumption above now covers every
+callee no summary names.
+
 ## Alternatives refused
 
 - **One node per library.** Stores are not independent: a navigation moves an SWR key computed

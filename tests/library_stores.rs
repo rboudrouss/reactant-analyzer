@@ -520,6 +520,81 @@ fn a_child_kept_mounted_that_writes_a_library_store_on_mount_stays_silent() {
     );
 }
 
+/// The `infinite-loop` rows, `rule:severity`, of the program `src` run
+/// through the binary: a package's export is read off the file's imports,
+/// which only a run of the whole pipeline collects.
+fn binary_loops(src: &str) -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "reactant-stores-{}-{}",
+        std::process::id(),
+        src.len() as u64 * 31 + src.bytes().map(u64::from).sum::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.tsx"), src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reactant"))
+        .arg(&dir)
+        .args([
+            "--config",
+            "tests/fixtures/all-rules.json",
+            "--format",
+            "json",
+            "--fail-on",
+            "never",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run reactant binary");
+    std::fs::remove_dir_all(&dir).ok();
+    let doc: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("JSON");
+    doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["rule"] == "infinite-loop")
+        .map(|d| {
+            format!(
+                "{}:{}",
+                d["rule"].as_str().unwrap(),
+                d["severity"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+/// SWR's own `mutate` export writes the cache the hook reads, under any
+/// import name; called from a click it is a user event's write (#499).
+#[test]
+fn the_package_mutate_export_writes_the_store() {
+    for (import, call) in [
+        ("{ mutate }", "mutate"),
+        ("{ mutate as revalidate }", "revalidate"),
+    ] {
+        let found = binary_loops(&format!(
+            r#"
+            import {{ useEffect }} from "react";
+            import useSWR, {import} from "swr";
+            export function Page() {{
+              const {{ data }} = useSWR("/k", null);
+              useEffect(() => {{ {call}("/k", {{ on: Math.random() }}, false); }}, [data]);
+              return <main>{{String(data)}}</main>;
+            }}
+            "#
+        ));
+        assert_eq!(found, vec!["infinite-loop:warning"], "{import}");
+    }
+    let found = binary_loops(
+        r#"
+        import useSWR, { mutate } from "swr";
+        export function Page() {
+          const { data } = useSWR("/k", null);
+          return <button onClick={() => mutate("/k", { on: Math.random() }, false)}>{String(data)}</button>;
+        }
+        "#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
 /// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
 /// so does a write of a value deep-equal to the cached one; a store write is
 /// never killed (ADR-046), so both keep the Warning: a tolerated false

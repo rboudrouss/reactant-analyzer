@@ -244,6 +244,10 @@ pub struct AnalysisResult<D: AbstractDomain> {
     /// store (ADR-046, [`crate::registry::HookSummary::reads_store`]): a
     /// write of the store re-renders it.
     pub reads_store: bool,
+    /// The package imports the component's code reads that a summary names
+    /// a store writer (`import { mutate } from "swr"`), each bound to that
+    /// summary: the outermost scope a mover's name is resolved in.
+    pub store_exports: HashMap<Var, Expr>,
     /// The slot → writers relation (ADR-027 §1): one row per (region,
     /// alias-resolved setter variable, sync-vs-nested) with a witness span,
     /// `region` lexical-exact and `phase` a MAY verdict (⊤ = `Unknown`).

@@ -218,6 +218,7 @@ pub fn collect_module_facts(
     // another file counts where that name is such an alias, which the module
     // scope knows ([`crate::engine::ModuleScope`]).
     let packages = package_imports(program, file, resolver);
+    let package_imports = package_bindings(program, file, resolver);
     let package_aliases = package_aliases(program, &packages);
     let own: Vec<String> = packages.iter().chain(&package_aliases).cloned().collect();
     let roots: Vec<String> = own
@@ -251,6 +252,7 @@ pub fn collect_module_facts(
         import_installs,
         imported,
         packages,
+        package_imports,
         package_aliases,
         globals_shadowed: globals_shadowed(program),
     }
@@ -991,6 +993,22 @@ pub(crate) fn package_imports(
     file: &Path,
     resolver: &dyn ImportResolver,
 ) -> Vec<String> {
+    let mut out: Vec<String> = package_bindings(program, file, resolver)
+        .into_iter()
+        .map(|(local, _, _)| local)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// [`package_imports`], each with its specifier and the name the package
+/// exports it under: `default` for a default import, `*` for a namespace.
+pub(crate) fn package_bindings(
+    program: &Program,
+    file: &Path,
+    resolver: &dyn ImportResolver,
+) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     for stmt in &program.body {
         let Statement::ImportDeclaration(decl) = stmt else {
@@ -1005,18 +1023,23 @@ pub(crate) fn package_imports(
         if resolver.resolve(file, decl.source.value.as_str()).is_some() {
             continue;
         }
+        let source = decl.source.value.to_string();
         for spec in specifiers {
-            let local = match spec {
+            let (local, exported) = match spec {
                 ImportDeclarationSpecifier::ImportSpecifier(s) => {
                     if s.import_kind != ImportOrExportKind::Value {
                         continue;
                     }
-                    &s.local.name
+                    (&s.local.name, s.imported.name().to_string())
                 }
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => &s.local.name,
-                ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => &s.local.name,
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                    (&s.local.name, "default".to_string())
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                    (&s.local.name, "*".to_string())
+                }
             };
-            out.push(local.to_string());
+            out.push((local.to_string(), source.clone(), exported));
         }
     }
     out.sort();
@@ -2159,5 +2182,27 @@ mod tests {
     fn edges_are_deduped_in_first_seen_order() {
         let f = facts_of("import { a } from \"./x\";\nimport { b } from \"./x\";");
         assert_eq!(f.imports.len(), 1);
+    }
+
+    /// A package import keeps where it comes from: the specifier and the
+    /// name the package exports it under (#499). A program file's does not
+    /// count, nor a type.
+    #[test]
+    fn a_package_import_keeps_its_specifier_and_exported_name() {
+        let f = facts_of(
+            "import useSWR, { mutate as m, type Key } from \"swr\";\n\
+             import * as S from \"swr/infinite\";\n\
+             import { mutate } from \"./x\";",
+        );
+        let own = |l: &str, s: &str, n: &str| (l.to_string(), s.to_string(), n.to_string());
+        assert_eq!(
+            f.package_imports,
+            vec![
+                own("S", "swr/infinite", "*"),
+                own("m", "swr", "mutate"),
+                own("useSWR", "swr", "default"),
+            ]
+        );
+        assert_eq!(f.packages, vec!["S", "m", "useSWR"]);
     }
 }

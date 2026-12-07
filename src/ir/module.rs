@@ -60,6 +60,10 @@ pub struct ModuleFacts {
     /// the resolver maps to no file — a package's code, as #389 reads a JSX
     /// name imported so ([`crate::engine::Handover`]).
     pub packages: Vec<String>,
+    /// The same imports with where they come from: `(local name, specifier,
+    /// the name the package exports it under)`, `default` for a default
+    /// import and `*` for a namespace (#499).
+    pub package_imports: Vec<(String, String, String)>,
     /// The first write of the module whose receiver is rooted at one of its
     /// package imports and that may install code there (`None`: none): a
     /// write that may make program code part of a package's export

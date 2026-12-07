@@ -39,6 +39,9 @@ pub struct ModuleScope {
     /// Per analysed file: the names it imports from a package
     /// ([`crate::ir::ModuleFacts::packages`]).
     packages: HashMap<PathBuf, std::collections::HashSet<Var>>,
+    /// Per analysed file: its package imports with their specifier and
+    /// exported name ([`crate::ir::ModuleFacts::package_imports`]).
+    package_imports: HashMap<PathBuf, Vec<(Var, String, String)>>,
     /// Per analysed file: the names it binds to a module `const` aliasing a
     /// package's member, its own ([`crate::ir::ModuleFacts::package_aliases`])
     /// or one it imports, through any barrel, from the file that declares it
@@ -78,6 +81,7 @@ impl ModuleScope {
         }
         let mut files = HashMap::new();
         let mut packages = HashMap::new();
+        let mut package_imports = HashMap::new();
         let mut install = None;
         let mut globals_shadowed = std::collections::HashSet::new();
         let mut aliases = HashMap::new();
@@ -93,6 +97,7 @@ impl ModuleScope {
                 continue;
             };
             packages.insert(path.clone(), facts.packages.iter().cloned().collect());
+            package_imports.insert(path.clone(), facts.package_imports.clone());
             globals_shadowed.extend(facts.globals_shadowed.iter().cloned());
             let mut own: std::collections::HashSet<Var> =
                 facts.package_aliases.iter().cloned().collect();
@@ -131,6 +136,7 @@ impl ModuleScope {
             files,
             consts: HashMap::new(),
             packages,
+            package_imports,
             aliases,
             install,
             globals_shadowed,
@@ -195,6 +201,20 @@ impl ModuleScope {
             .filter(|name| !declared.contains(*name) && !bound(name))
             .cloned()
             .collect()
+    }
+
+    /// Every package import of `files`: `(local name, specifier, exported
+    /// name)`. No name is left out for a binding that shadows it somewhere:
+    /// a reader that claims what the package's export does fails closed by
+    /// claiming it wherever the name may be the import.
+    pub fn package_imports<'p>(
+        &self,
+        files: impl IntoIterator<Item = &'p Path>,
+    ) -> impl Iterator<Item = &(Var, String, String)> {
+        files
+            .into_iter()
+            .filter_map(|f| self.package_imports.get(f))
+            .flatten()
     }
 
     /// This scope, with every file's module `const`s

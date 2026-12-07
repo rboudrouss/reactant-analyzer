@@ -65,13 +65,28 @@ type SummaryKey = (Option<String>, String);
 /// Lookup: `(package, name)` exact match first, then `(None, name)` fallback.
 pub struct SummaryRegistry {
     summaries: HashMap<SummaryKey, Box<dyn HookSummary>>,
+    /// What a package's export is, by `(package, exported name)`, where a
+    /// summary says: a store writer the package hands out outright (#499).
+    exports: HashMap<(String, String), SummaryValue>,
 }
 
 impl SummaryRegistry {
     pub fn new() -> Self {
         SummaryRegistry {
             summaries: HashMap::new(),
+            exports: HashMap::new(),
         }
+    }
+
+    /// Record that `package`'s export `name` is `value`.
+    pub fn register_export(&mut self, package: &str, name: &str, value: SummaryValue) {
+        self.exports
+            .insert((package.to_string(), name.to_string()), value);
+    }
+
+    /// What `package`'s export `name` is, if a summary says.
+    pub fn export(&self, package: &str, name: &str) -> Option<&SummaryValue> {
+        self.exports.get(&(package.to_string(), name.to_string()))
     }
 
     /// Pre-populate with common TanStack Query, React Router and Next.js
@@ -151,6 +166,10 @@ impl SummaryRegistry {
         ] {
             r.register_for_package(pkg, Box::new(ShapeSummary(hook, SWR_MEMBERS)));
         }
+        // The package's own `mutate` is the default cache's
+        // `internalMutate` bound to it (`config-context…mjs:398`, `:488`,
+        // exported from `dist/index/index.mjs:4`).
+        r.register_export("swr", "mutate", SummaryValue::StoreWriter { stable: true });
         r.register_for_package(
             "swr/infinite",
             Box::new(ShapeSummary("useSWRInfinite", SWR_INFINITE_MEMBERS)),
