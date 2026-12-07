@@ -644,12 +644,12 @@ or does not follow included — says so instead of the tick (#394, #480):
 
 ```
 ⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 1 limit(s),
-   1 setter(s) handed to code the analysis does not follow (1 site(s)); rerun with --info
+   1 setter(s) reached by code the analysis does not follow (1 site(s)); rerun with --info
    to list them (--warn-unfollowed-hand-overs shows the ones in program code as warnings).
 ```
 
 With findings shown, the line under the summary counts what `--info` would
-add: `   2 setter(s) handed to code the analysis does not follow (2 site(s), 1 of
+add: `   2 setter(s) reached by code the analysis does not follow (2 site(s), 1 of
 them in package code) are not shown, rerun with --info to list them`.
 
 #### Hand-overs to code the analysis does not see or follow
@@ -670,7 +670,9 @@ fix. `--warn-unfollowed-hand-overs` (config: `warnUnfollowedHandOvers`) shows
 the second kind as Warnings, which `--fail-on warning` then fails on; the
 first kind stays an Info, and the output says that the option is on. An
 effect that loops through such a callee is still an `infinite-loop` Warning
-whatever the option says. The JSON summary counts both kinds
+whatever the option says. A dispatching call (`ref.current.focus()`) that sits
+in such code, whose listeners call a setter, is a row of the same kind at the
+same level (#507); one the render itself makes stays a Warning. The JSON summary counts both kinds
 (`hidden_hand_overs`) and, of them, the package ones
 (`hidden_package_hand_overs`).
 

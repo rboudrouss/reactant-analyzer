@@ -149,15 +149,10 @@ fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
                 }
             }
         }
-        let package = row.handed_to == Some(Handover::Package);
+        let warned = row.severity() == crate::rules::Severity::Warning;
         row.message = match (&row.dispatch, row.handed_to) {
-            (Some(at), _) => dispatch_message(at, &row.setters, package),
-            (None, Some(to)) => hand_over_message(
-                &row.setters,
-                component,
-                to,
-                row.severity() == crate::rules::Severity::Warning,
-            ),
+            (Some(at), to) => dispatch_message(at, &row.setters, to, warned),
+            (None, Some(to)) => hand_over_message(&row.setters, component, to, warned),
             (None, None) => row.message,
         };
         out.push(row);
@@ -168,9 +163,10 @@ fn group_hand_overs(rows: Vec<Diagnostic>, component: &str) -> Vec<Diagnostic> {
 /// The row of a write a listener makes when a dispatching call of the
 /// render runs it (#407): the call's row, at the call, carrying the setter
 /// (`group_hand_overs` makes one row of a call's writes). Never an Error:
-/// the dispatch may reach none of the listeners. Info when the call sits in
-/// code handed to a package's code, which runs it at a time nothing knows
-/// (#401's rule for a hand-over to package code); a Warning otherwise.
+/// the dispatch may reach none of the listeners. A call that sits in code
+/// handed to a callee the analysis does not see or follow states the same
+/// ignorance as a setter hand-over, and takes its level (#401, #480, #507):
+/// the one [`row`] decides. A call the render makes is a Warning.
 fn dispatch_row(
     ctx: &RuleCtx,
     w: &SlotWriter,
@@ -186,21 +182,18 @@ fn dispatch_row(
         through: wording.through.clone(),
     };
     let unknown = w.phase == WriterPhase::Unknown;
-    let package = unknown && w.handover == Handover::Package;
     let rule = hand_over_rule(&setter);
     let dispatch = crate::rules::DispatchRef {
         call: at.spelled(ctx.source_names()),
         unknown,
     };
-    let message = dispatch_message(&dispatch, std::slice::from_ref(&setter), package);
-    let mut d = match package {
-        true => Diagnostic::info(rule, message),
-        false => Diagnostic::warn(rule, message),
-    }
-    .with_setter(setter);
-    if unknown {
-        d = d.with_handed_to(w.handover);
-    }
+    let warned = is_warned(w.handover, ctx);
+    let handover = unknown.then_some(w.handover);
+    let message = dispatch_message(&dispatch, std::slice::from_ref(&setter), handover, warned);
+    let mut d = match handover {
+        Some(to) => hand_over_row(rule, setter, to, warned, message),
+        None => Diagnostic::warn(rule, message).with_setter(setter),
+    };
     d = match w.owner {
         None => d.with_label(w.slot),
         Some(_) => d.with_var(w.setter.clone()),
@@ -222,13 +215,17 @@ fn dispatch_row(
 /// The wording of a dispatch row (#407): the call fires events, which run
 /// the listeners they may reach, whose writes these setters are — in the
 /// render, or, for a call in code handed to a callee with no timing
-/// summary, at whatever time that code runs it (`package`: package code).
-/// It names no component: the row is the call's, through every component it
-/// is reported through ([`crate::driver::locations`]).
+/// summary, at whatever time that code runs it. `handover` says whose code
+/// that is and `warned` whether the row is a Warning, which keeps the
+/// sentence of a callee with no timing summary for the program's, as
+/// [`hand_over_message`] does. It names no component: the row is the call's,
+/// through every component it is reported through
+/// ([`crate::driver::locations`]).
 pub(crate) fn dispatch_message(
     at: &crate::rules::DispatchRef,
     setters: &[SetterRef],
-    package: bool,
+    handover: Option<Handover>,
+    warned: bool,
 ) -> String {
     let parents = setters.first().is_some_and(|s| s.parent.is_some());
     let shared = {
@@ -267,20 +264,21 @@ pub(crate) fn dispatch_message(
         ),
         (true, _) => "the render re-renders their components on every render".to_string(),
     };
-    match (at.unknown, package) {
-        (false, _) => format!(
+    match at.unknown {
+        false => format!(
             "this `{}` fires events during render, and the listeners they may reach call \
              {what}: {renders}",
             at.call
         ),
-        (true, pkg) => format!(
+        true => format!(
             "this `{}` sits in code handed to {}, and the listeners its events may reach \
              call {what}. If that code runs it during render, {renders}; if it runs it only \
              from event handlers, there is nothing to fix",
             at.call,
-            match pkg {
-                true => "package code the analysis does not see",
-                false => "a callee with no timing summary",
+            match (handover, warned) {
+                (Some(Handover::Package), _) => "package code the analysis does not see",
+                (_, true) => "a callee with no timing summary",
+                (_, false) => "code of the program the analysis does not follow",
             }
         ),
     }
@@ -831,15 +829,32 @@ fn row<E>(
     warned: bool,
     message: String,
 ) -> Diagnostic {
-    let d = match (proof, &handed) {
-        (Some(proof), _) => Diagnostic::error(rule, proof, message),
-        (None, Some(_)) if !warned => Diagnostic::info(rule, message),
-        (None, _) => Diagnostic::warn(rule, message),
-    };
-    match handed {
-        Some(setter) => d.with_setter(setter).with_handed_to(handover),
-        None => d,
+    match (proof, handed) {
+        (Some(proof), None) => Diagnostic::error(rule, proof, message),
+        (Some(proof), Some(setter)) => Diagnostic::error(rule, proof, message)
+            .with_setter(setter)
+            .with_handed_to(handover),
+        (None, Some(setter)) => hand_over_row(rule, setter, handover, warned, message),
+        (None, None) => Diagnostic::warn(rule, message),
     }
+}
+
+/// A row of `setter` handed, or whose dispatching call sits in code handed,
+/// to code of `handover`: where a hand-over's level is decided, whichever
+/// claim it carries (#480, #507). An Info, or a Warning when `warned`.
+fn hand_over_row(
+    rule: &'static str,
+    setter: SetterRef,
+    handover: Handover,
+    warned: bool,
+    message: String,
+) -> Diagnostic {
+    match warned {
+        false => Diagnostic::info(rule, message),
+        true => Diagnostic::warn(rule, message),
+    }
+    .with_setter(setter)
+    .with_handed_to(handover)
 }
 
 /// The rule a hand-over row of `setter` belongs to: a parent's setter is

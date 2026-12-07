@@ -145,7 +145,8 @@ shrinks back to one file and no `ext` was not caused by either.
   on the wrong one would otherwise hide the missing one. The disclosure is a
   *hand-over row*: an Info of `setter-in-render` or `cross-setter-in-render`
   that carries `setters` (a setter handed to code the analysis does not see, a
-  package's, or does not follow, the program's, which may run it during render;
+  package's, or does not follow, the program's, which may run it during render,
+  or a dispatching call that sits in such code, whose listeners write them;
   the analyzer runs with `--info`, so the row is in the report). **Under
   `--warn-unfollowed-hand-overs` a hand-over to the program's code is a
   Warning, a loop claim like any other**: the oracle reads every program twice,
