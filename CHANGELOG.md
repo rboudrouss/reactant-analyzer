@@ -467,7 +467,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   jotai's setters and `useStore().set`, react-redux's `dispatch`: a call of one outside a handler
   writes the library
   store, and an effect that re-runs on the library's value and calls it is a possible loop, a
-  Warning (#499).
+  Warning. A component that calls one of these libraries' reading hooks (`useSWR`, `useQuery`,
+  `useMutation`, `useAtomValue`, …) re-renders on a write of the store, so a child it remounts on
+  the library's value whose mount-only effect writes the store is a possible loop too (#499).
 
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or

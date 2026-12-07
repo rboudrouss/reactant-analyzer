@@ -307,11 +307,13 @@ that writes it (see *Cross-file limits*).
   `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`;
   TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
   `mutate`, `mutateAsync` and `reset`; jotai's `useAtom` setter, `useSetAtom` and
-  `useStore().set`; react-redux's
-  `useDispatch()`) — `history.*`, `location.assign`, a write to `location`, a bare
-  `navigate()`/`redirect()`, a `<Navigate/>`. An effect on a held value that navigates, or on a
-  library's value that calls its mutator, is a possible loop, a Warning, never an Error
-  [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298),
+  `useStore().set`; react-redux's `useDispatch()`) — `history.*`, `location.assign`, a write to
+  `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. A component whose render reads a
+  held value, or calls a library hook that reads the store (`useSWR` and its variants, TanStack's
+  queries, `useMutation`, `useIsFetching`, `useIsMutating`, jotai's `useAtom` and
+  `useAtomValue`), re-renders on a write of it and hands its children new props. An effect on a
+  held value that navigates, or on a library's value that calls its mutator, is a possible loop,
+  a Warning, never an Error [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298),
   [#499](https://github.com/rboudrouss/reactant-analyzer/issues/499); a write its own guard stops
   (`if (!data) mutate(x)`) or one of an equal value keeps the Warning, since a store write is
   never killed. Assumed: any other call the analysis cannot see into does not write the store — a
@@ -321,8 +323,11 @@ that writes it (see *Cross-file limits*).
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
   the store and a render alone (`navigate(…)` in a render body, no effect), outside the churn graph
-  like `setter-in-render`'s; and a store write's effect on a child's props in the convergence and
-  mount proofs, which read the props as holding across it.
+  like `setter-in-render`'s; a store write's effect on a child's props in the convergence and
+  mount proofs, which read the props as holding across it; and a writer spelled through another
+  component's names inside a closure it hands down (`const flip = () => mutate(…)` called by a
+  child's effect): a name resolves only in the bodies on the calling component's walk
+  [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508).
 - It also assumes a `useMemo` or `useCallback` with an exact deps list over held values hands back
   its cached value. React documents the cache as a performance hint, not a guarantee: a React that
   dropped it would recompute a fresh value the proof reads as held

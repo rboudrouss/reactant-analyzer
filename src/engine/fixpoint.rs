@@ -328,6 +328,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     }
 
     // Expand Custom entries before seeding so inlined State entries are seeded.
+    let mut reads_store = false;
     expand_custom_hooks(
         &mut hooks,
         &mut hook_provenance,
@@ -338,6 +339,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         &mut inline_regions,
         &mut splice_salt,
         &mut spliced,
+        &mut reads_store,
     );
 
     // Every `new` of a class a module of the program defines runs its
@@ -1181,6 +1183,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         render_cfg,
         hooks: hooks_clone,
         hook_provenance,
+        reads_store,
         slot_writers: Vec::new(),
         slot_seeds: Vec::new(),
         registrations: Vec::new(),
@@ -2045,7 +2048,8 @@ impl<K: Clone> Ancestry<K> {
 /// skipped (cut to ⊤) only when its ancestry holds the hook it resolves to:
 /// two files' hooks of one name are two hooks (a hook wrapping another
 /// file's `useStore`, zustand's `useStore = create(…)` running its file's
-/// `useStore`, #383).
+/// `useStore`, #383). `reads_store` is set when a summary it applies says
+/// its hook subscribes the component to the store.
 #[allow(clippy::too_many_arguments)]
 fn expand_custom_hooks(
     hooks: &mut Vec<HookEntry>,
@@ -2057,6 +2061,7 @@ fn expand_custom_hooks(
     regions: &mut crate::engine::setters::InlineRegions,
     salt: &mut SpliceIds,
     names: &mut SplicedNames,
+    reads_store: &mut bool,
 ) {
     let Some(reg) = hook_registry else {
         return;
@@ -2109,6 +2114,7 @@ fn expand_custom_hooks(
             // Call summarize() to get the abstract return value and patch the
             // render_cfg binding so the fixpoint sees the right abstraction.
             if let Some(summary) = config.summary_registry.get(&name, import_source.as_deref()) {
+                *reads_store |= summary.reads_store();
                 // A per-member contract needs an allocation site of its own —
                 // one per call, so two `useForm()`s are two objects. Drawn
                 // from the component's splice cursor, the same supply a graft

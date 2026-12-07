@@ -454,6 +454,72 @@ fn a_library_mutator_in_a_handler_or_a_mount_only_effect_stays_silent() {
     }
 }
 
+/// A parent that reads a library's value re-renders on every write of its
+/// store, so a child it remounts on that value, whose mount-only effect
+/// writes the store, mounts again after each write: a ping-pong React loops
+/// on (`scratch/S68/cases/ping-pong-*`). Reading the parent as subscribed to
+/// the store is what moves the child's props with it.
+#[test]
+fn a_child_remounted_on_a_library_value_that_writes_it_on_mount_loops() {
+    let result = analyze(
+        r#"
+        import { useEffect } from "react";
+        import { atom, useAtomValue, useSetAtom } from "jotai";
+        const a = atom(0);
+        function A() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <i />; }
+        function B() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <b />; }
+        export function App() {
+          const v = useAtomValue(a);
+          return <main>{v % 2 === 0 ? <A /> : <B />}</main>;
+        }
+        "#,
+    );
+    for c in ["A", "B"] {
+        let found = loops(&result, c);
+        assert!(
+            found
+                .iter()
+                .any(|(r, s, _)| r == "infinite-loop" && *s == Severity::Warning),
+            "{c}: {found:?}"
+        );
+    }
+    assert_store_loop(
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        function A() {
+          const { mutate } = useSWR("/k", null);
+          useEffect(() => { mutate((d: any) => ({ on: !d?.on }), { revalidate: false }); }, []);
+          return <i />;
+        }
+        export function App() {
+          const { data } = useSWR("/k", null);
+          return <main>{data?.on ? <A key="x" /> : <A key="y" />}</main>;
+        }
+        "#,
+        "A",
+    );
+}
+
+/// The same child kept mounted writes once: React settles, and so does the
+/// analysis.
+#[test]
+fn a_child_kept_mounted_that_writes_a_library_store_on_mount_stays_silent() {
+    assert_silent(
+        r#"
+        import { useEffect } from "react";
+        import { atom, useAtomValue, useSetAtom } from "jotai";
+        const a = atom(0);
+        function A() { const set = useSetAtom(a); useEffect(() => { set((c: number) => c + 1); }, []); return <i />; }
+        export function App() {
+          const v = useAtomValue(a);
+          return <main>{v}<A /></main>;
+        }
+        "#,
+        "A",
+    );
+}
+
 /// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
 /// so does a write of a value deep-equal to the cached one; a store write is
 /// never killed (ADR-046), so both keep the Warning: a tolerated false

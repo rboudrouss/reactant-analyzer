@@ -1168,12 +1168,13 @@ fn build_edges(
     // writes the store: otherwise nothing moves it.
     let store_written = moved.contains(&STORE_SLOT);
     let live = |t: &&EffectTrigger| store_written || t.slot != STORE_SLOT;
-    // The components whose render reads a held value: a write of the store
-    // re-renders them (ADR-046).
+    // The components whose render reads a held value, or calls a hook that
+    // subscribes it to the store: a write of the store re-renders them
+    // (ADR-046, #499).
     let subscribers: HashSet<ComponentId> = result
         .components
         .iter()
-        .filter(|(_, r)| reads_held(&r.render_cfg))
+        .filter(|(_, r)| r.reads_store || reads_held(&r.render_cfg))
         .map(|(&c, _)| c)
         .collect();
     // The props node `P_c` (#207), by its in-edges: every slot of an

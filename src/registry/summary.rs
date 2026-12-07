@@ -46,6 +46,13 @@ pub trait HookSummary: Send + Sync {
     fn writer(&self) -> Option<bool> {
         None
     }
+
+    /// The hook subscribes its component to the store (ADR-046): a write of
+    /// the store re-renders the component, which hands its children new
+    /// props, whatever its result reads as.
+    fn reads_store(&self) -> bool {
+        false
+    }
 }
 
 // ── SummaryRegistry ───────────────────────────────────────────────────────────
@@ -204,7 +211,23 @@ impl SummaryRegistry {
         // only that the hook is *known*, which is what separates a deliberate
         // imprecision from `analysis-limit/unknown-hook`.
         r.register_many_for_package("use-debounce", USE_DEBOUNCE_HOOKS);
+        for (pkg, hooks) in STORE_HOOKS {
+            for &hook in *hooks {
+                r.subscribe(pkg, hook);
+            }
+        }
         r
+    }
+
+    /// Mark the registered hook `name` of `package` as subscribing its
+    /// component to the store ([`HookSummary::reads_store`]).
+    fn subscribe(&mut self, package: &str, name: &str) {
+        let key = (Some(package.to_string()), name.to_string());
+        let inner = self
+            .summaries
+            .remove(&key)
+            .expect("a store hook is registered before it subscribes");
+        self.summaries.insert(key, Box::new(Subscribed(inner)));
     }
 
     /// Register a hook summary scoped to a specific NPM package.
@@ -288,6 +311,31 @@ impl HookSummary for WriterSummary {
     }
     fn writer(&self) -> Option<bool> {
         Some(self.1)
+    }
+}
+
+/// A hook that subscribes its component to the store, read as `inner` says
+/// otherwise.
+struct Subscribed(Box<dyn HookSummary>);
+
+impl HookSummary for Subscribed {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn summarize(&self, args: &[StateValue]) -> StateValue {
+        self.0.summarize(args)
+    }
+    fn members(&self) -> &'static [(&'static str, SummaryValue)] {
+        self.0.members()
+    }
+    fn held_across_updates(&self) -> bool {
+        self.0.held_across_updates()
+    }
+    fn writer(&self) -> Option<bool> {
+        self.0.writer()
+    }
+    fn reads_store(&self) -> bool {
+        true
     }
 }
 
@@ -511,6 +559,41 @@ const TANSTACK_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
     ("mutate", WRITER),
     ("mutateAsync", WRITER),
     ("reset", WRITER),
+];
+
+/// The hooks that subscribe their component to their library's store, so
+/// that a write of it re-renders the component (#499). SWR 2.4.2: `useSWR`
+/// reads the cache through `useSyncExternalStore` (`dist/index/index.mjs:273`),
+/// and `useSWRImmutable`, `useSWRInfinite` and `useSWRMutation` are `useSWR`
+/// with a middleware (`dist/immutable/index.mjs:12`,
+/// `dist/infinite/index.mjs:108-173`, `dist/mutation/index.mjs:192`), the
+/// last one's `trigger` setting its own state (`:106-108`). TanStack Query
+/// 5.99.0: the queries through `useBaseQuery` (`build/modern/useBaseQuery.js:56-60`)
+/// or `useQueries` (`useQueries.js:59-61`), `useMutation` (`useMutation.js:23-25`),
+/// `useIsFetching` (`useIsFetching.js:10`), `useIsMutating` through
+/// `useMutationState` (`useMutationState.js:7-12`, `:29`). jotai 2.11.0:
+/// `useAtomValue` re-renders on `store.sub` (`esm/react.mjs:95-136`), and
+/// `useAtom` calls it (`:151-156`).
+const STORE_HOOKS: &[(&str, &[&str])] = &[
+    ("swr", &["useSWR"]),
+    ("swr/immutable", &["useSWRImmutable"]),
+    ("swr/infinite", &["useSWRInfinite"]),
+    ("swr/mutation", &["useSWRMutation"]),
+    (
+        "@tanstack/react-query",
+        &[
+            "useQuery",
+            "useSuspenseQuery",
+            "useInfiniteQuery",
+            "useSuspenseInfiniteQuery",
+            "useQueries",
+            "useSuspenseQueries",
+            "useMutation",
+            "useIsFetching",
+            "useIsMutating",
+        ],
+    ),
+    ("jotai", &["useAtom", "useAtomValue"]),
 ];
 
 // ── Known library hook lists ──────────────────────────────────────────────────
@@ -790,6 +873,41 @@ mod tests {
         assert_eq!(
             r.get("useDispatch", Some("react-redux")).unwrap().writer(),
             Some(false)
+        );
+    }
+
+    /// The hooks that read a library's store subscribe their component to
+    /// it, and keep their own reading; a hook that only hands out the store
+    /// or its writers does not.
+    #[test]
+    fn store_hooks_subscribe_their_component() {
+        let r = SummaryRegistry::new_with_common();
+        let tq = "@tanstack/react-query";
+        for (pkg, hook) in [
+            ("swr", "useSWR"),
+            ("swr/infinite", "useSWRInfinite"),
+            (tq, "useQuery"),
+            (tq, "useMutation"),
+            (tq, "useIsFetching"),
+            ("jotai", "useAtom"),
+            ("jotai", "useAtomValue"),
+        ] {
+            assert!(r.get(hook, Some(pkg)).unwrap().reads_store(), "{hook}");
+        }
+        for (pkg, hook) in [
+            ("swr", "useSWRConfig"),
+            (tq, "useQueryClient"),
+            ("jotai", "useSetAtom"),
+            ("jotai", "useStore"),
+            ("react-redux", "useDispatch"),
+        ] {
+            assert!(!r.get(hook, Some(pkg)).unwrap().reads_store(), "{hook}");
+        }
+        let swr = r.get("useSWR", Some("swr")).unwrap();
+        assert_eq!(swr.name(), "useSWR");
+        assert_eq!(
+            swr.members(),
+            &[("mutate", SummaryValue::StoreWriter { stable: true })]
         );
     }
 
