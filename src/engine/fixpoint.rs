@@ -328,6 +328,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     }
 
     // Expand Custom entries before seeding so inlined State entries are seeded.
+    let mut reads_store = false;
     expand_custom_hooks(
         &mut hooks,
         &mut hook_provenance,
@@ -338,6 +339,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         &mut inline_regions,
         &mut splice_salt,
         &mut spliced,
+        &mut reads_store,
     );
 
     // Every `new` of a class a module of the program defines runs its
@@ -666,7 +668,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             Some((h.label(), program.contexts.cell(id)?))
         })
         .collect();
-    let (module_names, package_names) = {
+    let (module_names, package_names, store_exports) = {
         let spliced = inline_regions
             .render
             .iter()
@@ -680,6 +682,16 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             .chain(classes)
             .chain(made);
         let mut names = program.modules.names(files.clone(), &declared);
+        // The package exports a summary names, as the store's movers read
+        // them (#499).
+        let store_exports: HashMap<Var, Expr> = program
+            .modules
+            .package_imports(files.clone())
+            .filter_map(|(local, package, name)| {
+                let value = config.summary_registry.export(package, name)?;
+                Some((local.clone(), Expr::SummaryVal(value.clone())))
+            })
+            .collect();
         let packages = program.modules.packages(files, &declared);
         // A free name a splice renamed is the binding of its body's file
         // (#354).
@@ -688,7 +700,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 names.entry(name).or_default().push(anchor);
             }
         }
-        (names, packages)
+        (names, packages, store_exports)
     };
     let query = FixpointCtx {
         callbacks: &callback_bodies,
@@ -1201,6 +1213,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         render_cfg,
         hooks: hooks_clone,
         hook_provenance,
+        reads_store,
+        store_exports,
         slot_writers: Vec::new(),
         slot_seeds: Vec::new(),
         registrations: Vec::new(),
@@ -1351,6 +1365,7 @@ fn compute_relations(
         dispatches,
         &listeners,
         &result.module_consts,
+        &result.store_exports,
     );
     // The seed relation rides the same slice: it folds `slot_writers` rows and
     // the effects' declared deps, so it must come after both (#106, ADR-031).
@@ -2069,7 +2084,8 @@ impl<K: Clone> Ancestry<K> {
 /// skipped (cut to ⊤) only when its ancestry holds the hook it resolves to:
 /// two files' hooks of one name are two hooks (a hook wrapping another
 /// file's `useStore`, zustand's `useStore = create(…)` running its file's
-/// `useStore`, #383).
+/// `useStore`, #383). `reads_store` is set when a summary it applies says
+/// its hook subscribes the component to the store.
 #[allow(clippy::too_many_arguments)]
 fn expand_custom_hooks(
     hooks: &mut Vec<HookEntry>,
@@ -2081,6 +2097,7 @@ fn expand_custom_hooks(
     regions: &mut crate::engine::setters::InlineRegions,
     salt: &mut SpliceIds,
     names: &mut SplicedNames,
+    reads_store: &mut bool,
 ) {
     let Some(reg) = hook_registry else {
         return;
@@ -2137,14 +2154,13 @@ fn expand_custom_hooks(
             // Call summarize() to get the abstract return value and patch the
             // render_cfg binding so the fixpoint sees the right abstraction.
             if let Some(summary) = config.summary_registry.get(&name, import_source.as_deref()) {
+                *reads_store |= summary.reads_store();
                 // A per-member contract needs an allocation site of its own —
                 // one per call, so two `useForm()`s are two objects. Drawn
                 // from the component's splice cursor, the same supply a graft
                 // uses (#134).
-                let sv = if summary.navigates() {
-                    // Identity unpromised: react-router's `navigate` changes
-                    // with the location outside a data router.
-                    SummaryValue::Navigator { stable: false }
+                let sv = if let Some(stable) = summary.writer() {
+                    SummaryValue::StoreWriter { stable }
                 } else if summary.held_across_updates() {
                     SummaryValue::Held
                 } else if summary.members().is_empty() {

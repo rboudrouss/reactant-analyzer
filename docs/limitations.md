@@ -318,18 +318,40 @@ that writes it (see *Cross-file limits*).
 - **Library stores are one slot the analysis does not own** (ADR-046). A held router hook result
   (`useSearchParams`, `useParams`, `usePathname`, `useLocation`, `useMatch`) is a read of that
   slot, and a visible mover is a write of it, in every phase but a handler: a call through what a
-  summary names a navigator (`useNavigate()`'s result, `router.push`/`replace`, the setter of
-  react-router's `useSearchParams` tuple, under any name the bindings reach), `history.*`,
-  `location.assign`, a write to `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. An
-  effect on a held value that navigates is a possible loop, a Warning, never an Error
-  [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298). Assumed: a call the analysis
-  cannot see into does not write the store, and neither does a router object handed down as a
+  summary names a store writer, under any name the bindings reach — a navigator
+  (`useNavigate()`'s result, `router.push`/`replace`, the setter of react-router's
+  `useSearchParams` tuple) or a library's mutator (SWR's `mutate` off `useSWR`,
+  `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`, and the
+  package's own `mutate` export, read off the file's named imports;
+  TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
+  `mutate`, `mutateAsync` and `reset`) — `history.*`, `location.assign`, a write to
+  `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. A component whose render reads a
+  held value, or calls a library hook that reads the store (`useSWR` and its variants, TanStack's
+  queries, `useMutation`, `useIsFetching`, `useIsMutating`), re-renders on a write of it and hands
+  its children new props. An effect on a
+  held value that navigates, or on a library's value that calls its mutator, is a possible loop,
+  a Warning, never an Error [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298),
+  [#499](https://github.com/rboudrouss/reactant-analyzer/issues/499); a write its own guard stops
+  (`if (!data) mutate(x)`) or one of an equal value keeps the Warning, since a store write is
+  never killed. Assumed: any other call the analysis cannot see into does not write the store —
+  jotai's setters (`useAtom`'s, `useSetAtom`, `useStore().set`), react-redux's `dispatch` and a
+  zustand store's `setState` and actions, which wait for atoms and stores to be cells of their own
+  ([#512](https://github.com/rboudrouss/reactant-analyzer/issues/512): declared as writers of the
+  one store slot, jotai's setters cost +221 rows on twenty, effects that read one atom and write
+  another; `useDispatch` is not registered and `useSelector` is an unknown hook, an Info that
+  withholds the green tick, as zustand's `useStore` is), Apollo's client and hooks (unknown too), a mutator read off a namespace import
+  (`import * as swr from "swr"`) or re-exported through a program file, a package's function
+  that calls one [#509](https://github.com/rboudrouss/reactant-analyzer/issues/509) — and neither
+  does a router object handed down as a
   prop; the convergence proof reads a held value as holding still across the loop when no body
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
   the store and a render alone (`navigate(…)` in a render body, no effect), outside the churn graph
-  like `setter-in-render`'s; and a store write's effect on a child's props in the convergence and
-  mount proofs, which read the props as holding across it.
+  like `setter-in-render`'s; a store write's effect on a child's props in the convergence and
+  mount proofs, which read the props as holding across it; and a writer spelled through another
+  component's names inside a closure it hands down (`const flip = () => mutate(…)` called by a
+  child's effect): a name resolves only in the bodies on the calling component's walk
+  [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508).
 - It also assumes a `useMemo` or `useCallback` with an exact deps list over held values hands back
   its cached value. React documents the cache as a performance hint, not a guarantee: a React that
   dropped it would recompute a fresh value the proof reads as held
