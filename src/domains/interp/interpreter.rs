@@ -3021,9 +3021,15 @@ fn run_escaped_rounds<T: Transfer>(
             let _profile = crate::profile::phase("escaped-fns");
             ctx.heap.escaped_fns()
         };
+        // A function of the program the code holding it calls is handed
+        // nothing the analysis places: as at a call that hands it nothing
+        // callable, it is module code the hand-over's module flag stands for
+        // (#335, #485), and is not run here.
         let pending: Vec<_> = found
             .into_iter()
-            .filter(|id| ran.insert(*id) && !runs_in_owner(*id, ctx))
+            .filter(|id| {
+                ran.insert(*id) && !runs_in_owner(*id, ctx) && !ctx.heap.is_module_function(*id)
+            })
             .collect();
         if pending.is_empty() {
             return;
