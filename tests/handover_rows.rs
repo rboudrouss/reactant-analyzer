@@ -356,7 +356,7 @@ fn the_default_output_counts_the_hand_overs_it_does_not_show() {
         n => format!(" and {n} other info finding(s)"),
     };
     let line = format!(
-        "5 setter(s) handed to package code the analysis does not see (5 site(s)){others} are \
+        "5 setter(s) reached by package code the analysis does not see (5 site(s)){others} are \
          not shown, rerun with --info to list them"
     );
     assert!(human.contains(&line), "{line}\n{human}");
@@ -440,7 +440,7 @@ fn the_summary_splits_the_hidden_hand_overs_by_whose_code_they_went_to() {
     let human = run("package", &[]);
     assert!(
         human.contains(
-            "9 setter(s) handed to code the analysis does not follow (9 site(s), 5 of them in \
+            "9 setter(s) reached by code the analysis does not follow (9 site(s), 5 of them in \
              package code)"
         ),
         "{human}"
@@ -460,7 +460,7 @@ fn the_summary_splits_the_hidden_hand_overs_by_whose_code_they_went_to() {
     assert_eq!(warned["warn_unfollowed_hand_overs"], true, "{warned}");
     let human = run("package", &[WARN]);
     assert!(
-        human.contains("5 setter(s) handed to package code the analysis does not see (5 site(s))"),
+        human.contains("5 setter(s) reached by package code the analysis does not see (5 site(s))"),
         "{human}"
     );
     assert!(
@@ -608,7 +608,7 @@ fn the_closing_line_says_when_the_analysis_was_not_exhaustive() {
     assert!(
         hidden.contains(
             "⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 1 \
-             limit(s), 1 setter(s) handed to package code the analysis does not see (1 site(s)); \
+             limit(s), 1 setter(s) reached by package code the analysis does not see (1 site(s)); \
              rerun with --info to list them."
         ),
         "{hidden}"
@@ -627,7 +627,7 @@ fn the_closing_line_says_when_the_analysis_was_not_exhaustive() {
     assert!(both.contains("⚠  1 warning(s) across 1 file(s)."), "{both}");
     assert!(
         both.contains(
-            "1 setter(s) handed to package code the analysis does not see (1 site(s)) is not \
+            "1 setter(s) reached by package code the analysis does not see (1 site(s)) is not \
              shown, rerun with --info to list them"
         ),
         "{both}"
@@ -640,7 +640,7 @@ fn the_closing_line_says_when_the_analysis_was_not_exhaustive() {
     assert!(
         both.contains(
             "⚠  1 file(s), no errors or warnings, but the analysis is not exhaustive: it met 2 \
-             limit(s), 2 setter(s) handed to code the analysis does not follow (2 site(s), 1 of \
+             limit(s), 2 setter(s) reached by code the analysis does not follow (2 site(s), 1 of \
              them in package code); rerun with --info to list them (--warn-unfollowed-hand-overs \
              shows the ones in program code as warnings)."
         ),
