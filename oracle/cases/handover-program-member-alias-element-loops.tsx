@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // The neighbour of `handover-package-alias-element-handler-settles`: the
 // `const` aliases a member of a PROGRAM object, whose component calls the
 // prop during its render. React loops; the alias is no package's (#404), so

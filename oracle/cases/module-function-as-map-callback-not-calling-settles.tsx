@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #433's neighbour. The module function `map` calls never calls the setter
 // it is passed. The pass does not run it: the setter is handed over there
 // (a tolerated false positive).

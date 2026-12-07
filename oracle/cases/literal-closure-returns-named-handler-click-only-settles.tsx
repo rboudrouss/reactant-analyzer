@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // The settling twin of `literal-closure-returns-named-handler-loops`: the
 // receiver calls what `make` returns only from a click. The hand-over row
 // stays (a tolerated fp).

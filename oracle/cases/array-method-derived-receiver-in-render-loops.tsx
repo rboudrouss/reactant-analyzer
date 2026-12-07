@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A receiver the walk cannot list holds whatever flows into it.
 import { useState } from "react";
 

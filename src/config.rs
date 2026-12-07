@@ -56,6 +56,12 @@ pub struct ReactantConfig {
     pub show_clean: Option<bool>,
     #[serde(default)]
     pub trace: Option<bool>,
+    /// Show a setter handed to program code the analysis does not follow
+    /// (an element type it does not resolve, a call past the inlining
+    /// budget, a builtin it does not model) as a Warning instead of an Info.
+    /// A setter handed to a package's code stays an Info.
+    #[serde(default)]
+    pub warn_unfollowed_hand_overs: Option<bool>,
     /// Directory names never walked, matched at any depth. Non-empty replaces
     /// the default policy (`.gitignore` if the tree has one, else
     /// `dist`/`build`/`.next`); `node_modules` is excluded regardless.
@@ -245,6 +251,7 @@ pub struct CheckArgsPartial {
     pub info: bool,
     pub show_clean: bool,
     pub trace: bool,
+    pub warn_unfollowed_hand_overs: bool,
     pub verbose: bool,
     pub all_roots: bool,
     pub entry: Vec<String>,
@@ -283,6 +290,7 @@ impl CheckArgsPartial {
         self.info |= cfg.info.unwrap_or(false);
         self.show_clean |= cfg.show_clean.unwrap_or(false);
         self.trace |= cfg.trace.unwrap_or(false);
+        self.warn_unfollowed_hand_overs |= cfg.warn_unfollowed_hand_overs.unwrap_or(false);
         self.follow_imports |= cfg.follow_imports.unwrap_or(false);
         self.assumptions.merge(&cfg.assumptions);
         self.fail_on = self.fail_on.or(cfg.fail_on);
@@ -516,6 +524,30 @@ mod tests {
 
         let err = parse_assumptions(&["nope".to_string()]).unwrap_err();
         assert!(err.contains("`--assume nope`"), "{err}");
+    }
+
+    #[test]
+    fn warn_unfollowed_hand_overs_is_a_turn_on_only_flag() {
+        let on = parse(r#"{ "warnUnfollowedHandOvers": true }"#).unwrap();
+        let off = parse(r#"{ "warnUnfollowedHandOvers": false }"#).unwrap();
+
+        let mut partial = CheckArgsPartial::default();
+        partial.merge(&on);
+        assert!(partial.warn_unfollowed_hand_overs);
+
+        let mut partial = CheckArgsPartial {
+            warn_unfollowed_hand_overs: true,
+            ..Default::default()
+        };
+        partial.merge(&off);
+        assert!(partial.warn_unfollowed_hand_overs);
+
+        let mut partial = CheckArgsPartial::default();
+        partial.merge(&off);
+        assert!(!partial.warn_unfollowed_hand_overs);
+
+        let err = parse(r#"{ "warnUnfollowedHandOvers": "yes" }"#).unwrap_err();
+        assert!(err.contains("boolean"), "{err}");
     }
 
     #[test]

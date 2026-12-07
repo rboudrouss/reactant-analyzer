@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // The settling twin of `literal-closure-handler-to-unresolved-child-loops`:
 // the child the analysis does not resolve calls the closure only from a
 // click. The hand-over row stays (a tolerated fp).

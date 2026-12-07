@@ -98,7 +98,7 @@ fn merge_dispatch<'d>(rows: impl IntoIterator<Item = &'d Diagnostic>) -> Option<
     row.message = crate::rules::impls::setter_in_render::dispatch_message(
         at,
         &row.setters,
-        row.severity() == Severity::Info,
+        row.handed_to == Some(crate::engine::Handover::Package),
     );
     Some(row)
 }
@@ -115,9 +115,13 @@ pub fn hidden<'a>(rows: impl IntoIterator<Item = &'a Diagnostic>, per_component:
             continue;
         }
         out.infos += 1;
-        if !d.setters.is_empty() {
+        if let Some(to) = d.handed_to {
             out.hand_overs += 1;
             out.setters += d.setters.len();
+            if to == crate::engine::Handover::Package {
+                out.package_hand_overs += 1;
+                out.package_setters += d.setters.len();
+            }
         }
     }
     out

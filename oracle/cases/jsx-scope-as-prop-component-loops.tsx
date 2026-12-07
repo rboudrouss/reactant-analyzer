@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A polymorphic `as` prop: `Box` renders whatever its parent passes,
 // here `Loud`, which calls the prop in its render with a new value each time.
 // `Box`'s `<Comp/>` is that value, not a component named `Comp`.

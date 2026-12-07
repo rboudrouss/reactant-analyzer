@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A program component stored on a package's namespace, rendered by member
 // name: under module interop the namespace is a mutable object, and `Local`
 // calls the prop from an effect. A Warning (`tp`): a namespace member is the

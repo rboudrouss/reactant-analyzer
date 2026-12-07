@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A method called plainly binds no receiver: its `this` is the global object
 // in sloppy code (`undefined` in a module), which the analysis reads as ⊤
 // (#338). Here the global object holds the setter, so React loops; the write

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #28: no provider at all; the default value holds a closure that calls the
 // setter a component stored in a module binding. The consumer calls it after
 // every render: each call steps the state.

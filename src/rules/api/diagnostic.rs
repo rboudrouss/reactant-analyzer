@@ -74,6 +74,10 @@ pub struct Diagnostic {
     /// message names them, or the writes a dispatch row's listeners make;
     /// empty on every other row.
     pub setters: Vec<SetterRef>,
+    /// Whose code a hand-over row's setters were handed to
+    /// ([`crate::engine::Handover`]), apart from the level the row is shown
+    /// at; `None` on every other row.
+    pub handed_to: Option<crate::engine::Handover>,
     /// A dispatch row's call (#407): the row is that call's, at `range`, and
     /// `setters` are what the listeners it runs write.
     pub dispatch: Option<DispatchRef>,
@@ -285,6 +289,7 @@ impl Diagnostic {
             range: None,
             notes: vec![],
             setters: vec![],
+            handed_to: None,
             dispatch: None,
             cycles: vec![],
             family: None,
@@ -337,6 +342,12 @@ impl Diagnostic {
         self
     }
 
+    /// Whose code this hand-over row's setters were handed to.
+    pub fn with_handed_to(mut self, handed_to: crate::engine::Handover) -> Self {
+        self.handed_to = Some(handed_to);
+        self
+    }
+
     /// Append a typed witness step (ADR-019). `names` is the rule's
     /// [`RuleCtx::names`](super::query::RuleCtx::names): a closure over its
     /// `state_slot_name` table, or [`super::witness::fallback_name`] when no
@@ -385,6 +396,7 @@ impl Diagnostic {
             range: prov.range,
             notes: prov.notes.clone(),
             setters: vec![],
+            handed_to: None,
             dispatch: None,
             cycles: vec![],
             family: None,

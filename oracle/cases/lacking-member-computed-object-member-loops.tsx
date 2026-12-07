@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #366: `Object[k]` with `k` the string "prototype" is `Object.prototype`;
 // a member written there under the name the literal does not hold is what
 // the read finds, and the optional call runs it with the setter, at every

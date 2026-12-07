@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #464: `K` is assigned another class before App renders: the `new` builds
 // a `Bumper`, whose `run` bumps the state while App renders, not the `K`
 // the declaration writes.

@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A local of the component shadows the program import of the same
 // name: `<Quiet/>` renders `Loud`, which calls the prop in its render, so the
 // parent's state changes at every render. The imported `./Quiet` settles; it

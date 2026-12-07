@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #340, a looping twin: a literal that names its prototype (`__proto__:`)
 // reads a member it does not hold off that object, which holds `onTick`:
 // the optional call runs it with the setter, at every render.

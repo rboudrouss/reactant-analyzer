@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #453's second neighbour: the named closure is itself a member of the
 // literal, next to `render`. The receiver calls it while it renders.
 import { useState } from "react";

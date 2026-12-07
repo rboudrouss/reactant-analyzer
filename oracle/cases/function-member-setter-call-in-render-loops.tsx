@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #330: the heap holds no member of a function, so a setter written into
 // one is handed over at the write, and called back through it in the render.
 import { useState } from "react";

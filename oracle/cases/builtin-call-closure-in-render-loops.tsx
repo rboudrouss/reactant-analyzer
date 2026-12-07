@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #330: `call` runs its receiver; the receiver escapes to it.
 import { useState } from "react";
 

@@ -18,6 +18,7 @@ fn rows(dir: &str) -> Vec<String> {
             "--fail-on",
             "never",
             "--info",
+            "--warn-unfollowed-hand-overs",
             "--format",
             "json",
         ])

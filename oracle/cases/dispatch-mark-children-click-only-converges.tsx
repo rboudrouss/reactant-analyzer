@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #439's settling neighbour: the child the analysis does not resolve calls
 // the handed setter only from a click, which nothing fires. React renders
 // once. The hand-over row stays (a tolerated fp): the analysis does not see

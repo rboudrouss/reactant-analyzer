@@ -355,13 +355,15 @@ pub fn render(
             let _ = writeln!(
                 out,
                 "{}⚠  {} file(s), no errors or warnings, but the analysis is not exhaustive: it \
-                 met {} limit(s), {}; rerun with --info to list them.{}",
+                 met {} limit(s), {}; rerun with --info to list them{}.{}",
                 p.yellow,
                 report.files_analyzed,
                 report.hidden.infos,
                 limits(report.hidden),
+                program_hand_overs_hint(report.hidden),
                 p.reset
             );
+            render_warned_hand_overs(&mut out, report, &p);
             render_assumptions(&mut out, report, &p);
             render_blind_spots(&mut out, report, &p);
             render_followed(&mut out, report, &p);
@@ -402,6 +404,7 @@ pub fn render(
         );
     }
     render_hidden(&mut out, report, &p);
+    render_warned_hand_overs(&mut out, report, &p);
     render_assumptions(&mut out, report, &p);
     render_blind_spots(&mut out, report, &p);
     render_followed(&mut out, report, &p);
@@ -411,9 +414,9 @@ pub fn render(
 /// What the run computed and does not show without `--info`, under the
 /// summary, when the summary line shows findings or a blind spot (a run with
 /// neither says it in its closing line). The hand-over rows are named apart:
-/// each is a setter handed to package code, which may loop if that code runs
-/// it during render, so the count of what is hidden is the default output's
-/// half of the claim.
+/// each is a setter handed to code the analysis does not see or does not
+/// follow, which may loop if that code runs it during render, so the count of
+/// what is hidden is the default output's half of the claim.
 fn render_hidden(out: &mut String, report: &CheckReport, p: &Palette) {
     let h = report.hidden;
     if h.infos == 0 {
@@ -421,29 +424,65 @@ fn render_hidden(out: &mut String, report: &CheckReport, p: &Palette) {
     }
     let _ = writeln!(
         out,
-        "{}   {} {} not shown, rerun with --info to list them{}",
+        "{}   {} {} not shown, rerun with --info to list them{}{}",
         p.dim,
         limits(h),
         if h.infos == 1 { "is" } else { "are" },
+        program_hand_overs_hint(h),
         p.reset
     );
 }
 
-/// The hidden Info rows, named: the hand-overs to package code apart, with
-/// their setters and sites, then the others.
+/// The hidden Info rows, named: the hand-overs apart, with their setters and
+/// sites, and how many of those sites are in a package's code, then the
+/// others. A run that shows the program's hand-overs as Warnings hides only
+/// the package ones.
 fn limits(h: super::report::Hidden) -> String {
     let others = h.infos - h.hand_overs;
-    let handed = |sites: usize| {
-        format!(
+    let handed = |sites: usize| match (h.package_hand_overs, sites) {
+        (p, s) if p == s => format!(
             "{} setter(s) handed to package code the analysis does not see ({sites} site(s))",
             h.setters
-        )
+        ),
+        (0, _) => format!(
+            "{} setter(s) handed to code the analysis does not follow ({sites} site(s))",
+            h.setters
+        ),
+        (p, _) => format!(
+            "{} setter(s) handed to code the analysis does not follow ({sites} site(s), {p} of \
+             them in package code)",
+            h.setters
+        ),
     };
     match (h.hand_overs, others) {
         (0, n) => format!("{n} info finding(s)"),
         (sites, 0) => handed(sites),
         (sites, n) => format!("{} and {n} other info finding(s)", handed(sites)),
     }
+}
+
+/// How to see the hidden hand-overs to the program's code as Warnings, said
+/// where they are counted; empty when none is hidden.
+fn program_hand_overs_hint(h: super::report::Hidden) -> &'static str {
+    if h.hand_overs > h.package_hand_overs {
+        " (--warn-unfollowed-hand-overs shows the ones in program code as warnings)"
+    } else {
+        ""
+    }
+}
+
+/// The run's `warnUnfollowedHandOvers`, stated under every summary: it
+/// changes the level of rows, so the findings above mean something else.
+fn render_warned_hand_overs(out: &mut String, report: &CheckReport, p: &Palette) {
+    if !report.warn_unfollowed_hand_overs {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "{}   warnUnfollowedHandOvers is on: a setter handed to program code the analysis \
+         does not follow is shown as a warning{}",
+        p.dim, p.reset
+    );
 }
 
 /// The premises the run declared (ADR-048), printed under every summary and

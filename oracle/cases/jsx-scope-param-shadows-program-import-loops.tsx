@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A destructured parameter shadows the program import of the same
 // name: `Inner`'s `<Quiet/>` is the `Loud` its parent passes, which calls the
 // prop in its render. The imported `./Quiet` settles; it is not the component

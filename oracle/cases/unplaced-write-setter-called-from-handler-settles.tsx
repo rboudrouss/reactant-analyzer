@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #339, the neighbour that settles: the setter written into the global object
 // is called back only from a click handler. Code the analysis does not see may
 // call it at any time, a render included, so the write keeps its Warning: a

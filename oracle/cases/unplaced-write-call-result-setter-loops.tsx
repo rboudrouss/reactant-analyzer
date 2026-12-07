@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #339: a member of what a call the analysis does not run returns.
 import { useState } from "react";
 

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #433. The child hands its own setter to `forEach` with a callback it got
 // as a prop, a module function that calls it in the render.
 import { useState } from "react";

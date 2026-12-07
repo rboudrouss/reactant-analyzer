@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #373: a write through a setter past the inlining budget does not run the
 // setter there; it runs later, handed the value written, as a method past the
 // budget is handed its arguments. Here it calls the closure written, with the

@@ -29,7 +29,7 @@ page is the second.
 React by the oracle under `oracle/` ([semantics.md](semantics.md),
 [ADR-043](adr/ADR-043-react-is-the-concrete-oracle.md)): a program that loops in
 React must get a finding on a component the loop re-renders — or, where the
-setter was handed to a package's code, the Info row that says so (the oracle's
+setter was handed to code the analysis does not see or does not follow, the Info row that says so (the oracle's
 `disclosed`, see `setter-in-render` below) — and an Error must
 come with a program that does not settle. The programs the
 analyzer gets wrong today are listed, one per file, in `oracle/cases/` with
@@ -188,7 +188,8 @@ that writes it (see *Cross-file limits*).
   define, a component rendering itself — may call what it is handed at any time, a render
   included: each prop is handed to unseen code, as an unknown callee's argument is, so a setter
   it holds or a closure writing one is reported (`setter-in-render`'s hand-over row: an Info for
-  a package's component, a Warning for any other child, see below)
+  any such child, a Warning for one that is not a package's under
+  `--warn-unfollowed-hand-overs`, see below)
   [#325](https://github.com/rboudrouss/reactant-analyzer/issues/325). The cost is an
   Info row on every closure handed to a package's component that calls it on events only (a
   library `<Button onClick>`); no package component carries a timing summary yet, and a
@@ -1013,10 +1014,11 @@ carries an Error.
   a builtin the analysis does not model, a getter it cannot place, and what a generator yields to
   the `for…of` that drives it, #317). ⊤ includes the render
   pass, so the row is sound and the wording says so: it never claims the setter was called in the
-  render body, and it never reaches Error. **Its level depends on whose code the setter goes to**
-  (#394, the user's decision of 2026-11-24, fail closed):
-  - **Info**, behind `--info` (or `"info": true` in the config), only where every callee that
-    receives the value at that site is provably a package's: a JSX element whose name the file
+  render body, and it never reaches Error. **It is an Info, and whose code the setter goes to
+  decides what the row says and what the option does** (#394 for a package's code, #480 for the
+  program's, the user's decisions of 2026-11-24 and 2026-12-06, fail closed):
+  - **Info, "package code the analysis does not see"**, behind `--info` (or `"info": true` in the
+    config), only where every callee that receives the value at that site is provably a package's: a JSX element whose name the file
     imports from a specifier the resolver maps to no file (#389), or a member element of an import
     so (`<AlertDialogPrimitive.Root>`); a call or a `new` whose callee is a name imported so, or a
     chain of static members rooted at one (`runNow(cb)`, `kit.run(cb)`; a computed member such as
@@ -1041,7 +1043,7 @@ carries an Error.
     `undefined`, a template without substitutions, a negated number:
     `MotionGlobalConfig.skipAnimations = true`, `Client[FLAG] = true` install nothing), an update,
     a destructuring or `for … of` target — no callee is a package's and every
-    hand-over is a Warning. So is a call of a reflective writer, known by the callee's last name on
+    hand-over is one to the program's code (below). So is a call of a reflective writer, known by the callee's last name on
     any receiver or as a bare name — `assign`, `defineProperty`, `defineProperties`,
     `setPrototypeOf`, `set`, a receiver's `__defineGetter__` / `__defineSetter__` (`Object.assign`,
     `O.assign` on an alias of `Object`, `assign` destructured off it) — whose target (the first
@@ -1059,24 +1061,30 @@ carries an Error.
     program-wide and syntactic, over every file and its module scope; `--verbose` names the first
     such write. The message says "handed to package code the analysis does not see". That is a
     limit of the analysis, not a defect it found.
-  - **Warning**, as before, for every other hand-over: a builtin the analysis does not model (`bind`,
+  - **Info, "code of the program the analysis does not follow"**, for every other hand-over, and a
+    **Warning** ("handed to a callee with no timing summary", as before #480) when the run declares
+    `--warn-unfollowed-hand-overs` (config: `warnUnfollowedHandOvers`, off by default, stated in
+    the output): a builtin the analysis does not model (`bind`,
     `call`, `reduce`, `valueOf`, a conversion), a receiver handed at a member read or write, an
     accessor or an unplaced heap object (`Object.prototype`, `globalThis`), a module function or a
     package's function called as a literal's method, a body past the inlining budget, a generator's
     `yield`, a child the analysis does not resolve (an element value, an ambiguous name, a recursion
     cutoff, a program import that leads to no component), a callee that is a parameter, a prop, a
     member of a hook's result or any other value, a name a body rebinds, a function the program
-    declares. Those are program code the analysis did not follow, a possible defect of the program.
-    A site that hands one setter each way is two rows, one per level, and a slot reached both ways
-    keeps its Warning. A tsconfig alias the run could not load also maps to no file, so its imports
+    declares. Those are program code the analysis did not follow, a limit of the analysis: if that code
+    runs the setter only from event handlers there is nothing to fix, and if it runs it during
+    render the program loops, which is what the option shows. A site that hands one setter each way
+    is two rows, one per kind, and a slot reached both ways is the program's. A tsconfig alias the run could not load also maps to no file, so its imports
     read as a package's; the run then reports the alias as a blind spot.
 
-  Without `--info` the human summary ends with "N setter(s) handed to package code the analysis
-  does not see (M site(s)) … are not shown", and a run that shows nothing but hid Info rows does not
-  print "no issues found": it says the analysis is not exhaustive and names what it met. The JSON's
-  `summary.hidden_infos`, `hidden_hand_overs` and `hidden_hand_over_setters` count what was left
-  out; `--fail-on warning` does not count Info rows (no Info sets the exit code), and a per-rule
-  level cannot raise them. A loop proven through any such callee stays a Warning — an effect that
+  Without `--info` the human summary ends with "N setter(s) handed to code the analysis does not
+  follow (M site(s), P of them in package code) … are not shown", and names the option; a run that
+  shows nothing but hid Info rows does not print "no issues found": it says the analysis is not
+  exhaustive and names what it met. The JSON's `summary.hidden_infos`, `hidden_hand_overs` and
+  `hidden_hand_over_setters` count what was left out, `hidden_package_hand_overs` and
+  `hidden_package_hand_over_setters` the package ones among them; `--fail-on warning` does not
+  count Info rows (no Info sets the exit code: a hand-over to the program's code no longer fails a
+  run unless the option is on, #480), and a per-rule level cannot raise them. A loop proven through any such callee stays a Warning — an effect that
   hands its own dep's setter to one (`useEffect(() => runNow(() => setN(n + 1)), [n])`) is
   `infinite-loop`'s Warning. A program React loops on whose only row is an Info hand-over (a
   package child that calls the prop from an effect) is not a silent miss: the oracle counts it

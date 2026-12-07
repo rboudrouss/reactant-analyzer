@@ -126,6 +126,7 @@ jobs:
         working-directory: oracle
       - run: node oracle/bin/oracle.mjs cases
       - run: node oracle/bin/oracle.mjs fuzz --seed 1 --count 1000 --baseline oracle/fuzz-baseline.json
+      - run: node oracle/bin/oracle.mjs fuzz --seed 1 --count 1000 --warn-unfollowed-hand-overs --baseline oracle/fuzz-baseline.json
 
   # action.yml is a composite action consumed by other repos: nothing else in
   # the test suite parses it or its runner script.

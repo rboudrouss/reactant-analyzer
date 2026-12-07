@@ -22,6 +22,7 @@ fn rows(name: &str, files: &[(&str, &str)]) -> Vec<String> {
             "json",
             "--fail-on",
             "never",
+            "--warn-unfollowed-hand-overs",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()

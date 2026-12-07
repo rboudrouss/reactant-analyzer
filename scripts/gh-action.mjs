@@ -90,21 +90,31 @@ const caveat = blind.length
 
 const s = report.summary ?? {};
 // The Info rows the run did not list (no `--info` in `args`): the limits the
-// analysis met, a setter handed to package code among them. A run that shows
-// nothing but hid some is not a clean bill: it says so.
+// analysis met, a setter handed to code it does not see or does not follow
+// among them. A run that shows nothing but hid some is not a clean bill: it
+// says so.
+const handOvers = s.hidden_hand_overs ?? 0;
+const packageHandOvers = s.hidden_package_hand_overs ?? 0;
 const limits = (() => {
-  const others = (s.hidden_infos ?? 0) - (s.hidden_hand_overs ?? 0);
-  const handed = s.hidden_hand_overs
-    ? `${s.hidden_hand_over_setters} setter(s) handed to package code the analysis does not see (${s.hidden_hand_overs} site(s))`
-    : "";
+  const others = (s.hidden_infos ?? 0) - handOvers;
+  const setters = s.hidden_hand_over_setters;
+  const handed = !handOvers
+    ? ""
+    : packageHandOvers === handOvers
+      ? `${setters} setter(s) handed to package code the analysis does not see (${handOvers} site(s))`
+      : `${setters} setter(s) handed to code the analysis does not follow (${handOvers} site(s)${packageHandOvers ? `, ${packageHandOvers} of them in package code` : ""})`;
   if (!handed) return `${others} info finding(s)`;
   return others ? `${handed} and ${others} other info finding(s)` : handed;
 })();
+const programHint =
+  handOvers > packageHandOvers
+    ? " Add `--warn-unfollowed-hand-overs` to `args` to see the ones in program code as warnings."
+    : "";
 const hidden = !s.hidden_infos
   ? ""
   : (s.errors ?? 0) + (s.warnings ?? 0) === 0
-    ? `No error or warning, but the analysis is not exhaustive: it met ${s.hidden_infos} limit(s), ${limits}; add \`--info\` to \`args\` to list them.\n`
-    : `${limits} not shown (add \`--info\` to \`args\` to list them).\n`;
+    ? `No error or warning, but the analysis is not exhaustive: it met ${s.hidden_infos} limit(s), ${limits}; add \`--info\` to \`args\` to list them.${programHint}\n`
+    : `${limits} not shown (add \`--info\` to \`args\` to list them).${programHint}\n`;
 const jsonPath = join(process.env.RUNNER_TEMP ?? ".", "reactant-report.json");
 writeFileSync(jsonPath, res.stdout);
 

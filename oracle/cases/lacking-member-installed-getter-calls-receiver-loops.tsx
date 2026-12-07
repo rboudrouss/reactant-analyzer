@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #334: a getter installed on `Object.prototype` runs at a read of a member
 // the literal does not hold, with the literal as `this`: it calls the
 // literal's `run`, with the setter, at every render. The literal is handed

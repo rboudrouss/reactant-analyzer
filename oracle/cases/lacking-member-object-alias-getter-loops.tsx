@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #366: `Object` bound to a name installs a getter on `Object.prototype`
 // through it, under the name the literal does not hold: the read runs it and
 // the optional call runs what it returns with the setter, at every render.

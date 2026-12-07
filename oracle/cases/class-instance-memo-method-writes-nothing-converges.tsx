@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #335, the twin: the constructor keeps the setter, the method the render
 // calls never calls it.
 import { useMemo, useState } from "react";

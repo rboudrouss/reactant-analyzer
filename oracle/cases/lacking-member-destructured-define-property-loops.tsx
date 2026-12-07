@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #366: `defineProperty` destructured off `Object` installs a getter on
 // `Object.prototype` under the name the literal does not hold: the read runs
 // it and the optional call runs what it returns with the setter, at every

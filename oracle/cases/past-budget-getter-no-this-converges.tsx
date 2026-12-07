@@ -1,4 +1,6 @@
 // oracle: react=converges
+// oracle: default=tn
+// oracle: warnUnfollowedHandOvers=fp
 // #373: a getter read past the inlining budget whose body does not read `this`
 // is handed nothing: the setter its receiver holds is never called. (An
 // earlier read ran it, so the read past the budget knows what it returns.)

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // What a callback returns flows into the receiver it builds: the setter it
 // returns is an entry the next callback calls.
 import { useState } from "react";

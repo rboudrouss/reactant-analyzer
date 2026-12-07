@@ -35,6 +35,9 @@ pub struct RuleOverrides {
     pub entries: BTreeMap<String, OverrideEntry>,
     /// `--rule` allowlist; `None` = everything visible.
     pub allow: Option<BTreeSet<String>>,
+    /// `warnUnfollowedHandOvers`: a setter handed to program code the
+    /// analysis does not follow is a Warning, not an Info.
+    pub warn_unfollowed_hand_overs: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -238,6 +241,13 @@ impl RuleRegistry {
             .filter(|e| !e.options.is_empty())
             .map(|e| RuleConfig::new(e.options.clone()))
             .unwrap_or_default()
+            .with_warn_unfollowed_hand_overs(self.overrides.warn_unfollowed_hand_overs)
+    }
+
+    /// Does the run show a hand-over to program code the analysis does not
+    /// follow as a Warning ([`RuleOverrides::warn_unfollowed_hand_overs`])?
+    pub fn warns_unfollowed_hand_overs(&self) -> bool {
+        self.overrides.warn_unfollowed_hand_overs
     }
 
     /// The whole per-component rule pass: per rule → ctx (with per-rule

@@ -1,5 +1,7 @@
 // @file App.tsx
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #392. A module destructuring binds `Quiet` (no import, no simple
 // declaration): the element is that value, `Loud`, which calls the prop in
 // its render — not the one program component named `Quiet`, in another file,

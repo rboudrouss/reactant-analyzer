@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // The program replaces the global's `isArray` with a function that calls its
 // argument: the render's `Array.isArray(cb)` runs the closure, and React
 // loops. A write into the global the builtin is called off makes the name

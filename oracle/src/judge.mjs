@@ -3,8 +3,9 @@
 //
 //   P1  React loops            ⇒ a loop claim at Warning or Error on a
 //       component that takes part in the loop (rendered in its last renders),
-//       or, for a setter handed to package code the analysis does not see, the Info
-//       hand-over row on such a component that says so (`disclosed`).
+//       or, for a setter handed to code the analysis does not see or does not follow, the
+//       Info hand-over row on such a component that says so (`disclosed`). Under
+//       `--warn-unfollowed-hand-overs` the rows for the program's code are Warnings: a loop claim.
 //   P2  an Error loop claim on a component React rendered ⇒ React does not
 //       settle (or, for `cross-setter-in-render`, React warned about the
 //       cross-render update the rule also names).
@@ -37,7 +38,7 @@ export function judge(react, c) {
     if (handed.length) {
       return {
         verdict: "disclosed",
-        why: `React loops (${react.via}) through ${react.inLoop.join(", ")}; only ${claimText(handed)}: a setter handed to package code the analysis does not see`,
+        why: `React loops (${react.via}) through ${react.inLoop.join(", ")}; only ${claimText(handed)}: a setter handed to code the analysis does not see or does not follow`,
       };
     }
     const limited = c.limits.length > 0 || c.blindSpots > 0;

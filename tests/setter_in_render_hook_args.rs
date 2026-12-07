@@ -6,7 +6,7 @@ use reactant::engine::{
     AnalysisResult, ComponentRegistry, Config, HookRegistry, ProgramAnalysisResult, RootStrategy,
     WriterPhase, WriterRegion, analyze_program,
 };
-use reactant::rules::{Rule, RuleCtx, SetterInRender, Severity};
+use reactant::rules::{Rule, RuleConfig, RuleCtx, SetterInRender, Severity};
 
 fn parse_and_analyze(src: &str) -> ProgramAnalysisResult {
     use oxc_allocator::Allocator;
@@ -41,11 +41,16 @@ fn comp<'a>(r: &'a ProgramAnalysisResult, name: &str) -> &'a AnalysisResult<Stat
     &r.components[&r.component_named(name).unwrap()]
 }
 
-/// The severities `setter-in-render` reports on `name`.
+/// The severities `setter-in-render` reports on `name` with
+/// `warnUnfollowedHandOvers` on: a hand-over to program code is a Warning.
 fn setter_in_render(r: &ProgramAnalysisResult, name: &str) -> Vec<Severity> {
     let id = r.component_named(name).unwrap();
     SetterInRender
-        .check(&RuleCtx::new(r, id))
+        .check(&RuleCtx::with_config(
+            r,
+            id,
+            RuleConfig::default().with_warn_unfollowed_hand_overs(true),
+        ))
         .into_iter()
         .map(|d| d.severity())
         .collect()

@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // A reflective writer called through a computed member (`O[k](ext, src)`,
 // here `Object.assign`): the key may name any writer, so a computed member
 // call whose first argument is rooted at a package import, with a value

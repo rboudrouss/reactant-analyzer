@@ -71,9 +71,10 @@ fn a_setter_call_inside_a_jsx_prop_value_is_a_render_write() {
 
 #[test]
 fn a_callee_with_no_timing_summary_warns_without_claiming_a_direct_call() {
-    // `compose` is the program's (`./util`): a Warning, which a package's
-    // callee would not be.
-    let out = report(PHASE);
+    // `compose` is the program's (`./util`): a Warning under
+    // `--warn-unfollowed-hand-overs`, which a package's callee would not be.
+    let out = String::from_utf8_lossy(&reactant(PHASE, &["--warn-unfollowed-hand-overs"]).stdout)
+        .into_owned();
     let line = line_for(&out, "UnknownTiming");
     assert!(
         line.contains("warn") && line.contains("no timing summary"),
@@ -84,6 +85,22 @@ fn a_callee_with_no_timing_summary_warns_without_claiming_a_direct_call() {
     assert!(
         !line.contains("called directly"),
         "the certain wording belongs to a `Sync` row only:\n{out}"
+    );
+}
+
+#[test]
+fn a_callee_the_analysis_does_not_follow_is_an_info_by_default() {
+    // The same row without the option: an Info, hidden, that says the code is
+    // the program's and nothing to fix if it runs the setter on events only.
+    let shown = report(PHASE);
+    assert!(!shown.contains("UnknownTiming"), "{shown}");
+    let out = report_info(PHASE);
+    let line = line_for(&out, "UnknownTiming");
+    assert!(
+        line.contains("info")
+            && line.contains("handed to code of the program the analysis does not follow")
+            && !line.contains("no timing summary"),
+        "{out}"
     );
 }
 

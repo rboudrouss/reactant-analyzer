@@ -1,4 +1,6 @@
 // oracle: react=loop
+// oracle: default=disclosed
+// oracle: warnUnfollowedHandOvers=tp
 // #28: the context a consumer reads is chosen at run time
 // (`const C = cond ? A : B`): both are read as values, so neither is read
 // through a cell; the providers' values keep today's reading.
