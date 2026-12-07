@@ -132,9 +132,50 @@ impl SummaryRegistry {
                 Box::new(ShapeSummary("useRouter", NEXT_PAGES_ROUTER_MEMBERS)),
             );
         }
-        for (pkg, hook) in [("swr", "useSWR"), ("swr", "useSWRConfig")] {
+        // A library's mutators write the store (ADR-046, #499), in the phase
+        // they are called in, as a navigation does. Each keeps the identity
+        // claim its member had before it was named a writer: these tables add
+        // writes, not identities, and a stability claim is the direction that
+        // loses findings.
+        for (pkg, hook) in [
+            ("swr", "useSWR"),
+            ("swr", "useSWRConfig"),
+            ("swr/immutable", "useSWRImmutable"),
+        ] {
             r.register_for_package(pkg, Box::new(ShapeSummary(hook, SWR_MEMBERS)));
         }
+        r.register_for_package(
+            "swr/infinite",
+            Box::new(ShapeSummary("useSWRInfinite", SWR_INFINITE_MEMBERS)),
+        );
+        r.register_for_package(
+            "swr/mutation",
+            Box::new(ShapeSummary("useSWRMutation", SWR_MUTATION_MEMBERS)),
+        );
+        r.register_for_package(
+            "@tanstack/react-query",
+            Box::new(ShapeSummary("useQueryClient", TANSTACK_CLIENT_MEMBERS)),
+        );
+        for hook in ["useQuery", "useSuspenseQuery"] {
+            r.register_for_package(
+                "@tanstack/react-query",
+                Box::new(ShapeSummary(hook, TANSTACK_QUERY_MEMBERS)),
+            );
+        }
+        for hook in ["useInfiniteQuery", "useSuspenseInfiniteQuery"] {
+            r.register_for_package(
+                "@tanstack/react-query",
+                Box::new(ShapeSummary(hook, TANSTACK_INFINITE_MEMBERS)),
+            );
+        }
+        r.register_for_package(
+            "@tanstack/react-query",
+            Box::new(ShapeSummary("useMutation", TANSTACK_MUTATION_MEMBERS)),
+        );
+        // react-redux 9.2.0 `dist/react-redux.mjs:942-954`: `useDispatch()`
+        // returns `store.dispatch`, whose identity is the store's, a prop of
+        // `<Provider>`.
+        r.register_for_package("react-redux", Box::new(WriterSummary("useDispatch", false)));
         r.register_for_package(
             "@mantine/form",
             Box::new(ShapeSummary("useForm", MANTINE_FORM_MEMBERS)),
@@ -142,13 +183,20 @@ impl SummaryRegistry {
         // jotai. The setter slot of `useAtom`'s tuple, and the setter
         // `useSetAtom` returns outright — both documented stable for the
         // lifetime of the atom, which is why jotai's own docs omit them from
-        // deps arrays. `useAtomValue` is the value and gets no claim.
+        // deps arrays. `useAtomValue` is the value and gets no claim. Both
+        // setters write the atom's store: jotai 2.11.0 `esm/react.mjs:137-158`,
+        // `useSetAtom` calls `store.set(atom, …)` and `useAtom` returns it
+        // second.
         r.register_for_package(
             "jotai",
             Box::new(ShapeSummary("useAtom", JOTAI_ATOM_MEMBERS)),
         );
-        r.register_for_package("jotai", Box::new(StableRefSummary("useSetAtom")));
-        r.register_many_for_package("jotai", &["useAtomValue", "useStore"]);
+        r.register_for_package("jotai", Box::new(WriterSummary("useSetAtom", true)));
+        r.register_many_for_package("jotai", &["useAtomValue"]);
+        r.register_for_package(
+            "jotai",
+            Box::new(ShapeSummary("useStore", JOTAI_STORE_MEMBERS)),
+        );
         // Known, and nothing more. `useDebouncedCallback` is documented to
         // return a memoized callback, but the corpus offers one site to check
         // it against — not enough to write down a stability claim, and a claim
@@ -273,18 +321,6 @@ impl HookSummary for IdSummary {
     }
 }
 
-/// A hook whose return is a reference-stable value.
-struct StableRefSummary(&'static str);
-
-impl HookSummary for StableRefSummary {
-    fn name(&self) -> &str {
-        self.0
-    }
-    fn summarize(&self, _args: &[StateValue]) -> StateValue {
-        StateValue::reference(crate::domains::impls::Stability::Stable)
-    }
-}
-
 /// A hook whose return object has a published per-member contract.
 ///
 /// The container itself stays ⊤: what these libraries document is that certain
@@ -391,13 +427,91 @@ const MANTINE_FORM_MEMBERS: &[(&str, SummaryValue)] =
 /// member (#37). Position `0` is the atom's value and is deliberately absent —
 /// changing is what an atom is for.
 ///
-/// `useSetAtom` returns the setter directly and is a plain `StableRef` below;
+/// `useSetAtom` returns the setter directly and is a stable writer above;
 /// `useAtomValue` returns the value and stays ⊤.
-const JOTAI_ATOM_MEMBERS: &[(&str, SummaryValue)] = &[("1", SummaryValue::StableRef)];
+const JOTAI_ATOM_MEMBERS: &[(&str, SummaryValue)] =
+    &[("1", SummaryValue::StoreWriter { stable: true })];
 
-/// SWR. `mutate` is bound to the key and stable; `data`, `error` and
-/// `isLoading` are the whole point of the hook changing, so they stay ⊤.
-const SWR_MEMBERS: &[(&str, SummaryValue)] = &[("mutate", SummaryValue::StableRef)];
+/// jotai's `useStore()`: the store of the nearest `Provider`, or the default
+/// one (jotai 2.11.0 `esm/react.mjs:8-11`), whose `set` writes an atom
+/// (`esm/vanilla.mjs:373-380`, `set: writeAtom` at `:479`).
+const JOTAI_STORE_MEMBERS: &[(&str, SummaryValue)] = &[("set", WRITER)];
+
+/// SWR (2.4.2) `useSWR`, `useSWRConfig`, `useSWRImmutable`. `data`, `error`
+/// and `isLoading` are the whole point of the hook changing, so they stay ⊤.
+/// `mutate` is stable and writes the cache: `useSWR`'s is
+/// `useCallback(… internalMutate(cache, keyRef.current, …), [])`
+/// (`dist/index/index.mjs:523-527`, returned at `:671`), the config's the
+/// cache's own `internalMutate.bind(UNDEFINED, provider)`
+/// (`dist/_internal/config-context-12s-fLme8m6q.mjs:398`), and
+/// `useSWRImmutable` is `useSWR` with a middleware
+/// (`dist/immutable/index.mjs:12`). `internalMutate` stores the value
+/// through the cache helper's setter, which calls every subscriber of the
+/// key before it returns (`config-context…mjs:33-48`, `:302-358`,
+/// `:414-421`); with no value it revalidates the key (`:277-280`).
+const SWR_MEMBERS: &[(&str, SummaryValue)] =
+    &[("mutate", SummaryValue::StoreWriter { stable: true })];
+
+/// A store writer whose identity is not claimed: the member read ⊤ before it
+/// was named a writer.
+const WRITER: SummaryValue = SummaryValue::StoreWriter { stable: false };
+
+/// SWR's `useSWRInfinite`: `mutate` and `setSize` write the cache, through
+/// `useCallback`s over `[infiniteKey, cache]`, the key's identity
+/// (`dist/infinite/index.mjs:245-280`, `:282-321`).
+const SWR_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[("mutate", WRITER), ("setSize", WRITER)];
+
+/// SWR's `useSWRMutation`: `trigger` calls the cache's `mutate` on its key
+/// (`dist/mutation/index.mjs:89-150`, the call at `:110`).
+const SWR_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[("trigger", WRITER)];
+
+/// TanStack Query (query-core 5.99.0) `useQueryClient()`: the methods of
+/// `QueryClient` that write the query or mutation cache
+/// (`build/modern/queryClient.js`): `setQueryData` builds the query and
+/// sets its data (`:93-104`), `setQueriesData` for each match (`:105-112`),
+/// `removeQueries` (`:119-126`), `resetQueries` (`:127-141`),
+/// `cancelQueries` (`:142-148`), `invalidateQueries` (`:149-165`),
+/// `refetchQueries` (`:166-181`), the fetches (`:75-86`, `:182-205`),
+/// `resumePausedMutations` (`:206-211`), `clear` (`:297-300`).
+const TANSTACK_CLIENT_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("setQueryData", WRITER),
+    ("setQueriesData", WRITER),
+    ("removeQueries", WRITER),
+    ("resetQueries", WRITER),
+    ("cancelQueries", WRITER),
+    ("invalidateQueries", WRITER),
+    ("refetchQueries", WRITER),
+    ("ensureQueryData", WRITER),
+    ("ensureInfiniteQueryData", WRITER),
+    ("fetchQuery", WRITER),
+    ("prefetchQuery", WRITER),
+    ("fetchInfiniteQuery", WRITER),
+    ("prefetchInfiniteQuery", WRITER),
+    ("resumePausedMutations", WRITER),
+    ("clear", WRITER),
+];
+
+/// A TanStack query's result: `refetch` fetches the query again
+/// (`build/modern/queryObserver.js:158`, in the result at `:336`).
+const TANSTACK_QUERY_MEMBERS: &[(&str, SummaryValue)] = &[("refetch", WRITER)];
+
+/// An infinite query's result: `refetch`, and the page fetches
+/// (`build/modern/infiniteQueryObserver.js:27-42`, in the result at `:54-55`).
+const TANSTACK_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("refetch", WRITER),
+    ("fetchNextPage", WRITER),
+    ("fetchPreviousPage", WRITER),
+];
+
+/// `useMutation()`'s result: `mutate` and `mutateAsync` run the mutation
+/// (react-query 5.99.0 `build/modern/useMutation.js:31-40`), `reset` clears
+/// its state (query-core `build/modern/mutationObserver.js:50`, in the
+/// result at `:72`).
+const TANSTACK_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("mutate", WRITER),
+    ("mutateAsync", WRITER),
+    ("reset", WRITER),
+];
 
 // ── Known library hook lists ──────────────────────────────────────────────────
 
@@ -618,6 +732,64 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == &"1" && matches!(v, SummaryValue::StoreWriter { .. })),
             "the setter of the tuple navigates"
+        );
+    }
+
+    /// A library's mutators write its store (#499), and each keeps the
+    /// identity claim it had: SWR's `mutate` and jotai's setters stay
+    /// stable, the members that read ⊤ claim nothing.
+    #[test]
+    fn library_mutators_are_store_writers() {
+        let r = SummaryRegistry::new_with_common();
+        let member = |pkg: &str, hook: &str, name: &str| {
+            r.get(hook, Some(pkg))
+                .unwrap()
+                .members()
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.clone())
+        };
+        let stable = Some(SummaryValue::StoreWriter { stable: true });
+        let unclaimed = Some(SummaryValue::StoreWriter { stable: false });
+        for hook in ["useSWR", "useSWRConfig"] {
+            assert_eq!(member("swr", hook, "mutate"), stable, "{hook}");
+        }
+        assert_eq!(member("swr/immutable", "useSWRImmutable", "mutate"), stable);
+        assert_eq!(
+            member("swr/infinite", "useSWRInfinite", "setSize"),
+            unclaimed
+        );
+        assert_eq!(
+            member("swr/mutation", "useSWRMutation", "trigger"),
+            unclaimed
+        );
+        let tq = "@tanstack/react-query";
+        for name in [
+            "setQueryData",
+            "setQueriesData",
+            "invalidateQueries",
+            "refetchQueries",
+            "resetQueries",
+            "removeQueries",
+            "clear",
+        ] {
+            assert_eq!(member(tq, "useQueryClient", name), unclaimed, "{name}");
+        }
+        assert_eq!(member(tq, "useQueryClient", "getQueryData"), None);
+        assert_eq!(member(tq, "useQuery", "refetch"), unclaimed);
+        assert_eq!(member(tq, "useInfiniteQuery", "fetchNextPage"), unclaimed);
+        for name in ["mutate", "mutateAsync"] {
+            assert_eq!(member(tq, "useMutation", name), unclaimed, "{name}");
+        }
+        assert_eq!(member("jotai", "useAtom", "1"), stable);
+        assert_eq!(member("jotai", "useStore", "set"), unclaimed);
+        assert_eq!(
+            r.get("useSetAtom", Some("jotai")).unwrap().writer(),
+            Some(true)
+        );
+        assert_eq!(
+            r.get("useDispatch", Some("react-redux")).unwrap().writer(),
+            Some(false)
         );
     }
 

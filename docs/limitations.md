@@ -301,12 +301,22 @@ that writes it (see *Cross-file limits*).
 - **Library stores are one slot the analysis does not own** (ADR-046). A held router hook result
   (`useSearchParams`, `useParams`, `usePathname`, `useLocation`, `useMatch`) is a read of that
   slot, and a visible mover is a write of it, in every phase but a handler: a call through what a
-  summary names a navigator (`useNavigate()`'s result, `router.push`/`replace`, the setter of
-  react-router's `useSearchParams` tuple, under any name the bindings reach), `history.*`,
-  `location.assign`, a write to `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. An
-  effect on a held value that navigates is a possible loop, a Warning, never an Error
-  [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298). Assumed: a call the analysis
-  cannot see into does not write the store, and neither does a router object handed down as a
+  summary names a store writer, under any name the bindings reach — a navigator
+  (`useNavigate()`'s result, `router.push`/`replace`, the setter of react-router's
+  `useSearchParams` tuple) or a library's mutator (SWR's `mutate` off `useSWR`,
+  `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`;
+  TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
+  `mutate`, `mutateAsync` and `reset`; jotai's `useAtom` setter, `useSetAtom` and
+  `useStore().set`; react-redux's
+  `useDispatch()`) — `history.*`, `location.assign`, a write to `location`, a bare
+  `navigate()`/`redirect()`, a `<Navigate/>`. An effect on a held value that navigates, or on a
+  library's value that calls its mutator, is a possible loop, a Warning, never an Error
+  [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298),
+  [#499](https://github.com/rboudrouss/reactant-analyzer/issues/499); a write its own guard stops
+  (`if (!data) mutate(x)`) or one of an equal value keeps the Warning, since a store write is
+  never killed. Assumed: any other call the analysis cannot see into does not write the store — a
+  zustand store's `setState` and actions, a mutator re-exported through a program file, a
+  package's function that calls one — and neither does a router object handed down as a
   prop; the convergence proof reads a held value as holding still across the loop when no body
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through

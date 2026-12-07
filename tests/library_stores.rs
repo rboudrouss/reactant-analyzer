@@ -319,3 +319,157 @@ fn a_write_through_window_location_or_history_writes_the_store() {
         );
     }
 }
+
+/// A library's own mutator writes its store (#499): an effect on the
+/// library's value that calls it loops in React (`scratch/S68/cases`, the
+/// SWR, jotai and redux shapes, and TanStack's under real timers). Each
+/// import line and body below is one such program.
+#[test]
+fn a_library_mutator_in_an_effect_on_its_value_loops() {
+    for (imports, body) in [
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data, mutate } = useSWR("/k", null);
+               useEffect(() => { mutate({ on: Math.random() }, false); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data, mutate } = useSWR("/k", null);
+               useEffect(() => { mutate(); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const res = useSWR("/k", null);
+               useEffect(() => { res.mutate({ on: Math.random() }, false); }, [res.data]);"#,
+        ),
+        (
+            r#"import useSWR, { useSWRConfig } from "swr";"#,
+            r#"const { data } = useSWR("/k", null);
+               const { mutate } = useSWRConfig();
+               useEffect(() => { mutate("/k", { on: Math.random() }, false); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRImmutable from "swr/immutable";"#,
+            r#"const { data, mutate } = useSWRImmutable("/k", null);
+               useEffect(() => { mutate({ on: Math.random() }, false); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRInfinite from "swr/infinite";"#,
+            r#"const { data, setSize } = useSWRInfinite((i: number) => "/k/" + i, null);
+               useEffect(() => { setSize((s: number) => s + 1); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRMutation from "swr/mutation";"#,
+            r#"const { data, trigger } = useSWRMutation("/k", null);
+               useEffect(() => { trigger(); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery, useQueryClient } from "@tanstack/react-query";"#,
+            r#"const qc = useQueryClient();
+               const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { qc.setQueryData(["k"], { on: Math.random() }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery, useQueryClient } from "@tanstack/react-query";"#,
+            r#"const queryClient = useQueryClient();
+               const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { queryClient.invalidateQueries({ queryKey: ["k"] }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query";"#,
+            r#"const { data, refetch } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { refetch(); }, [data]);"#,
+        ),
+        (
+            r#"import { useMutation } from "@tanstack/react-query";"#,
+            r#"const m = useMutation({ mutationFn: async () => 1 });
+               useEffect(() => { m.mutate(); }, [m.data]);"#,
+        ),
+        (
+            r#"import { atom, useAtom } from "jotai";
+               const a = atom(0);"#,
+            r#"const [n, setN] = useAtom(a);
+               useEffect(() => { setN(n + 1); }, [n]);"#,
+        ),
+        (
+            r#"import { atom, useAtomValue, useSetAtom } from "jotai";
+               const a = atom(0);"#,
+            r#"const n = useAtomValue(a);
+               const setN = useSetAtom(a);
+               useEffect(() => { setN((c: number) => c + 1); }, [n]);"#,
+        ),
+        (
+            r#"import { atom, useAtomValue, useStore } from "jotai";
+               const a = atom(0);"#,
+            r#"const n = useAtomValue(a);
+               const store = useStore();
+               useEffect(() => { store.set(a, n + 1); }, [n]);"#,
+        ),
+        (
+            r#"import { useDispatch, useSelector } from "react-redux";"#,
+            r#"const n = useSelector((s: any) => s.n);
+               const dispatch = useDispatch();
+               useEffect(() => { dispatch({ type: "inc" }); }, [n]);"#,
+        ),
+    ] {
+        assert_store_loop(
+            &format!(
+                r#"
+                import {{ useEffect }} from "react";
+                {imports}
+                export function C() {{
+                  {body}
+                  return null;
+                }}
+                "#
+            ),
+            "C",
+        );
+    }
+}
+
+/// The mutator from a click handler is a user event's write, and a
+/// mount-only effect of a component nothing remounts runs once: both settle
+/// in React and stay silent.
+#[test]
+fn a_library_mutator_in_a_handler_or_a_mount_only_effect_stays_silent() {
+    for body in [
+        r#"return <button onClick={() => mutate({ on: Math.random() }, false)}>{String(data)}</button>;"#,
+        r#"useEffect(() => { mutate({ on: Math.random() }, false); }, []);
+           return <p>{String(data)}</p>;"#,
+    ] {
+        assert_silent(
+            &format!(
+                r#"
+                import {{ useEffect }} from "react";
+                import useSWR from "swr";
+                export function C() {{
+                  const {{ data, mutate }} = useSWR("/k", null);
+                  {body}
+                }}
+                "#
+            ),
+            "C",
+        );
+    }
+}
+
+/// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
+/// so does a write of a value deep-equal to the cached one; a store write is
+/// never killed (ADR-046), so both keep the Warning: a tolerated false
+/// positive.
+#[test]
+fn a_guarded_library_mutator_keeps_its_warning() {
+    assert_store_loop(
+        r#"
+        import { useEffect } from "react";
+        import useSWR from "swr";
+        export function C() {
+          const { data, mutate } = useSWR("/k", null);
+          useEffect(() => { if (!data) mutate({ on: Math.random() }, false); }, [data]);
+          return null;
+        }
+        "#,
+        "C",
+    );
+}
