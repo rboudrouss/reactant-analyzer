@@ -38,12 +38,13 @@ pub trait HookSummary: Send + Sync {
         false
     }
 
-    /// The result is a function whose call navigates (`useNavigate()`): a
-    /// call through it inside a body the loop can run moves everything the
-    /// URL decides (#161). Read before [`Self::members`] and
-    /// [`Self::summarize`].
-    fn navigates(&self) -> bool {
-        false
+    /// The result is a function whose call writes the store (ADR-046), a
+    /// navigation (`useNavigate()`): a call through it inside a body the loop
+    /// can run moves everything the URL decides (#161). `Some` holds the
+    /// result's identity claim ([`SummaryValue::StoreWriter`]). Read before
+    /// [`Self::members`] and [`Self::summarize`].
+    fn writer(&self) -> Option<bool> {
+        None
     }
 }
 
@@ -107,7 +108,9 @@ impl SummaryRegistry {
                 pkg,
                 Box::new(ShapeSummary("useSearchParams", REACT_ROUTER_SEARCH_PARAMS)),
             );
-            r.register_for_package(pkg, Box::new(NavigatorSummary("useNavigate")));
+            // Identity unpromised: react-router's `navigate` changes with the
+            // location outside a data router.
+            r.register_for_package(pkg, Box::new(WriterSummary("useNavigate", false)));
         }
 
         // Per-member contracts (#94). Registering the *shape* is what lets a
@@ -227,15 +230,16 @@ impl HookSummary for HeldSummary {
     }
 }
 
-/// A hook whose return is a function whose call navigates (#161).
-struct NavigatorSummary(&'static str);
+/// A hook whose return is a function whose call writes the store (#161),
+/// with its identity claim.
+struct WriterSummary(&'static str, bool);
 
-impl HookSummary for NavigatorSummary {
+impl HookSummary for WriterSummary {
     fn name(&self) -> &str {
         self.0
     }
-    fn navigates(&self) -> bool {
-        true
+    fn writer(&self) -> Option<bool> {
+        Some(self.1)
     }
 }
 
@@ -325,12 +329,12 @@ const REACT_HOOK_FORM_MEMBERS: &[(&str, SummaryValue)] = &[
 /// The methods that change the URL are navigators (#161): stable too, and a
 /// call through one moves everything the URL decides.
 const NEXT_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("push", SummaryValue::Navigator { stable: true }),
-    ("replace", SummaryValue::Navigator { stable: true }),
+    ("push", SummaryValue::StoreWriter { stable: true }),
+    ("replace", SummaryValue::StoreWriter { stable: true }),
     ("refresh", SummaryValue::StableRef),
     ("prefetch", SummaryValue::StableRef),
-    ("back", SummaryValue::Navigator { stable: true }),
-    ("forward", SummaryValue::Navigator { stable: true }),
+    ("back", SummaryValue::StoreWriter { stable: true }),
+    ("forward", SummaryValue::StoreWriter { stable: true }),
 ];
 
 /// The Pages Router's `useRouter()` (`next/router`, `next/compat/router`).
@@ -345,13 +349,16 @@ const NEXT_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
 /// gave them before the two routers were told apart, so nothing it found is
 /// lost.
 const NEXT_PAGES_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("push", SummaryValue::Navigator { stable: false }),
-    ("replace", SummaryValue::Navigator { stable: false }),
-    ("reload", SummaryValue::Navigator { stable: false }),
-    ("back", SummaryValue::Navigator { stable: false }),
-    ("prefetch", SummaryValue::Navigator { stable: false }),
-    ("beforePopState", SummaryValue::Navigator { stable: false }),
-    ("forward", SummaryValue::Navigator { stable: true }),
+    ("push", SummaryValue::StoreWriter { stable: false }),
+    ("replace", SummaryValue::StoreWriter { stable: false }),
+    ("reload", SummaryValue::StoreWriter { stable: false }),
+    ("back", SummaryValue::StoreWriter { stable: false }),
+    ("prefetch", SummaryValue::StoreWriter { stable: false }),
+    (
+        "beforePopState",
+        SummaryValue::StoreWriter { stable: false },
+    ),
+    ("forward", SummaryValue::StoreWriter { stable: true }),
     ("refresh", SummaryValue::StableRef),
 ];
 
@@ -361,7 +368,7 @@ const NEXT_PAGES_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
 const REACT_ROUTER_SEARCH_PARAMS: &[(&str, SummaryValue)] = &[
     ("0", SummaryValue::Held),
     // Memoized on the current params: no identity promised.
-    ("1", SummaryValue::Navigator { stable: false }),
+    ("1", SummaryValue::StoreWriter { stable: false }),
 ];
 
 /// `@mantine/form`'s `useForm()`. One entry, and it is a timing claim, not a
@@ -600,16 +607,16 @@ mod tests {
         for name in ["usePathname", "useSearchParams", "useParams"] {
             let s = r.get(name, Some("next/navigation")).unwrap();
             assert!(s.held_across_updates(), "{name} moves only on navigation");
-            assert!(!s.navigates());
+            assert!(s.writer().is_none());
         }
         let nav = r.get("useNavigate", Some("react-router-dom")).unwrap();
-        assert!(nav.navigates());
+        assert_eq!(nav.writer(), Some(false));
         assert!(!nav.held_across_updates());
         let sp = r.get("useSearchParams", Some("react-router-dom")).unwrap();
         assert!(
             sp.members()
                 .iter()
-                .any(|(k, v)| k == &"1" && matches!(v, SummaryValue::Navigator { .. })),
+                .any(|(k, v)| k == &"1" && matches!(v, SummaryValue::StoreWriter { .. })),
             "the setter of the tuple navigates"
         );
     }
@@ -655,7 +662,7 @@ mod tests {
             ] {
                 assert_eq!(
                     member(pkg, name),
-                    Some(SummaryValue::Navigator { stable: false }),
+                    Some(SummaryValue::StoreWriter { stable: false }),
                     "{pkg} {name}"
                 );
             }
@@ -663,7 +670,7 @@ mod tests {
         for name in ["push", "replace", "back", "forward"] {
             assert_eq!(
                 member("next/navigation", name),
-                Some(SummaryValue::Navigator { stable: true }),
+                Some(SummaryValue::StoreWriter { stable: true }),
                 "app router {name}"
             );
         }

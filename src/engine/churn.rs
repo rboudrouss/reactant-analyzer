@@ -540,7 +540,7 @@ fn reads_held(render_cfg: &CFG) -> bool {
     use crate::ir::expr::{MarkerVal, SummaryValue};
     fn held(sv: &SummaryValue) -> bool {
         match sv {
-            SummaryValue::Held | SummaryValue::Navigator { stable: false } => true,
+            SummaryValue::Held | SummaryValue::StoreWriter { stable: false } => true,
             SummaryValue::Shape { members, .. } => members.iter().any(|(_, m)| held(m)),
             _ => false,
         }

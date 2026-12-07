@@ -2113,10 +2113,8 @@ fn expand_custom_hooks(
                 // one per call, so two `useForm()`s are two objects. Drawn
                 // from the component's splice cursor, the same supply a graft
                 // uses (#134).
-                let sv = if summary.navigates() {
-                    // Identity unpromised: react-router's `navigate` changes
-                    // with the location outside a data router.
-                    SummaryValue::Navigator { stable: false }
+                let sv = if let Some(stable) = summary.writer() {
+                    SummaryValue::StoreWriter { stable }
                 } else if summary.held_across_updates() {
                     SummaryValue::Held
                 } else if summary.members().is_empty() {

@@ -738,14 +738,15 @@ pub enum SummaryValue {
     /// `pathname` or `location` (#161). The convergence proof reads the
     /// value as holding still across the loop.
     Held,
-    /// A function whose call navigates — `useNavigate()`'s result, the
-    /// `push`/`replace` of a router object, the setter of react-router's
-    /// `useSearchParams` tuple (#161). A call through it in a body the loop
-    /// can run moves every [`Self::Held`] value. `stable` is its own
-    /// identity across renders, a separate claim: Next documents the router
-    /// object's methods stable, react-router's `navigate` and
-    /// `setSearchParams` change with the location outside a data router.
-    Navigator { stable: bool },
+    /// A function whose call writes the store (ADR-046) — a navigation:
+    /// `useNavigate()`'s result, the `push`/`replace` of a router object, the
+    /// setter of react-router's `useSearchParams` tuple (#161). A call
+    /// through it in a body the loop can run moves every [`Self::Held`]
+    /// value. `stable` is its own identity across renders, a separate claim:
+    /// Next documents the router object's methods stable, react-router's
+    /// `navigate` and `setSearchParams` change with the location outside a
+    /// data router.
+    StoreWriter { stable: bool },
     /// A string whose content is unknown: what React's `useId` returns.
     /// A primitive, so no call of its members is a DOM method (#428).
     Str,

@@ -8,7 +8,7 @@
 //!
 //! Which calls write the store is decided here and nowhere else. The writers
 //! are the visible movers: a value a summary names a
-//! [`SummaryValue::Navigator`], or such a member of a shaped hook result,
+//! [`SummaryValue::StoreWriter`], or such a member of a shaped hook result,
 //! through the bindings; a bare `navigate` / `redirect`; a router, history,
 //! navigation or location method that changes the URL, under `window` or
 //! `document` too; a write of a `location` member; a `<Navigate/>` /
@@ -126,16 +126,16 @@ fn mover<'e>(e: &'e Expr, bound: Bound<'e, '_>, depth: usize) -> bool {
     }
     match e.peel_ts() {
         Expr::HookMarker(_, MarkerVal::Summary(sv)) | Expr::SummaryVal(sv) => {
-            matches!(sv, SummaryValue::Navigator { .. })
+            matches!(sv, SummaryValue::StoreWriter { .. })
         }
         Expr::Var(v) => bound(v).into_iter().any(|r| mover(r, bound, depth - 1)),
         Expr::FieldAccess { obj, field } => matches!(
             shape_member(obj, field, bound, depth - 1),
-            Some(SummaryValue::Navigator { .. })
+            Some(SummaryValue::StoreWriter { .. })
         ),
         Expr::IndexAccess { arr, idx } => matches!(idx.peel_ts(), Expr::Lit(Prim::Int(i))
             if matches!(shape_member(arr, &i.to_string(), bound, depth - 1),
-                Some(SummaryValue::Navigator { .. }))),
+                Some(SummaryValue::StoreWriter { .. }))),
         _ => false,
     }
 }
