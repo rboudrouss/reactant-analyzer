@@ -340,6 +340,14 @@ function load(source, clock) {
 }
 
 /**
+ * One turn of the event loop. React's update-depth error thrown under a library's `async`
+ * function (SWR's `mutate`) rejects that function's promise, and Node reports the rejection
+ * (`reportUncaught`) only once the microtask queue has drained: the turn lets it in while the
+ * run is still live, before its verdict is read.
+ */
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
  * Renders `root` (default `App`) from `source` and returns the verdict:
  * `loop` (React stopped it, or it rendered past the budget without time
  * advancing), `perpetual` (it kept re-arming timers past the timer budget),
@@ -401,6 +409,7 @@ export async function runProgram(source, { root = "App" } = {}) {
     } catch (e) {
       errors.push(e);
     }
+    await turn();
     let fired = 0;
     for (;;) {
       const v = verdictFromState();
@@ -415,6 +424,7 @@ export async function runProgram(source, { root = "App" } = {}) {
       } catch (e) {
         errors.push(e);
       }
+      await turn();
     }
     return finish("converges", null);
   } finally {

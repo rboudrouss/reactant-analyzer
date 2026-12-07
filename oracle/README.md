@@ -52,7 +52,11 @@ Two rules of the runner follow:
   render, so the error reaches the worker's top level. `worker.mjs` hands it to
   `reportUncaught`, which applies the same `classifyError` as the caught path:
   a loop error joins the run's errors, any other uncaught error still kills the
-  worker (`crash`).
+  worker (`crash`). Thrown under a library's `async` function (SWR's
+  `mutate`), the error rejects its promise, which Node reports only once the
+  microtask queue has drained: the runner lets one turn of the event loop pass
+  after each step before it reads the verdict, so the rejection is judged while
+  the run is live.
 
 ## One program, one realm
 
