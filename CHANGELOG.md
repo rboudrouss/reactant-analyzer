@@ -481,6 +481,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   body and in a function the analysis runs alike, unless it stores what the
   slot holds; a microtask scheduled by code handed to a callee the analysis
   does not follow is that hand-over's (#506).
+- A default import of a hook, a utility, a class or a module object resolved to
+  a binding the file exports under the importing name, so another body ran in
+  place of the default and a loop through the default was missed. Every
+  import now asks the module graph for what it names — the file's default for
+  a default import, the definition a barrel or a local `export { a as b }`
+  forwards — and what the graph does not reach is not resolved (#495).
 - A utility that calls `eval` directly (`function run(p) { eval("p()") }`) was
   inlined at a statement-level call and the argument the evaluated code reads
   was lost: React looped with nothing reported. Such a function is no longer a

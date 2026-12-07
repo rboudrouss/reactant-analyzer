@@ -449,11 +449,11 @@ impl ModuleFacts {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReExports {
     /// `(exported, origin file, origin name)`: `export { a as b } from "./x"`,
-    /// and an imported binding exported again (`import { a } from "./x";
-    /// export { a as b }`), and a binding of one of React's wrappers around a
-    /// name (`const b = memo(a)`, `export default memo(a)`, #64). A `default`
-    /// origin is recorded under the exported name, the convention a default
-    /// import already follows.
+    /// an imported binding exported again (`import { a } from "./x"; export
+    /// { a as b }`), a local binding exported under another name (`export { a
+    /// as b }`), and a binding of one of React's wrappers around a name
+    /// (`const b = memo(a)`, `export default memo(a)`, #64). A default import
+    /// forwarded is the origin's `default` (#495).
     pub named: Vec<(String, PathBuf, String)>,
     /// `export * from "./x"` targets, in source order.
     pub star: Vec<PathBuf>,
@@ -491,7 +491,7 @@ impl ReExportGraph {
         name: &str,
         defines: &dyn Fn(&Path, &str) -> bool,
     ) -> Option<(PathBuf, String)> {
-        self.walk(file, name, defines, false, &mut HashSet::new())
+        self.walk(file, name, defines, &mut HashSet::new())
     }
 
     fn walk(
@@ -499,7 +499,6 @@ impl ReExportGraph {
         file: &Path,
         name: &str,
         defines: &dyn Fn(&Path, &str) -> bool,
-        star: bool,
         seen: &mut HashSet<(PathBuf, String)>,
     ) -> Option<(PathBuf, String)> {
         if !seen.insert((file.to_path_buf(), name.to_string())) {
@@ -510,42 +509,27 @@ impl ReExportGraph {
         }
         let edges = self.0.get(file)?;
         if let Some((_, from, imported)) = edges.named.iter().find(|(e, _, _)| e == name) {
-            return self.walk(from, imported, defines, false, seen);
+            return self.walk(from, imported, defines, seen);
         }
         if name == "default" {
             let (from, own) = edges.own_default.as_ref()?;
-            return self.walk(from, own, defines, false, seen);
+            return self.walk(from, own, defines, seen);
         }
         if edges.declared.contains(name) {
             return None;
         }
+        // A name asked through `export *` is a named export: a star never
+        // forwards a default, which a question for `default` reaches above.
         let mut found: Option<(PathBuf, String)> = None;
         for from in &edges.star {
-            if let Some(hit) = self.walk(from, name, defines, true, seen) {
+            if let Some(hit) = self.walk(from, name, defines, seen) {
                 if found.as_ref().is_some_and(|f| *f != hit) {
                     return None;
                 }
                 found = Some(hit);
             }
         }
-        // A default import is asked for under its local name. A name the
-        // module neither exports, declares nor reaches through a star would
-        // not link as a named import, so it is the default: `export { default
-        // } from "./x"` forwards it to `./x`, under the same name; a default
-        // that names its definition (`export { a as default }`, `export
-        // default memo(a)`, #64) is that definition. A name asked through
-        // `export *` is a named export: a star never forwards a default.
-        found.or_else(|| {
-            if star {
-                return None;
-            }
-            let (_, from, imported) = edges.named.iter().find(|(e, _, _)| e == "default")?;
-            let next = match imported.as_str() {
-                "default" => name,
-                named => named,
-            };
-            self.walk(from, next, defines, false, seen)
-        })
+        found
     }
 }
 
@@ -1085,27 +1069,34 @@ mod tests {
         assert_eq!(g.origin(Path::new("/index.ts"), "useA", &defines), None);
     }
 
-    /// `export { default } from "./def"` forwards the default import, which
-    /// is asked for under its local name.
+    /// `export { default } from "./def"` forwards the default, which a
+    /// default import asks for as `default` (#495).
     #[test]
     fn a_default_import_follows_a_forwarded_default() {
-        let g = graph(&[(
-            "/index.ts",
-            ReExports {
-                named: vec![named("default", "/def.ts", "default")],
-                ..Default::default()
-            },
-        )]);
+        let def = ReExports {
+            own_default: Some((PathBuf::from("/def.ts"), "useA".to_string())),
+            ..Default::default()
+        };
+        let g = graph(&[
+            (
+                "/index.ts",
+                ReExports {
+                    named: vec![named("default", "/def.ts", "default")],
+                    ..Default::default()
+                },
+            ),
+            ("/def.ts", def),
+        ]);
         let defines = |f: &Path, n: &str| f == Path::new("/def.ts") && n == "useA";
         assert_eq!(
-            g.origin(Path::new("/index.ts"), "useA", &defines),
+            g.origin(Path::new("/index.ts"), "default", &defines),
             Some((PathBuf::from("/def.ts"), "useA".to_string()))
         );
     }
 
     /// A default that names its definition (`export default memo(Row)`,
-    /// #64) is that definition, under whatever name the import gives it; a
-    /// name the module declares is its own, not the default.
+    /// #64) is that definition; any other name, asked under the importing
+    /// name, is no default (#495), and a name the module declares is its own.
     #[test]
     fn a_default_naming_its_definition_is_that_definition() {
         let mut r = ReExports {
@@ -1116,8 +1107,12 @@ mod tests {
         let g = graph(&[("/memo-row.tsx", r)]);
         let defines = |f: &Path, n: &str| f == Path::new("/row.tsx") && n == "Row";
         assert_eq!(
-            g.origin(Path::new("/memo-row.tsx"), "Anything", &defines),
+            g.origin(Path::new("/memo-row.tsx"), "default", &defines),
             Some((PathBuf::from("/row.tsx"), "Row".to_string()))
+        );
+        assert_eq!(
+            g.origin(Path::new("/memo-row.tsx"), "Anything", &defines),
+            None
         );
         assert_eq!(g.origin(Path::new("/memo-row.tsx"), "Card", &defines), None);
     }

@@ -1577,13 +1577,17 @@ fn writes_provider(comp: &ComponentIR, hooks: &HookRegistry, program: &ProgramFa
                 args,
                 import_source,
                 resolved_file,
+                callee,
                 ..
             } = entry
             {
                 args.iter().for_each(&mut look);
-                if let Some(h) =
-                    hooks.resolve_call(name, import_source.as_deref(), resolved_file.as_deref())
-                    && seen.insert((h.file.clone(), h.name.clone()))
+                if let Some(h) = hooks.resolve_call(
+                    name,
+                    *callee,
+                    import_source.as_deref(),
+                    resolved_file.as_deref(),
+                ) && seen.insert((h.file.clone(), h.name.clone()))
                 {
                     stack.push((h.body_file(), &h.body_cfg, &h.hooks));
                 }
@@ -2113,8 +2117,12 @@ fn expand_custom_hooks(
 
         // The call's own import settles the body, through re-exports; only
         // an unimported name falls back to the name (ADR-013, #226).
-        let hook_ir_opt =
-            reg.resolve_call(&name, import_source.as_deref(), resolved_file.as_deref());
+        let hook_ir_opt = reg.resolve_call(
+            &name,
+            callee,
+            import_source.as_deref(),
+            resolved_file.as_deref(),
+        );
         // A receiver no import settles holds no package's hook a summary
         // could answer for: with no program hook of the name, it is code the
         // analysis does not see (#451).

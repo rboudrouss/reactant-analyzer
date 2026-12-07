@@ -165,19 +165,17 @@ pub fn collect_module_facts(
                     }
                     let exported = spec.exported.name().to_string();
                     let local = spec.local.name().to_string();
+                    // A local binding exported under another name is that
+                    // binding (`export { loud as go }`, #495).
                     let origin = match &from {
                         Some(Some(file)) => Some((file.clone(), local)),
                         Some(None) => None,
-                        None => bindings
-                            .get(&local)
-                            .map(|r| (r.file.clone(), r.imported.clone())),
+                        None => match bindings.get(&local) {
+                            Some(r) => Some((r.file.clone(), r.imported.clone())),
+                            None => (exported != local).then(|| (file.to_path_buf(), local)),
+                        },
                     };
                     if let Some((file, imported)) = origin {
-                        let imported = if imported == "default" {
-                            exported.clone()
-                        } else {
-                            imported
-                        };
                         re_exports.named.push((exported, file, imported));
                     }
                 }
@@ -2061,7 +2059,7 @@ mod tests {
             vec![
                 ("useAA".to_string(), at("a"), "useA".to_string()),
                 ("useB".to_string(), at("b"), "useB".to_string()),
-                ("useC".to_string(), at("b"), "useC".to_string()),
+                ("useC".to_string(), at("b"), "default".to_string()),
             ]
         );
         assert_eq!(
@@ -2133,9 +2131,16 @@ mod tests {
             ),
             at("a", "Card")
         );
+        // A local binding exported `as default` is a named edge (#495).
+        let local = facts_of("const Row = () => null;\nexport { Row as default };").re_exports;
+        assert_eq!(local.own_default, None);
         assert_eq!(
-            default("const Row = () => null;\nexport { Row as default };"),
-            at("a", "Row")
+            local.named,
+            vec![(
+                "default".to_string(),
+                PathBuf::from("/root/a.tsx"),
+                "Row".to_string()
+            )]
         );
         assert_eq!(
             default("import { Row } from './row';\nexport default Row;"),

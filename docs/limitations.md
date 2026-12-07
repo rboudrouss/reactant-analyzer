@@ -1394,7 +1394,11 @@ class or name it is, the function in a `memo` / `forwardRef`, or a name
 exported `as default` — never a binding the file exports under the importing
 name; a default that is any other value (a call such as `connect(…)(X)`) is a
 child the analysis does not resolve, and `export *` never forwards a default
-[#494](https://github.com/rboudrouss/reactant-analyzer/issues/494). A name imported from a specifier the resolver cannot map (a
+[#494](https://github.com/rboudrouss/reactant-analyzer/issues/494). A hook, a utility, a
+class, a module object or binding imported by default resolves the same way, and a name a
+barrel or the file itself forwards under another name (`export { a as b }`) is the definition
+it names; what the module graph does not reach is not resolved, never a same-named binding
+[#495](https://github.com/rboudrouss/reactant-analyzer/issues/495). A name imported from a specifier the resolver cannot map (a
 package, an unknown alias, a missing file) is that package's component, which
 the analysis does not see — never a same-named component of the analysed
 tree, whose body would run in its place

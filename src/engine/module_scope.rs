@@ -121,7 +121,10 @@ impl ModuleScope {
                 names.insert(name.clone(), anchors[&(path.clone(), name.clone())]);
             }
             for (local, origin, exported) in &facts.imported {
-                if let Some(anchor) = anchors.get(&(origin.clone(), exported.clone())) {
+                if let Some(anchor) = graph
+                    .origin(origin, exported, &declares)
+                    .and_then(|key| anchors.get(&key))
+                {
                     names.insert(local.clone(), *anchor);
                 }
             }
