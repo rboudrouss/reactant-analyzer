@@ -20,13 +20,17 @@ unknown package), its own files (`./X`), and any real package listed in the
 `dependencies` of `package.json` other than the runner's own (`react`,
 `react-dom`, `esbuild`, `jsdom`): `src/packages.mjs` derives the set from there,
 nothing else lists it. `pkg/sub` imports work too. Today that is `react-router`
-(`store-router-*` cases): a claim the analyzer makes about a library is judged
+(`store-router-*` cases), `swr` and `@tanstack/react-query` (`store-swr-*`,
+`store-tanstack-*`): a claim the analyzer makes about a library is judged
 against the library itself.
 
 To add one: `npm install --save-exact <pkg>@<version> --prefix oracle` (exact
 version, no `^`, so the case's expectation does not move under it), then write
 the cases. Every package is loaded once when a worker starts, so that the
-realm a program starts in does not depend on which program imported it first. The library's own `require("react")` resolves to the same
+realm a program starts in does not depend on which program imported it first. A package keeps
+state of its own across programs (SWR's cache, which a key one program writes would still hold
+for the next), which the realm check does not see: the worker that ran a program importing a
+package is replaced before it runs another one. The library's own `require("react")` resolves to the same
 React the runner renders with (one copy in `node_modules`); if a case ever
 fails with an invalid hook call, that is two copies.
 
@@ -48,7 +52,11 @@ Two rules of the runner follow:
   render, so the error reaches the worker's top level. `worker.mjs` hands it to
   `reportUncaught`, which applies the same `classifyError` as the caught path:
   a loop error joins the run's errors, any other uncaught error still kills the
-  worker (`crash`).
+  worker (`crash`). Thrown under a library's `async` function (SWR's
+  `mutate`), the error rejects its promise, which Node reports only once the
+  microtask queue has drained: the runner lets one turn of the event loop pass
+  after each step before it reads the verdict, so the rejection is judged while
+  the run is live.
 
 ## One program, one realm
 
@@ -81,9 +89,12 @@ restores what it changed before it ends (then the realm is pristine anyway).
 A restore of the prototypes instead of a respawn would miss whatever it did not
 list; a respawn cannot.
 
-A library's own timers are not on the virtual clock: only the timer functions
-the program itself sees are (the library calls the real `setTimeout`). A case
-must not depend on them.
+A library's own timers are on the virtual clock too: while a program runs, the
+global `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` are the
+run's clock (TanStack Query notifies its observers through `setTimeout(cb, 0)`),
+and the real ones are back once it is unmounted. A library that kept the real
+ones from its load (React's scheduler, SWR's focus and reconnect listeners)
+still runs them in real time: a case must not depend on those.
 
 ## The verdicts
 
