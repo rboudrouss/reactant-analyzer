@@ -1928,10 +1928,26 @@ fn exec_callbacks_depth<T: Transfer>(
                 TriggerClass::Setter | TriggerClass::Unknown => Named::BUILTIN,
             };
             let in_cycle = class == TriggerClass::InCycle && named.builtin;
-            let unknown = class == TriggerClass::Unknown || named.program;
+            let local = class == TriggerClass::Unknown || named.program;
+            let listing =
+                (local && !capped).then(|| callee_listing(transfer, fn_, env, ctx, depth));
+            // A function of the program runs where its call hands it what
+            // code may call (#485); any other call of it is one the analysis
+            // does not follow, as before it named the function.
+            let followed = listing.as_ref().is_none_or(|l| {
+                !l.module_functions_only(ctx) || hands_callable(transfer, args, env, ctx)
+            });
+            let unknown = local && followed;
             let runs_args = in_cycle && !capped;
             let binds_args = unknown && !capped;
             let inert = class == TriggerClass::Unknown && inert_builtin(fn_, args, env, ctx);
+            // A callee whose every body the analysis runs is handed its
+            // arguments there and nowhere else (#485): bound, not escaped. A
+            // spread still escapes, its source's iterator being code the
+            // analysis does not run.
+            let closed = binds_args
+                && !(named.builtin && named.program)
+                && listing.as_ref().is_some_and(Ran::closed);
             // What a local callee's parameters are bound to (#253): the
             // arguments up to the first spread, whose entries may take any
             // position from there on — ⊤ past it, as past the last argument.
@@ -1949,9 +1965,8 @@ fn exec_callbacks_depth<T: Transfer>(
                 // callee. Any other argument — of a setter, whose updater
                 // also runs in the slot write below, of a subscription, of an
                 // unknown callee, or past the inlining budget — is handed to
-                // code the analysis does not run (#254). So is one a local
-                // function receives as a parameter below: that call is a
-                // write of what it may call, whatever it binds it to.
+                // code the analysis does not run (#254), unless the callee is
+                // closed: its bodies, run below, are all that receives it.
                 if runs_args && i < positional {
                     let given = callback_args(transfer, fn_, i, env, ctx);
                     let mut ran = Ran::default();
@@ -2010,7 +2025,10 @@ fn exec_callbacks_depth<T: Transfer>(
                     }
                 }
                 if (!(runs_args && i < positional) || named.program) && !inert {
-                    let sites = escape_at(transfer, arg, env, ctx, Some((*id, i)));
+                    let sites = match closed && !matches!(arg, Expr::Spread(_)) {
+                        true => alloc_literal(transfer, arg, env, ctx),
+                        false => escape_at(transfer, arg, env, ctx, Some((*id, i))),
+                    };
                     if in_cycle && !runs_args && i < positional {
                         let given = callback_args(transfer, fn_, i, env, ctx);
                         hand_callback_args(&given, *id, ctx);
@@ -2058,12 +2076,20 @@ fn exec_callbacks_depth<T: Transfer>(
                         let sites = alloc_literal(transfer, obj, env, ctx);
                         EnvVal::located(sites, transfer.eval_expr(obj, env, ctx))
                     });
-                    let args = match &tail {
+                    let bound = match &tail {
                         Some(tail) => Args::then_any(&passed, tail),
                         None => Args::exactly(&passed),
                     };
-                    let args = args.on(receiver.as_ref());
-                    returned = exec_fn_value(transfer, fn_, args, env, ctx, depth, &mut ran);
+                    let bound = bound.on(receiver.as_ref());
+                    returned = exec_fn_value(transfer, fn_, bound, env, ctx, depth, &mut ran);
+                    // The listing came before the arguments ran: one that
+                    // changed what the callee reads (`o.m(o.m = g)`) left the
+                    // run code the listing did not name, which holds them.
+                    if closed && ran.open {
+                        for (i, arg) in args.iter().enumerate() {
+                            escape_at(transfer, arg, env, ctx, Some((*id, i)));
+                        }
+                    }
                 }
                 // The builtin may be what runs instead: what an array method
                 // off a receiver of unknown kind returns may be joined in.
@@ -3505,17 +3531,15 @@ pub(crate) fn exec_fn_value<T: Transfer>(
             }
             // useCallback binding: the body lives in the hook entry, not the
             // heap (the rewrite to `CallbackVal` moved it out of the
-            // expression tree). Params stay unbound → env-miss ⊤, captures
-            // resolve in the live env; the arguments are bound for a rest
-            // parameter and `arguments` (#324). A name two paths bound to two
-            // callbacks runs either: each runs, and the call returns the
-            // join, ⊤ when a body is out of reach (#328).
+            // expression tree). Its parameters are bound to the arguments,
+            // and so are a rest parameter and `arguments` (#324); captures
+            // resolve in the live env. A callback whose argument is no
+            // literal calls it with nothing ([`Ran::unbound`]). A name two
+            // paths bound to two callbacks runs either: each runs, and the
+            // call returns the join, ⊤ when a body is out of reach (#328).
             if let Expr::Var(name) = other
                 && let Some(labels) = env.callback_labels(name).cloned()
             {
-                let mut env = env.clone();
-                bind_params(&mut env, &[], args);
-                let env = &env;
                 let mut returned: Option<T::Domain> = None;
                 let mut open = false;
                 for label in labels {
@@ -3523,12 +3547,22 @@ pub(crate) fn exec_fn_value<T: Transfer>(
                         Some(body_cfg) => {
                             let site = ctx.component.hook_site(label);
                             ran.body(site, &body_cfg, ctx);
+                            let params = match ctx.query.callback(label) {
+                                Some(crate::ir::HookEntry::Callback {
+                                    params,
+                                    literal: true,
+                                    ..
+                                }) => Some(params.clone()),
+                                _ => None,
+                            };
+                            ran.unbound |= params.is_none();
                             if ran.listing {
                                 continue;
                             }
+                            let mut env = env.clone();
+                            bind_params(&mut env, params.as_deref().unwrap_or_default(), args);
                             let ret =
-                                run_body_at(transfer, site, &body_cfg, env.clone(), ctx, depth + 1)
-                                    .ret;
+                                run_body_at(transfer, site, &body_cfg, env, ctx, depth + 1).ret;
                             returned = Some(returned.map_or(ret.clone(), |r| r.join(&ret)));
                         }
                         None => open = true,
@@ -3565,6 +3599,11 @@ pub(crate) struct Ran {
     /// A body the listing names reads its receiver (#340): run later, past
     /// the budget, with `this` unknown, it needs the receiver handed over.
     pub this: bool,
+    /// A body may read what the call hands it otherwise than through the
+    /// parameters and `arguments` a run binds (#485): a direct `eval`, which
+    /// reads any name in scope, or a `useCallback` whose argument is no
+    /// literal, whose body calls it with nothing.
+    pub unbound: bool,
 }
 
 impl Ran {
@@ -3576,12 +3615,90 @@ impl Ran {
         }
     }
 
+    /// The call hands its arguments to the bodies it runs and to no other
+    /// code (#485, #435): a listing of at least one body, none open, each
+    /// reading what it is handed only through the parameters and `arguments`
+    /// a run binds.
+    fn closed(&self) -> bool {
+        !self.bodies.is_empty() && !self.open && !self.unbound
+    }
+
+    /// Every body listed is a function of the program a component names
+    /// ([`crate::ir::ComponentId::MODULE_FUNCTIONS`]).
+    fn module_functions_only<D: AbstractDomain>(&self, ctx: &AnalysisCtx<D>) -> bool {
+        !self.bodies.is_empty() && self.bodies.iter().all(|b| ctx.heap.is_module_function(*b))
+    }
+
     /// The body at `site` runs (or would).
     fn body<D: AbstractDomain>(&mut self, site: ExprId, body: &Arc<CFG>, ctx: &AnalysisCtx<D>) {
         self.bodies.insert(site);
         self.this |= self.listing && reads_receiver(body);
+        self.unbound |= self.listing && calls_eval(body);
         ctx.record(|r| r.record_body(site, body));
     }
+}
+
+/// `body`, or a function nested in it, calls `eval` by that name: a direct
+/// `eval` runs code that reads any name of its scope, parameters included.
+fn calls_eval(body: &CFG) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::Call { fn_, .. } if matches!(fn_.peel_ts(), Expr::Var(v) if v == "eval") => true,
+            Expr::FnLit { body_cfg, .. } => calls_eval(body_cfg),
+            _ => {
+                let mut found = false;
+                e.for_each_child(&mut |c| found |= expr(c));
+                found
+            }
+        }
+    }
+    let mut found = false;
+    body.for_each_expr(&mut |e| found |= expr(e));
+    found
+}
+
+/// What a call through `fn_` may run, listed before its arguments run.
+fn callee_listing<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+    depth: usize,
+) -> Ran {
+    let mut listing = Ran::listing();
+    exec_fn_value(
+        transfer,
+        fn_,
+        Args::unknown(),
+        env,
+        ctx,
+        depth,
+        &mut listing,
+    );
+    listing
+}
+
+/// Some argument of a call is what code may call (#485): a setter, or a
+/// value reaching one or a closure through its members.
+fn hands_callable<T: Transfer>(
+    transfer: &T,
+    args: &[Expr],
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    args.iter().any(|arg| {
+        let arg = match arg {
+            Expr::Spread(inner) => inner,
+            other => other,
+        };
+        if !call_targets(transfer, arg, env, ctx).is_empty() {
+            return true;
+        }
+        alloc_literal(transfer, arg, env, ctx).is_some_and(|sites| {
+            let (setters, fns) = ctx.heap.reach_of(&sites);
+            !setters.is_empty() || !fns.is_empty()
+        })
+    })
 }
 
 /// `body` binds `this` to its call's receiver ([`RECEIVER`]): lowering puts

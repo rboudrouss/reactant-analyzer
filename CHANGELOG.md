@@ -109,6 +109,22 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **A call of a function the analysis runs hands it its arguments, and no other
+  code** (#485): `1 + make(setN)`, `useMemo(() => merge(inProps), …)`, a
+  closure's call, `new K(setN)`, a call of a `useCallback`'s value. Every
+  argument of a call the lowering did not splice was handed over before, a
+  Warning "called in a useMemo body" in a memo, a hand-over row elsewhere,
+  even to a function that neither calls nor keeps it (chakra-ui's
+  `mergeProps`: 79 rows). The body's run records what it does with them: a
+  call is a write placed in it, a hand-on to code the analysis does not
+  follow is a hand-over at that inner call. A spread argument, and any
+  argument of a body that calls `eval`, are still handed over at the call.
+- **A function of the program runs where a call hands it a setter, a closure
+  or an object reaching one** (#52, #358): an operand, a memo's concise
+  return, a closure, a custom hook's body or effect, a builtin's callback
+  (`[setN].map(bump)`), not only a statement-level call. Its write is a
+  placed row where a hand-over stood, an Error where every step is proven.
+  Any other call of it is one the analysis does not follow, as before.
 - **A setter handed to program code the analysis does not follow is an Info
   by default** (breaking, #480): `setter-in-render` and `cross-setter-in-render`
   rows saying "handed to a callee with no timing summary" (an element type it

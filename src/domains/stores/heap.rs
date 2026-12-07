@@ -836,9 +836,12 @@ impl Heap {
     }
 
     /// The closures an escaped site reaches, through the members of the
-    /// objects on the way, in site order. Read when they are run, not when
-    /// they escape: a member written after the object escaped is reachable
-    /// too.
+    /// objects on the way and the captures of the closures, in site order.
+    /// Read when they are run, not when they escape: a member written after
+    /// the object escaped is reachable too. A function of the program a
+    /// closure captures ([`ComponentId::MODULE_FUNCTIONS`]) is not: the
+    /// closure can only call it, which its own run does, or hand it on,
+    /// return it or store it, which escapes it there (#485).
     pub fn escaped_fns(&self) -> Vec<ExprId> {
         // [`Heap::reachable`]'s walk, keeping the closures' sites only.
         let mut seen = std::collections::HashSet::new();
@@ -854,13 +857,24 @@ impl Heap {
                 }
                 Some(HeapValue::Fn { captured_locs, .. }) => {
                     fns.push(id);
-                    stack.extend(captured_locs.values().flat_map(|s| s.ids.iter().copied()));
+                    stack.extend(
+                        captured_locs
+                            .values()
+                            .flat_map(|s| s.ids.iter().copied())
+                            .filter(|c| !self.is_module_function(*c)),
+                    );
                 }
                 None => {}
             }
         }
         fns.sort();
         fns
+    }
+
+    /// The closure at `id` is a function of the program a component names
+    /// ([`ComponentId::MODULE_FUNCTIONS`]).
+    pub fn is_module_function(&self, id: ExprId) -> bool {
+        matches!(self.get(id), Some(HeapValue::Fn { owner, .. }) if *owner == ComponentId::MODULE_FUNCTIONS)
     }
 
     /// Allocate a `HeapValue::Fn` at site `id`, snapshotting the closure's
