@@ -1,5 +1,5 @@
 // oracle: react=loop
-// oracle: known=fn #471
+// #471.
 // The child keeps the object its parent hands it as a slot's initial value
 // and calls its closure, through the slot, while it renders.
 import { useState } from "react";

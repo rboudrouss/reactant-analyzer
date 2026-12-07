@@ -138,6 +138,7 @@ pub(crate) fn analysis_result(render_cfg: CFG) -> AnalysisResult<StateValue> {
         effect_triggers: vec![],
         effect_reruns: HashMap::new(),
         effect_props: HashSet::new(),
+        effect_providers: HashMap::new(),
         custom_arg_returns: HashMap::new(),
         iterations: 0,
         heap: Heap::new(),

@@ -38,14 +38,14 @@ use crate::{
         stores::{Heap, MemoStore, StateStore},
     },
     engine::{
-        AnalysisResult, FreshDeps,
+        AnalysisResult, FreshDeps, ProgramAnalysisResult, WriterPhase,
         guards::{call_may_differ, site_guards, write_settles_member},
         render_deps::{Deps, Source},
         setters::must_memo_vals,
         store::STORE_SLOT,
     },
     ir::{
-        ComponentId, QualifiedSlot,
+        ComponentId, ContextId, QualifiedSlot,
         bindings::{binding_of, must_slot_read},
         cfg::{CFG, Terminator},
         expr::{Expr, mutation_receiver},
@@ -144,6 +144,11 @@ pub(crate) struct EffectTriggers {
     /// reference whose change the domain cannot bound, computed from a prop
     /// (#207). The churn graph's props node is among their triggers.
     pub props: HashSet<HookLabel>,
+    /// The effects a dep of which is read from a context that moves only
+    /// when a provider of it renders (#423), with the components that build
+    /// those providers: the props node of each is among their triggers, as
+    /// each of its slots is a row.
+    pub providers: HashMap<HookLabel, BTreeSet<ComponentId>>,
 }
 
 /// Every trigger row and re-run class of `component`'s effects and memos. `eval`
@@ -152,12 +157,13 @@ pub(crate) struct EffectTriggers {
 /// bound before the memo store is recomputed and reads as a stale ⊤.
 /// `sources` is what each element of each effect's or memo's deps list may be
 /// computed from (`RenderDeps::effect_deps`).
-pub(crate) fn collect_effect_triggers(
+pub(crate) fn collect_effect_triggers<'m>(
     component: ComponentId,
     render_cfg: &CFG,
     hooks: &[HookEntry],
     memo: &MemoStore<StateValue>,
     sources: &BTreeMap<HookLabel, Vec<Deps>>,
+    movers: &dyn Fn(&ContextId) -> Option<&'m crate::engine::contexts::Movers>,
     mut eval: impl FnMut(&Expr) -> StateValue,
 ) -> EffectTriggers {
     let memo_vals: HashMap<Var, HookLabel> = must_memo_vals(render_cfg, &[]);
@@ -165,6 +171,7 @@ pub(crate) fn collect_effect_triggers(
         rows: Vec::new(),
         reruns: HashMap::new(),
         props: HashSet::new(),
+        providers: HashMap::new(),
     };
     let mut refs_move: HashMap<(HookLabel, bool), bool> = HashMap::new();
     for hook in hooks {
@@ -284,14 +291,18 @@ pub(crate) fn collect_effect_triggers(
                 // store (ADR-046): a row on the store slot, which moves when a
                 // body writes it. A source a function value only captures is
                 // not read here: the function's identity, not the cell, is
-                // compared.
+                // compared. A context the program alone provides moves when a
+                // provider of it renders with another value, and its builder
+                // renders only when its slots or its props move (#423): those
+                // are the triggers.
                 if src.top
                     || (src.impure && call_may_differ(&val, |_| true, true))
                     || src.set.iter().any(|s| {
                         !src.captured.contains(s)
                             && match s {
                                 Source::Ref(l) => moving_ref(*l),
-                                Source::Hook(_) | Source::Module(_) | Source::Context(_) => true,
+                                Source::Hook(_) | Source::Module(_) => true,
+                                Source::Context(id) => movers(id).is_none(),
                                 _ => false,
                             }
                     })
@@ -303,6 +314,18 @@ pub(crate) fn collect_effect_triggers(
                     Source::Store => Some(STORE_SLOT),
                     _ => None,
                 }));
+                for s in src.set.iter().filter(|s| !src.captured.contains(*s)) {
+                    let Source::Context(id) = s else {
+                        continue;
+                    };
+                    let Some(by) = movers(id) else {
+                        continue;
+                    };
+                    for (owner, labels) in by {
+                        slots.extend(labels.iter().map(|l| (*owner, *l)));
+                        out.providers.entry(*label).or_default().insert(*owner);
+                    }
+                }
                 // What a prop is computed from lives in a parent, which may
                 // re-render this one with new props (`p={n % 2}`): the props
                 // themselves are the trigger.
@@ -595,4 +618,46 @@ pub fn triggers_of(
     hook: HookLabel,
 ) -> impl Iterator<Item = &EffectTrigger> {
     rows.iter().filter(move |t| t.hook == hook)
+}
+
+/// May a write of `slot`, another component's, move a dep of effect `label`
+/// of `comp` at the renders it causes (#483)? The write renders the slot's
+/// owner again, which may move any slot of its own (a write its render
+/// makes) and any slot a write that may run at a render moves; a dep of an
+/// effect of [`Rerun::OnSlots`] moves with its rows' slots alone, besides
+/// the props and the providers its relation names, which are read as moving.
+pub fn deps_move_on_write(
+    program: &ProgramAnalysisResult,
+    comp: ComponentId,
+    label: HookLabel,
+    slot: QualifiedSlot,
+) -> bool {
+    let Some(r) = program.components.get(&comp) else {
+        return true;
+    };
+    slot.0 == comp
+        || r.rerun(label) != Some(Rerun::OnSlots)
+        || r.effect_props.contains(&label)
+        || r.effect_providers
+            .get(&label)
+            .is_some_and(|p| !p.is_empty())
+        || triggers_of(&r.effect_triggers, label)
+            .any(|t| t.slot.0 == slot.0 || written_at_render(program, t.slot))
+}
+
+/// May a write of `slot` run while some component renders: one in a render
+/// or a memo body, a callback's, or one with no timing summary?
+fn written_at_render(program: &ProgramAnalysisResult, slot: QualifiedSlot) -> bool {
+    program.components.iter().any(|(&c, r)| {
+        r.slot_writers.iter().any(|w| {
+            (w.owner.unwrap_or(c), w.slot) == slot
+                && matches!(
+                    w.phase,
+                    WriterPhase::Render
+                        | WriterPhase::Memo
+                        | WriterPhase::Callback
+                        | WriterPhase::Unknown
+                )
+        })
+    })
 }

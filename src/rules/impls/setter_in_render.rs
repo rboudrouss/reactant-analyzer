@@ -551,7 +551,10 @@ impl SetterInRender {
     /// a later `setS(s)` in the same pass undoes it) — and the write runs on
     /// every path of the body, through a name that is surely the setter
     /// (`block`). An empty list runs the body once per mount: one update,
-    /// which settles. Anything else is a possible loop.
+    /// which settles — for a write of that run only; what the body hands on
+    /// (a ⊤ row that is no accessor's, whose runs its reads claim, #337) is
+    /// called whenever its receiver calls it, a later render included
+    /// (#468). Anything else is a possible loop.
     fn memo_writes(&self, ctx: &RuleCtx, exit_dom: &ExitDominance) -> Vec<Diagnostic> {
         let (result, component) = (ctx.program(), ctx.component());
         let comp_result = &result.components[&component];
@@ -590,7 +593,8 @@ impl SetterInRender {
                     _ => return None,
                 };
                 let rerun = comp_result.rerun(memo);
-                if rerun == Some(Rerun::MountOnly) {
+                let handed_on = !sync && w.accessor.is_none();
+                if !handed_on && rerun == Some(Rerun::MountOnly) {
                     return None;
                 }
                 let body = comp_result.hooks.iter().find_map(|h| match h {

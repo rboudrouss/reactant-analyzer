@@ -523,9 +523,16 @@ pub fn render_deps(
         .filter(|p| p.inlined)
         .map(|p| p.label)
         .collect();
+    let seen: HashSet<HookLabel> = result
+        .hook_calls
+        .iter()
+        .filter(|h| !h.opaque)
+        .map(|h| h.label)
+        .collect();
     let mut a = Analyzer {
         hooks: &hooks,
         kinds: &kinds,
+        seen: &seen,
         consts: &result.module_consts,
         param: &result.param,
         module_written: written,
@@ -613,6 +620,9 @@ pub fn render_deps(
 struct Analyzer<'a> {
     hooks: &'a HashMap<HookLabel, &'a HookEntry>,
     kinds: &'a HashMap<HookLabel, HookKind>,
+    /// The hook calls the analysis sees into: inlined, summarised, or a
+    /// closed context's read (#28).
+    seen: &'a HashSet<HookLabel>,
     consts: &'a HashMap<Var, ModuleConstInit>,
     param: &'a Var,
     /// The free names some function of the program writes.
@@ -1017,11 +1027,14 @@ impl<'a> Analyzer<'a> {
                     // arguments too: an argument computed through an unknown
                     // call may move it at every render (ADR-046).
                     let held = matches!(marker, MarkerVal::Summary(SummaryValue::Held));
-                    let mut d = Deps::one(if held {
-                        Source::Store
-                    } else {
-                        Source::Hook(*l)
-                    });
+                    // A closed context's read is its value, which its
+                    // argument names (#28): no result of code unseen.
+                    let read = matches!(marker, MarkerVal::Unknown) && self.seen.contains(l);
+                    let mut d = match (held, read) {
+                        (true, _) => Deps::one(Source::Store),
+                        (false, true) => Deps::default(),
+                        (false, false) => Deps::one(Source::Hook(*l)),
+                    };
                     let mut kind = Kind::Unknown;
                     if let Some(HookEntry::Custom {
                         args,

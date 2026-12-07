@@ -220,6 +220,7 @@ mod row_tests {
                 cross_component,
                 store: false,
             }],
+            mounts: Default::default(),
         }
     }
 
@@ -287,6 +288,7 @@ mod row_tests {
                     store: false,
                 },
             ],
+            mounts: Default::default(),
         };
         let prog = empty_program();
         let rows = collect_cycle_rows(&g, &prog, crate::test_support::named("C"));

@@ -256,7 +256,10 @@ fn eval_state_value(
         // joins `Stable` for `undef`) and silenced every stability-gated rule
         // on it — a false negative.
         Expr::HookMarker(_, MarkerVal::Undefined) => StateValue::undefined(),
-        Expr::HookMarker(_, MarkerVal::Unknown) => StateValue::top(),
+        Expr::HookMarker(label, MarkerVal::Unknown) => match ctx.query.context_read(*label) {
+            Some(cell) => cell.val.as_val(),
+            None => StateValue::top(),
+        },
         // `useRef` hands back the same container every render — a reference,
         // and a stable one. Both halves matter: `undefined` was stable too, but
         // it was not a reference, so the identity was invisible.
@@ -557,7 +560,7 @@ fn havoc_setter_props(
         collect_escaping_setters(v, env, ctx, &mut setters, &mut HashSet::new());
     }
     for (comp, label) in setters {
-        ctx.write_slot(comp, label, StateValue::top());
+        ctx.write_slot(comp, label, StateValue::top(), None);
     }
 }
 
@@ -744,6 +747,14 @@ fn eval_comp_app(
     env: &AbstractEnv<StateValue>,
     ctx: &mut AnalysisCtx<StateValue>,
 ) {
+    if let Some(context) = ctx.query.provided_context(name, origin).cloned()
+        && let Expr::ObjectLit { fields, .. } = props_expr
+        && !fields
+            .iter()
+            .any(|(k, _)| crate::ir::expr::is_synthetic_key(k))
+    {
+        return eval_provider(&context, fields, span, env, ctx);
+    }
     // The child is a package's by its import (#389): a name the file imports
     // from no file, whatever the rest of the run resolves, or a program
     // `const` aliasing a member of one, imported through any barrel (#404) —
@@ -861,6 +872,50 @@ fn eval_comp_app(
         span,
     );
     flow_back(inter, child, &passed, ctx);
+}
+
+/// A provider of a context only the program reads (#28): React calls
+/// nothing of its `value` and reads nothing of it, and mounts its children,
+/// which the props' evaluation analysed. Its `value` reaches the program's
+/// consumers through the context's cell, where they read and call it; here
+/// it is held by them, which may call what it reaches at any time — the
+/// closures run as an escaped closure does, the setters may be written with
+/// anything — but no code the analysis does not see receives it.
+fn eval_provider(
+    context: &crate::ir::ContextId,
+    fields: &[(Symbol, Expr)],
+    span: Option<crate::ir::SourceRange>,
+    env: &AbstractEnv<StateValue>,
+    ctx: &mut AnalysisCtx<StateValue>,
+) {
+    let undefined = Expr::Lit(Prim::Unit);
+    let value = fields
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "value")
+        .map_or(&undefined, |(_, v)| v);
+    let sites = alloc_literal(&StateValueTransfer, value, env, ctx);
+    let val = eval_state_value(value, env, ctx);
+    let held = sites
+        .as_ref()
+        .map(|s| ctx.heap.reachable(s.ids.iter().copied()))
+        .unwrap_or_default();
+    ctx.query.provide(
+        context,
+        ctx.component,
+        span,
+        &EnvVal::located(sites.clone(), val.clone()),
+        held,
+    );
+    let mut setters: Vec<(ComponentId, crate::ir::types::HookLabel)> =
+        val.setters().into_iter().collect();
+    if let Some(sites) = &sites {
+        setters.extend(ctx.heap.escape(sites));
+    }
+    collect_escaping_setters(value, env, ctx, &mut setters, &mut HashSet::new());
+    for (owner, label) in setters {
+        ctx.write_slot(owner, label, StateValue::top(), None);
+    }
 }
 
 /// What the child wrote into the objects its props reach — a closure stored
@@ -1053,7 +1108,22 @@ fn eval_member(
         }
         None => (Vec::new(), true),
     };
-    let placed = vals.into_iter().reduce(|a: StateValue, b| a.join(&b));
+    let obj_val = eval_state_value(obj, env, ctx);
+    // An object a versioned value points to was built at the render that
+    // stored it, and is handed back at every later one (#471): a member that
+    // was a new reference there moves only at the receiver's own setter
+    // events, as below.
+    let placed = vals
+        .into_iter()
+        .reduce(|a: StateValue, b| a.join(&b))
+        .map(|mut p| {
+            if let Some(held) = obj_val.versioned_reference()
+                && p.reference == Stability::PerRender
+            {
+                p.reference = held;
+            }
+            p
+        });
     if let Some(placed) = placed.as_ref().filter(|_| !open) {
         return placed.clone();
     }
@@ -1069,7 +1139,6 @@ fn eval_member(
     // the read may run it, a call the analysis cannot see, whose result may
     // be new at any read; off a plain object React builds, only one its
     // chain may hold (#336).
-    let obj_val = eval_state_value(obj, env, ctx);
     let key = access_key(
         &StateValueTransfer,
         obj,

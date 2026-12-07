@@ -356,3 +356,37 @@ fn a_render_write_three_callbacks_deep_is_found() {
         "the parent's setter is called in render: {cross:?}"
     );
 }
+
+const MOUNT_MEMO: &str = r#"
+import { useState, useMemo } from "react";
+import { make } from "some-lib";
+
+export function MountMemoHandsOver() {
+  const [a, setA] = useState(0);
+  const k = useMemo(() => make(setA), []);
+  return <p>{a}{k.run()}</p>;
+}
+
+export function MountMemoWritesOnce() {
+  const [a, setA] = useState(0);
+  const k = useMemo(() => {
+    setA(1);
+    return 1;
+  }, []);
+  return <p>{a}{k}</p>;
+}
+"#;
+
+#[test]
+fn a_mount_only_memo_hands_over_what_its_body_hands_over() {
+    // #468: an empty deps list runs the body once, which bounds the writes
+    // of that run, not what the body hands to code that keeps it.
+    let r = parse_and_analyze(MOUNT_MEMO);
+    assert_eq!(
+        setter_in_render(&r, "MountMemoHandsOver"),
+        vec![Severity::Warning],
+        "{:?}",
+        comp(&r, "MountMemoHandsOver").slot_writers
+    );
+    assert!(setter_in_render(&r, "MountMemoWritesOnce").is_empty());
+}

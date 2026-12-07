@@ -42,6 +42,10 @@ use super::{AbstractEnv, EnvVal, Sites, map_get_or};
 /// A closure [`Heap::reach_of`] reached: its site and its body.
 pub type ReachedFn = (ExprId, Arc<CFG>);
 
+/// The one member of a state slot's object ([`Heap::hold_in_slot`]), a key
+/// no source spells.
+const SLOT_KEY: &str = "[slot]";
+
 /// Value stored at a heap location (indexed by `ExprId` allocation site).
 #[derive(Debug, Clone)]
 pub enum HeapValue {
@@ -1164,6 +1168,41 @@ impl Heap {
     /// shares it.
     pub fn get_mut(&mut self, id: ExprId) -> Option<&mut HeapValue> {
         self.cells.get_mut(&id).map(|c| Arc::make_mut(&mut c.0))
+    }
+
+    /// Store `value` into the state slot whose hook's site is `site` (#471):
+    /// React hands the slot's value back at every read, so the slot points
+    /// where every value stored into it does — its initial value and each
+    /// write, joined as two bindings of a name are, a value no site places
+    /// opening it. The slot is an object of its own at that site, where no
+    /// literal allocates; only where it points is kept, its value is the
+    /// state store's.
+    pub fn hold_in_slot(&mut self, site: ExprId, value: &EnvVal<StateValue>) {
+        let val = value.as_val();
+        if val.is_bottom() && value.sites().is_none() {
+            return;
+        }
+        let kind = match val.is_nullish_only() {
+            true => StateValue::undefined(),
+            false => StateValue::top(),
+        };
+        let kept = EnvVal::located(value.sites().cloned(), kind);
+        if self.get(site).is_none() {
+            self.insert(site, HeapValue::Obj(Members::default()));
+        }
+        if let Some(HeapValue::Obj(slot)) = self.get_mut(site) {
+            slot.write(Some(&SLOT_KEY.to_string()), &kept);
+        }
+    }
+
+    /// Where the state slot whose hook's site is `site` points
+    /// ([`Heap::hold_in_slot`]): `None` before anything is stored into it,
+    /// or when nothing stored into it is placed.
+    pub fn slot_sites(&self, site: ExprId) -> Option<Sites> {
+        match self.get(site) {
+            Some(HeapValue::Obj(slot)) => slot.named.get(SLOT_KEY)?.sites().cloned(),
+            _ => None,
+        }
     }
 
     /// The cells, in site order.

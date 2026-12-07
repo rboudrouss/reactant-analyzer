@@ -128,6 +128,12 @@ impl Rule for InfiniteLoop {
                 let Some(parent_comp) = w.owner.filter(|o| *o != ComponentId::STORE) else {
                     continue;
                 };
+                // The loop runs through the parent's re-render: none if no
+                // dep of the effect moves with it and it remounts nothing
+                // on the way (#483).
+                if !graph.reruns_on_write(result, component, *eff_label, (parent_comp, w.slot)) {
+                    continue;
+                }
                 // ── Cross-component ────────────────────────────────────────────
                 // One finding per call site and parent a slot of which
                 // diverges.

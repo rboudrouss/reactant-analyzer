@@ -4,6 +4,7 @@ pub mod cfg_analyzer;
 pub mod churn;
 pub mod component_cache;
 pub mod component_registry;
+pub mod contexts;
 pub mod dominance;
 pub mod eval;
 pub mod fixpoint;
@@ -34,8 +35,8 @@ pub use analysis_result::{
 pub use calls::{CallRelation, Escapes, Targets};
 pub use cfg_analyzer::analyze_cfg;
 pub use churn::{
-    Carrier, ChurnCycle, ChurnEdge, ChurnGraph, EdgeStrength, EdgeWhy, EveryRender, Obstacle,
-    Trigger,
+    Carrier, ChurnCycle, ChurnEdge, ChurnGraph, EdgeStrength, EdgeWhy, EveryRender, Mounts,
+    Obstacle, Trigger,
 };
 pub use component_cache::ComponentCache;
 pub use component_registry::{ComponentKey, ComponentRegistry};

@@ -127,6 +127,25 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   ways: 95 of 1,044 cases go from `tp` to `disclosed` by default (14 from `fp`
   to `tn`), and stay `tp` with the option; fuzz seed 1 × 1,000 has 0
   false negatives and 0 unsound Errors in both readings.
+- A context only the program reads and provides (bound by a module to
+  React's `createContext`, and used only as `useContext`'s argument, as an
+  element's type, `<Ctx.Provider>` or `<Ctx>`, or by a `displayName` write)
+  is read as one value: its default joined with every provider's `value`. Its
+  `useContext` is no longer an `analysis-limit` Info, its provider is no longer
+  an unknown component handing `value` to code the analysis does not see (the
+  `setter-in-render` hand-over Warning), and a setter or a closure a consumer
+  reads from it and calls while rendering or in an effect is claimed at that
+  consumer. A context used any other way (`use(Ctx)`, `<Ctx.Consumer>`, handed
+  as a value) keeps the reading before (#28).
+- A dependency computed from such a context is no longer "may differ at any
+  render without a state change": it moves when a provider of it renders, with
+  the slots and the props of the components that build its providers, when
+  those render for no other reason (#423).
+- `cross-component-infinite-loop` no longer claims a loop through a parent's
+  re-render when no dependency of the effect moves with it (the child's own
+  state, a literal) and nothing can remount the child: every element on its
+  way up is written in its builder's output, and no component on that way
+  renders again on the parent's write through a hook (#483).
 - **JSON output is schema v3** (breaking): one object per finding with a
   `components` array naming the components it is reported through, where v2
   had one object per component; `summary` counts those rows. The human output
@@ -430,6 +449,19 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A closure held in a state slot (`useState({ tick })`, a lazy initializer's
+  result, `useReducer`'s initial state, a value a later `setS(…)` or
+  `dispatch(…)` stores) called through a read of the slot ran nothing: a
+  render, an effect or a child calling it looped in React with nothing
+  reported. A slot now points where every value stored into it does, so the
+  call runs the closure where it is made (#471).
+- What a `useMemo` body with an empty deps list hands to code the analysis
+  does not follow (`useMemo(() => make(setN), [])`) gave no row: the memo
+  runs once, but that code keeps the setter and may call it at any later
+  render. It is the hand-over row of the render's call (#468).
+- A context imported through a barrel (`export { Ctx } from "./ctx"`) is the
+  context the file declaring it binds: past one re-export level its providers
+  and consumers were not known to be one (#30).
 - An object or array literal handed to a component the analysis runs
   (`<Seen api={{ tick }} />`, `items={[{ pick }]}`, several JSX children, a
   spread literal) is that component's input, as the same object bound to a

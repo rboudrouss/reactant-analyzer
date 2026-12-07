@@ -287,6 +287,75 @@ fn react_create_context_names(program: &Program) -> HashSet<String> {
     names
 }
 
+/// `call` is React's `createContext`: a bare name imported from "react"
+/// (`names`), or `<ns>.createContext` where `ns` is the react module
+/// (`React` is accepted unimported, matching `ImportCtx::classify_callee`).
+fn calls_create_context(
+    call: &oxc_ast::ast::CallExpression,
+    names: &HashSet<String>,
+    react_ns: &HashSet<String>,
+) -> bool {
+    match &call.callee {
+        Expression::Identifier(id) => names.contains(id.name.as_str()),
+        Expression::StaticMemberExpression(m) => {
+            m.property.name == "createContext"
+                && match &m.object {
+                    Expression::Identifier(ns) => {
+                        react_ns.contains(ns.name.as_str()) || ns.name == "React"
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// The default value of each context `program` binds at its top level
+/// (`const X = createContext(d)`), as [`collect_module_consts`] proves one
+/// (#28): `d` when it is a primitive literal, `undefined` when no argument
+/// is given, `None` for any other value.
+pub(crate) fn context_defaults(program: &Program) -> HashMap<Var, Option<Prim>> {
+    let names = react_create_context_names(program);
+    let react_ns = build_react_ns(program);
+    let mut out = HashMap::new();
+    for stmt in &program.body {
+        let decl = match stmt {
+            Statement::VariableDeclaration(d) => d,
+            Statement::ExportNamedDeclaration(exp) => match &exp.declaration {
+                Some(Declaration::VariableDeclaration(d)) => d,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if decl.kind != VariableDeclarationKind::Const {
+            continue;
+        }
+        for vd in &decl.declarations {
+            let (BindingPattern::BindingIdentifier(id), Some(init)) = (&vd.id, &vd.init) else {
+                continue;
+            };
+            let Expression::CallExpression(call) = init.get_inner_expression() else {
+                continue;
+            };
+            if !calls_create_context(call, &names, &react_ns) {
+                continue;
+            }
+            let default = match call.arguments.first() {
+                None => Some(Prim::Unit),
+                Some(arg) => match arg.as_expression().map(|e| e.get_inner_expression()) {
+                    Some(Expression::NullLiteral(_)) => Some(Prim::Null),
+                    Some(Expression::BooleanLiteral(b)) => Some(Prim::Bool(b.value)),
+                    Some(Expression::StringLiteral(s)) => Some(Prim::String(s.value.to_string())),
+                    Some(Expression::Identifier(u)) if u.name == "undefined" => Some(Prim::Unit),
+                    _ => None,
+                },
+            };
+            out.insert(id.name.to_string(), default);
+        }
+    }
+    out
+}
+
 /// Collect module-level `const` bindings whose initializer kind is
 /// syntactically certain (see [`ModuleConstInit`]).
 ///
@@ -396,19 +465,8 @@ fn collect_module_consts(
     // from "react", or `<ns>.createContext` where `ns` is the react module
     // (`React` is accepted unimported, matching `ImportCtx::classify_callee`).
     let create_context = react_create_context_names(program);
-    let is_create_context = |call: &oxc_ast::ast::CallExpression| match &call.callee {
-        Expression::Identifier(id) => create_context.contains(id.name.as_str()),
-        Expression::StaticMemberExpression(m) => {
-            m.property.name == "createContext"
-                && match &m.object {
-                    Expression::Identifier(ns) => {
-                        react_ns.contains(ns.name.as_str()) || ns.name == "React"
-                    }
-                    _ => false,
-                }
-        }
-        _ => false,
-    };
+    let is_create_context =
+        |call: &oxc_ast::ast::CallExpression| calls_create_context(call, &create_context, react_ns);
 
     /// What a string `enum` holds, member by member: an object of string
     /// constants, as TypeScript compiles it. `None` for one with a member of
