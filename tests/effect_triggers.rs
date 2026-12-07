@@ -96,7 +96,7 @@ fn a_field_read_and_a_memo_are_versioned_triggers_not_exact_ones() {
           const [x, setX] = useState({ a: 1 });
           const m = useMemo(() => ({ v: x.a }), [x]);
           useEffect(() => { console.log(x.a, m); }, [x.a, m]);
-          return <div />;
+          return <div onClick={() => setX({ a: 2 })} />;
         }
         "#,
     );

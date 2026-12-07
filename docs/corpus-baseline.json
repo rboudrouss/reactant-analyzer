@@ -1,13 +1,13 @@
 {
-  "total": 5925,
-  "digest": "cd39274a8fdbc9f3d2252346237a2bf2b2f6f8105c07c319b8a25ccf69daa4a7",
+  "total": 5924,
+  "digest": "53fe403b5aa1c9a2391b94dddee630b3da4e27302e19a31057e95aa5fe253138",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
     "cross-component-infinite-loop": 373,
     "cross-setter-in-render": 1262,
     "frozen-initial-state": 73,
-    "infinite-loop": 439,
+    "infinite-loop": 438,
     "lazy-init": 223,
     "missing-cleanup": 4,
     "missing-deps": 498,
@@ -27,7 +27,7 @@
     "commerce": 5,
     "dub": 1331,
     "excalidraw": 147,
-    "mantine": 1698,
+    "mantine": 1697,
     "memos": 182,
     "next-shadcn-dashboard-starter": 41,
     "novel": 8,
@@ -63,9 +63,9 @@
       "setters": 3665
     },
     "excalidraw": {
-      "infos": 392,
-      "hand_overs": 35,
-      "setters": 47
+      "infos": 393,
+      "hand_overs": 36,
+      "setters": 48
     },
     "mantine": {
       "infos": 9010,
