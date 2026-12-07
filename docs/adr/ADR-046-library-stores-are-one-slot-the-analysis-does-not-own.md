@@ -63,6 +63,14 @@ assumption above now covers every callee no summary names, jotai's and react-red
 among them: the one store slot would read an effect that reads one atom and writes another as a
 loop (+221 rows on twenty), so they wait for atoms to be cells (#512).
 
+Amended by #296: a `Shape`'s held member is read where the dep names it, as a whole held result
+is (§2 no longer keeps `Source::Hook` for it): SWR's and TanStack Query's `data` and `error`. A
+summary says which options of a call compute it anew at a render (SWR's `fallbackData`,
+`fallback`, `use`; TanStack's `select`, `placeholderData`) and which package export configures
+every call (SWR's `SWRConfig`): the member is held only at a call none of whose arguments may
+carry one, in a program that never reaches that export. A writer handed on as a value, which no
+row then places, makes every slot of the program an edge into the store.
+
 Amended by #508: a closure another component built is walked where it is called, in the caller's
 names, which bind none of its builder's. A call there through a name the closure does not bind,
 that the call relation resolves to no setter and no body and that is no global, may be a writer

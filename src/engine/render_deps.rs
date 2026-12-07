@@ -91,8 +91,9 @@ pub enum Source {
     /// every component, which is what lets it be carried down the element
     /// tree untranslated.
     Module(Var),
-    /// A whole held hook result (`SummaryValue::Held`): a read of the store
-    /// slot, which moves only when a body writes it (ADR-046). Frame-free like
+    /// A held hook result, or a held member of a shaped one
+    /// (`SummaryValue::Held`): a read of the store slot, which moves only
+    /// when a body writes it (ADR-046, #296). Frame-free like
     /// `Module`; every reader but the trigger relation reads it as a source
     /// outside the model, as it reads `Hook`.
     Store,
@@ -1023,39 +1024,66 @@ impl<'a> Analyzer<'a> {
                 // An opaque hook's result may be computed from its arguments,
                 // like any call's (`useContext(Ctx)` reads `Ctx`'s value).
                 Some(HookKind::Custom) | None => {
-                    // A held result reads the store, and moves with its
-                    // arguments too: an argument computed through an unknown
-                    // call may move it at every render (ADR-046).
                     let held = matches!(marker, MarkerVal::Summary(SummaryValue::Held));
                     // A closed context's read is its value, which its
                     // argument names (#28): no result of code unseen.
                     let read = matches!(marker, MarkerVal::Unknown) && self.seen.contains(l);
-                    let mut d = match (held, read) {
-                        (true, _) => Deps::one(Source::Store),
-                        (false, true) => Deps::default(),
-                        (false, false) => Deps::one(Source::Hook(*l)),
-                    };
+                    let mut args = Deps::default();
                     let mut kind = Kind::Unknown;
                     if let Some(HookEntry::Custom {
-                        args,
+                        args: values,
                         name,
                         import_source,
                         ..
                     }) = self.hooks.get(l)
                     {
-                        for a in args {
-                            d.union_with(&self.eval(a, env).deps.ungated());
+                        for a in values {
+                            args.union_with(&self.eval(a, env).deps.ungated());
                         }
                         kind = purity::hook_result(import_source.as_deref(), name);
                     }
+                    // A held value reads the store, and moves with the
+                    // hook's arguments too (ADR-046): with what a function
+                    // argument reads, which the hook may call as it renders
+                    // (SWR's key getter), and at every render when one is
+                    // computed through an unknown call.
+                    let store = || {
+                        let mut d = Deps::one(Source::Store);
+                        let mut a = args.clone();
+                        a.captured.clear();
+                        d.union_with(&a);
+                        d
+                    };
+                    if held {
+                        return DVal::of_kind(store(), kind);
+                    }
+                    let mut d = match read {
+                        true => Deps::default(),
+                        false => Deps::one(Source::Hook(*l)),
+                    };
+                    d.union_with(&args);
                     // The result moves through its own `Source::Hook` (#294);
                     // an argument computed through an unknown call adds
                     // nothing to that, and nothing to a function that only
                     // captures the result (#161).
-                    if !held {
-                        d.impure = false;
+                    d.impure = false;
+                    // A shaped result's held members are read where the dep
+                    // names them, as a whole held result is (#296).
+                    let members: BTreeMap<Symbol, DVal> = match marker {
+                        MarkerVal::Summary(SummaryValue::Shape { members, .. }) => members
+                            .iter()
+                            .filter(|(_, v)| *v == SummaryValue::Held)
+                            .map(|(k, _)| (k.clone(), DVal::of(store())))
+                            .collect(),
+                        _ => BTreeMap::new(),
+                    };
+                    DVal {
+                        shape: match members.is_empty() {
+                            true => Shape::None,
+                            false => Shape::Members(Arc::new(members)),
+                        },
+                        ..DVal::of_kind(d, kind)
                     }
-                    DVal::of_kind(d, kind)
                 }
                 _ => DVal::empty(),
             },
@@ -1105,6 +1133,13 @@ impl<'a> Analyzer<'a> {
                 let (a, i) = (self.eval(arr, env), self.eval(idx, env));
                 let kind = purity::element(a.kind, idx);
                 let constant = purity::constant_key(idx);
+                // A position a shaped value names, as a member is
+                // (`const [sp] = useSearchParams()`, #296).
+                if let (Shape::Members(m), Some(k)) = (&a.shape, constant.as_deref())
+                    && let Some(v) = m.get(k)
+                {
+                    return DVal { kind, ..v.clone() };
+                }
                 let key = purity::access(a.kind, constant.as_deref(), i.kind);
                 let mut d = self.computed(&a, key).deps;
                 d.union_with(&i.deps);

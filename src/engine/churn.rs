@@ -200,6 +200,10 @@ pub enum Trigger {
 pub enum Obstacle {
     /// It writes a library store: a may-write, never killed (ADR-046).
     Store,
+    /// A store writer of the program is handed where the writer walk does
+    /// not follow its calls (`store::escape`), so any write may be followed
+    /// by one of the store (#296).
+    Escaped,
     /// It sits in a listener, read as running wherever the program fires
     /// events (#219).
     Listener,
@@ -531,6 +535,17 @@ fn stepping_slots(result: &ProgramAnalysisResult) -> HashSet<QualifiedSlot> {
         })
         .map(|(slot, _)| slot)
         .collect()
+}
+
+/// The first place, in component order, where a store writer of the program
+/// escapes the writer walk ([`store::escape`]): its position, when the
+/// statement has one.
+fn store_escape(result: &ProgramAnalysisResult) -> Option<Option<SourceRange>> {
+    let mut comps: Vec<_> = result.components.iter().collect();
+    comps.sort_by_key(|(c, _)| **c);
+    comps
+        .into_iter()
+        .find_map(|(_, r)| store::escape(&r.render_cfg, &r.hooks, &r.store_exports))
 }
 
 /// Does the render read a held value — a summary marker whose result, or a
@@ -1138,18 +1153,20 @@ fn build_edges(
     // held value program-wide (#161, ADR-046): a body that writes it anywhere,
     // nested closures included, or a row the writer walk placed outside a
     // handler.
-    let store_moves = result.components.values().any(|c| {
-        let render = store::bindings(&c.render_cfg, &c.store_exports);
-        body_writes(&c.render_cfg, &render)
-            || c.hooks
-                .iter()
-                .filter(|h| !matches!(h, HookEntry::Handler { .. }))
-                .filter_map(HookEntry::body_cfg)
-                .any(|b| body_writes(b, &render))
-            || c.slot_writers
-                .iter()
-                .any(|w| w.writes_store() && w.phase != WriterPhase::Handler)
-    });
+    let escaped = store_escape(result);
+    let store_moves = escaped.is_some()
+        || result.components.values().any(|c| {
+            let render = store::bindings(&c.render_cfg, &c.store_exports);
+            body_writes(&c.render_cfg, &render)
+                || c.hooks
+                    .iter()
+                    .filter(|h| !matches!(h, HookEntry::Handler { .. }))
+                    .filter_map(HookEntry::body_cfg)
+                    .any(|b| body_writes(b, &render))
+                || c.slot_writers
+                    .iter()
+                    .any(|w| w.writes_store() && w.phase != WriterPhase::Handler)
+        });
 
     // The components a write the loop can run may move a slot of: a write
     // through a callback prop included, so wherever it sits — the child
@@ -1166,7 +1183,7 @@ fn build_edges(
         .collect();
     // A store trigger row is live only when some write the loop can run
     // writes the store: otherwise nothing moves it.
-    let store_written = moved.contains(&STORE_SLOT);
+    let store_written = moved.contains(&STORE_SLOT) || escaped.is_some();
     let live = |t: &&EffectTrigger| store_written || t.slot != STORE_SLOT;
     // The components whose render reads a held value, or calls a hook that
     // subscribes it to the store: a write of the store re-renders them
@@ -2095,6 +2112,34 @@ fn build_edges(
                     },
                 },
             );
+        }
+    }
+
+    // A writer handed where no row follows its calls may write the store
+    // after any write of the program (#296): an edge into the store from
+    // every slot, carried by its component's render.
+    if let Some(at) = escaped {
+        for (&comp, r) in &result.components {
+            for label in r.state_store.labels() {
+                insert_edge(
+                    &mut best,
+                    ChurnEdge {
+                        from: (comp, label),
+                        to: STORE_SLOT,
+                        strength: EdgeStrength::May,
+                        component: comp,
+                        carrier: Carrier::Render,
+                        write_span: at,
+                        always: None,
+                        self_slot: false,
+                        stepping: false,
+                        why: EdgeWhy {
+                            reruns: Trigger::Render,
+                            write: Some(Obstacle::Escaped),
+                        },
+                    },
+                );
+            }
         }
     }
 

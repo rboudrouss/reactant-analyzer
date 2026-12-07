@@ -219,6 +219,7 @@ pub fn collect_module_facts(
     // scope knows ([`crate::engine::ModuleScope`]).
     let packages = package_imports(program, file, resolver);
     let package_imports = package_bindings(program, file, resolver);
+    let package_re_exports = package_re_exports(program, file, resolver);
     let package_aliases = package_aliases(program, &packages);
     let own: Vec<String> = packages.iter().chain(&package_aliases).cloned().collect();
     let roots: Vec<String> = own
@@ -253,6 +254,7 @@ pub fn collect_module_facts(
         imported,
         packages,
         package_imports,
+        package_re_exports,
         package_aliases,
         globals_shadowed: globals_shadowed(program),
     }
@@ -1040,6 +1042,44 @@ pub(crate) fn package_bindings(
                 }
             };
             out.push((local.to_string(), source.clone(), exported));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The names `program` re-exports straight from a specifier `resolver` maps
+/// to no file: `(specifier, the name the package exports it under)`, `*`
+/// for `export *` and `export * as ns` (#296).
+pub(crate) fn package_re_exports(
+    program: &Program,
+    file: &Path,
+    resolver: &dyn ImportResolver,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let unresolved = |s: &str| resolver.resolve(file, s).is_none();
+    for stmt in &program.body {
+        match stmt {
+            Statement::ExportNamedDeclaration(decl)
+                if decl.export_kind == ImportOrExportKind::Value =>
+            {
+                let Some(source) = decl.source.as_ref().filter(|s| unresolved(&s.value)) else {
+                    continue;
+                };
+                for spec in &decl.specifiers {
+                    if spec.export_kind == ImportOrExportKind::Value {
+                        out.push((source.value.to_string(), spec.local.name().to_string()));
+                    }
+                }
+            }
+            Statement::ExportAllDeclaration(decl)
+                if decl.export_kind == ImportOrExportKind::Value
+                    && unresolved(&decl.source.value) =>
+            {
+                out.push((decl.source.value.to_string(), "*".to_string()));
+            }
+            _ => {}
         }
     }
     out.sort();
@@ -2204,5 +2244,23 @@ mod tests {
             ]
         );
         assert_eq!(f.packages, vec!["S", "m", "useSWR"]);
+    }
+
+    /// A re-export straight from a package keeps the specifier and the name
+    /// the package exports it under; one from a file of the program is not
+    /// a package's (#296).
+    #[test]
+    fn a_package_re_export_keeps_its_specifier_and_exported_name() {
+        let f = facts_of(
+            "export { SWRConfig as Config, type Key } from \"swr\";\n\
+             export * from \"@tanstack/react-query\";\n\
+             export { x } from \"./x\";",
+        );
+        let own = |s: &str, n: &str| (s.to_string(), n.to_string());
+        assert_eq!(
+            f.package_re_exports,
+            vec![own("@tanstack/react-query", "*"), own("swr", "SWRConfig")]
+        );
+        assert!(f.package_imports.is_empty());
     }
 }

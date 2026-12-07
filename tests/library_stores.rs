@@ -618,6 +618,338 @@ fn the_package_mutate_export_writes_the_store() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// The component `C` of a program made of `imports`, then `body` in `C`.
+fn program(imports: &str, body: &str) -> String {
+    format!(
+        r#"
+        import {{ useEffect, useMemo, useState }} from "react";
+        {imports}
+        export function C() {{
+          {body}
+          return null;
+        }}
+        "#
+    )
+}
+
+/// One loop Warning on `C`, whatever its reason.
+fn assert_loop_warning(src: &str) {
+    let found = loops(&analyze(src), "C");
+    assert!(
+        found
+            .iter()
+            .any(|(r, s, _)| r == "infinite-loop" && *s == Severity::Warning),
+        "{src}\n{found:?}"
+    );
+}
+
+/// A cache library hands back the same `data` and `error` until its store
+/// is written (#296): an effect that copies them into state settles in
+/// React (the `store-swr-*` and `store-tanstack-*` oracle cases), and the
+/// read is a row on the store, which nothing writes here.
+#[test]
+fn an_effect_copying_a_cached_value_into_state_stays_silent() {
+    for (imports, body) in [
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data } = useSWR("/k", (k: string) => fetch(k).then((r) => r.json()));
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV(data?.x ?? null); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { error } = useSWR("/k", null, { revalidateOnFocus: false, keepPreviousData: true });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV(error); }, [error]);"#,
+        ),
+        (
+            r#"import useSWRImmutable from "swr/immutable";"#,
+            r#"const res = useSWRImmutable("/k", null);
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: res.data }); }, [res.data]);"#,
+        ),
+        (
+            r#"import useSWRInfinite from "swr/infinite";"#,
+            r#"const { data } = useSWRInfinite((i: number) => "/k/" + i, null);
+               const [v, setV] = useState<any[]>([]);
+               useEffect(() => { setV(data ?? []); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRMutation from "swr/mutation";"#,
+            r#"const { data } = useSWRMutation("/k", null);
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV(data); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data } = useSWR("/k", null);
+               const items = useMemo(() => (data ?? []).slice().sort(), [data]);
+               const [first, setFirst] = useState<any>(null);
+               useEffect(() => { setFirst(items[0]); }, [items]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query";"#,
+            r#"const [id] = useState(1);
+               const { data: groups } = useQuery({ queryKey: ["g", id], queryFn: () => fetch("/g").then((r) => r.json()), enabled: !!id });
+               const [sel, setSel] = useState<any[]>([]);
+               useEffect(() => { if (groups) setSel(groups.filter((g: any) => g.on)); }, [groups]);"#,
+        ),
+        (
+            r#"import { useSuspenseQuery } from "@tanstack/react-query";"#,
+            r#"const q = useSuspenseQuery({ queryKey: ["g"], queryFn: () => 1 });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: q.data }); }, [q.data]);"#,
+        ),
+        (
+            r#"import { useInfiniteQuery } from "@tanstack/react-query";"#,
+            r#"const { data } = useInfiniteQuery({ queryKey: ["g"], queryFn: () => 1, initialPageParam: 0, getNextPageParam: () => null });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV(data?.pages); }, [data]);"#,
+        ),
+        (
+            r#"import { useMutation } from "@tanstack/react-query";"#,
+            r#"const m = useMutation({ mutationFn: (x: number) => Promise.resolve(x + 1) });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV(m.data); }, [m.data]);"#,
+        ),
+    ] {
+        let src = program(imports, body);
+        let found = loops(&analyze(&src), "C");
+        assert!(
+            found.iter().all(|(_, s, _)| *s == Severity::Info),
+            "{src}\n{found:?}"
+        );
+    }
+}
+
+/// Through a custom hook that hands `data` back untouched, and down to a
+/// child that syncs it: the same reference, the same settling copy. Run
+/// through the binary, which inlines the file's own hook.
+#[test]
+fn a_cached_value_through_a_custom_hook_or_a_prop_stays_silent() {
+    let found = binary_loops(
+        r#"
+        import { useEffect, useState } from "react";
+        import useSWR from "swr";
+        function useItems() { const { data } = useSWR("/items", null); return data; }
+        function Child({ data }: { data: any }) {
+          const [local, setLocal] = useState<any>(null);
+          useEffect(() => { setLocal(data); }, [data]);
+          return null;
+        }
+        export function C() {
+          const items = useItems();
+          const [sel, setSel] = useState<any>(null);
+          useEffect(() => { setSel(items?.[0] ?? null); }, [items]);
+          return <Child data={items} />;
+        }
+        "#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// What the program computes anew at each render, or an option of the call
+/// may: the claim stays. An option that recomputes `data` (`fallbackData`,
+/// a `use` middleware, `select`, `placeholderData`), options the analysis
+/// cannot read (a spread, a call), a wrapper that rebuilds the object, the
+/// whole result object (a new one at each call: SWR
+/// `dist/index/index.mjs:670`, TanStack `queryObserver.js:312`).
+#[test]
+fn a_cached_value_an_option_or_the_program_recomputes_keeps_its_warning() {
+    for (imports, body) in [
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const { data } = useSWR("/k", null, { fallbackData: {} });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: data }); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const fresh = (next: any) => (k: any, f: any, c: any) => ({ ...next(k, f, c), data: {} });
+               const { data } = useSWR("/k", null, { use: [fresh] });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: data }); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr"; import { opts } from "some-lib";"#,
+            r#"const { data } = useSWR("/k", null, { ...opts });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: data }); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr"; import { options } from "some-lib";"#,
+            r#"const { data } = useSWR("/k", options);
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: data }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query";"#,
+            r#"const { data } = useQuery({ queryKey: ["d"], queryFn: () => 1, select: (d: number) => new Date(d) });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ at: data }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query";"#,
+            r#"const { data } = useQuery({ queryKey: ["d"], queryFn: () => 1, placeholderData: () => ({}) });
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: data }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query"; import { todoOptions } from "some-lib";"#,
+            r#"const { data } = useQuery(todoOptions(1));
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: data }); }, [data]);"#,
+        ),
+        (
+            r#"import useSWR from "swr";"#,
+            r#"const res = useSWR("/k", null);
+               const [v, setV] = useState<any>(null);
+               useEffect(() => { setV({ d: res.data }); }, [res]);"#,
+        ),
+    ] {
+        assert_loop_warning(&program(imports, body));
+    }
+    assert_loop_warning(
+        r#"
+        import { useEffect, useState } from "react";
+        import useSWR from "swr";
+        function useUser() { const { data } = useSWR("/me", null); return { ...data }; }
+        export function C() {
+          const user = useUser();
+          const [n, setN] = useState<any>(null);
+          useEffect(() => { setN({ name: user.name }); }, [user]);
+          return null;
+        }
+        "#,
+    );
+}
+
+/// A key that moves with the state the effect writes: the write moves the
+/// key, the key moves `data` (a held value carries its arguments' sources,
+/// ADR-046 §2), a key getter's included, which SWR calls as it renders
+/// (`dist/_internal/index.mjs:80`, `serialize`).
+#[test]
+fn a_cached_value_keyed_by_the_state_its_effect_writes_loops() {
+    for body in [
+        r#"const [n, setN] = useState(0);
+           const { data } = useSWR(`/k/${n}`, null);
+           useEffect(() => { if (data) setN(data.next); }, [data]);"#,
+        r#"const [n, setN] = useState(0);
+           const { data } = useSWR(() => "/k/" + n, null);
+           useEffect(() => { if (data) setN(data.next); }, [data]);"#,
+    ] {
+        assert_loop_warning(&program(r#"import useSWR from "swr";"#, body));
+    }
+}
+
+/// A writer handed where the writer walk does not follow its calls — here a
+/// child's effect calling the parent's `mutate` through a prop, which also
+/// writes its own state — may write the store after any write: the cycle
+/// through that state and the store is claimed (#296, #508's class).
+#[test]
+fn a_store_writer_handed_to_a_child_moves_the_store_with_any_write() {
+    let found = loops(
+        &analyze(
+            r#"
+            import { useEffect, useState } from "react";
+            import useSWR from "swr";
+            function Child({ data, save }: any) {
+              const [, setSeen] = useState(0);
+              useEffect(() => { setSeen((c: number) => c + 1); save({ ...data, t: Math.random() }, false); }, [data]);
+              return null;
+            }
+            export function C() {
+              const { data, mutate } = useSWR("/k", null);
+              return <Child data={data} save={mutate} />;
+            }
+            "#,
+        ),
+        "Child",
+    );
+    assert!(
+        found.iter().any(|(r, s, m)| r == "infinite-loop"
+            && *s == Severity::Warning
+            && m.contains("store writer is handed")),
+        "{found:?}"
+    );
+}
+
+/// The writers that move what a held value reads, besides the members of
+/// #499: SWR's `cache` and `useSWRMutation`'s `reset`, a client's default
+/// options, and a client reached outside `useQueryClient` (a module's)
+/// through its method names.
+#[test]
+fn every_writer_of_a_held_value_writes_the_store() {
+    for (imports, body) in [
+        (
+            r#"import useSWR, { useSWRConfig } from "swr";"#,
+            r#"const { data } = useSWR("/k", null);
+               const { cache } = useSWRConfig();
+               useEffect(() => { cache.delete("/k"); }, [data]);"#,
+        ),
+        (
+            r#"import useSWRMutation from "swr/mutation";"#,
+            r#"const { data, reset } = useSWRMutation("/k", null);
+               useEffect(() => { reset(); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery, useQueryClient } from "@tanstack/react-query";"#,
+            r#"const qc = useQueryClient();
+               const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { qc.setQueryDefaults(["k"], { select: (d: any) => ({ d }) }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query"; import { queryClient } from "some-lib";"#,
+            r#"const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { queryClient.setQueryData(["k"], { on: Math.random() }); }, [data]);"#,
+        ),
+        (
+            r#"import { useQuery } from "@tanstack/react-query"; import { queryClient } from "some-lib";"#,
+            r#"const { data } = useQuery({ queryKey: ["k"], queryFn: () => 1 });
+               useEffect(() => { queryClient.clear(); }, [data]);"#,
+        ),
+    ] {
+        assert_store_loop(&program(imports, body), "C");
+    }
+}
+
+/// What the program's imports decide, read through the whole pipeline: a
+/// program that imports SWR's `SWRConfig` anywhere may configure a fallback
+/// or a middleware for every call, so no SWR value holds in it; and a
+/// TanStack client built in a render writes the one store slot at each
+/// render (its default options are new), so the copy's write re-runs it: a
+/// tolerated false positive here, where the client is unused.
+#[test]
+fn a_configured_library_or_a_client_built_in_a_render_keeps_the_claim() {
+    let copy = |imports: &str, extra: &str| {
+        binary_loops(&format!(
+            r#"
+            import {{ useEffect, useState }} from "react";
+            {imports}
+            export function Page() {{
+              {extra}
+              const {{ data }} = useSWR("/k", null);
+              const [v, setV] = useState<any>(null);
+              useEffect(() => {{ setV({{ d: data }}); }}, [data]);
+              return <main>{{String(v)}}</main>;
+            }}
+            "#
+        ))
+    };
+    assert!(copy(r#"import useSWR from "swr";"#, "").is_empty());
+    assert_eq!(
+        copy(r#"import useSWR, { SWRConfig } from "swr";"#, ""),
+        vec!["infinite-loop:warning"]
+    );
+    assert_eq!(
+        copy(
+            r#"import useSWR from "swr"; import { QueryClient } from "@tanstack/react-query";"#,
+            "const client = new QueryClient();"
+        ),
+        vec!["infinite-loop:warning"]
+    );
+}
+
 /// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
 /// so does a write of a value deep-equal to the cached one; a store write is
 /// never killed (ADR-046), so both keep the Warning: a tolerated false

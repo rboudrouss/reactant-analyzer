@@ -3735,7 +3735,7 @@ impl<'a> SetterWalk<'a> {
         }
         // A visible mover writes the store wherever it is written (ADR-046).
         match expr {
-            Expr::Call { id, fn_, .. }
+            Expr::Call { id, fn_, .. } | Expr::New { id, fn_, .. }
                 if self.writes_store(fn_) || self.writes_captured(*id, fn_) =>
             {
                 self.store_site(expr.describe(), found, mode, stmt_span, at, prov);

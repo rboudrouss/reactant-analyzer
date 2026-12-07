@@ -300,14 +300,32 @@ that writes it (see *Cross-file limits*).
   [#224](https://github.com/rboudrouss/reactant-analyzer/issues/224).
 - **Library stores are one slot the analysis does not own** (ADR-046). A held router hook result
   (`useSearchParams`, `useParams`, `usePathname`, `useLocation`, `useMatch`) is a read of that
-  slot, and a visible mover is a write of it, in every phase but a handler: a call through what a
+  slot, and so is a cache library's held value [#296](https://github.com/rboudrouss/reactant-analyzer/issues/296):
+  SWR's `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`),
+  TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`), each
+  with its hook's arguments' sources. Not held, read as possibly new at any render: the result
+  object itself, SWR's `isLoading` and `isValidating` and TanStack's status flags (not claimed
+  stable), a value at a call whose options may carry `fallbackData`, `fallback` or `use` (SWR) or
+  `select` or `placeholderData` (TanStack) — an option the analysis cannot read (a spread, a call,
+  a prop, a name of a module or an import that is no function of the program) counts as one — and
+  every SWR value in a program that imports or re-exports `SWRConfig` or the package's namespace.
+  Assumed: a response from the network is an event from outside, which no loop of the program's
+  own needs; a TanStack client's default options hold the same functions across renders (a client
+  built in a render writes the store); SWR's devtools middleware (`window.__SWR_DEVTOOLS_USE__`)
+  hands back the hook's value. A writer handed on as a value — a prop, an argument, a member of an
+  object handed on, a return — makes any state write of the program a possible write of the
+  store, the reading a value that may differ at any render had. A visible mover is a write of the
+  slot, in every phase but a handler: a call through what a
   summary names a store writer, under any name the bindings reach — a navigator
   (`useNavigate()`'s result, `router.push`/`replace`, the setter of react-router's
   `useSearchParams` tuple) or a library's mutator (SWR's `mutate` off `useSWR`,
   `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`, and the
-  package's own `mutate` export, read off the file's named imports;
-  TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
-  `mutate`, `mutateAsync` and `reset`) — `history.*`, `location.assign`, a write to
+  package's own `mutate` export, read off the file's named imports, `useSWRConfig()`'s `cache`,
+  `useSWRMutation`'s `reset`;
+  TanStack Query's `QueryClient` cache writes, its caches and default options, a query's `refetch`
+  and page fetches, a mutation's `mutate`, `mutateAsync` and `reset`, a client's cache writes by
+  method name off any receiver and `clear()` off a client no scope of the component binds, and
+  `new QueryClient()`) — `history.*`, `location.assign`, a write to
   `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. A component whose render reads a
   held value, or calls a library hook that reads the store (`useSWR` and its variants, TanStack's
   queries, `useMutation`, `useIsFetching`, `useIsMutating`), re-renders on a write of it and hands

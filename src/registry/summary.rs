@@ -53,6 +53,31 @@ pub trait HookSummary: Send + Sync {
     fn reads_store(&self) -> bool {
         false
     }
+
+    /// The options a call may pass that make a held member of the result
+    /// computed anew at a render, with no write of the store (SWR's
+    /// `fallbackData`, TanStack's `select`): a held member holds only at a
+    /// call none of whose arguments may carry one (#296).
+    fn unholding_options(&self) -> Option<Unholding> {
+        None
+    }
+
+    /// The package export through which a program configures what every
+    /// call reads, the same options included (SWR's `SWRConfig`): a held
+    /// member holds only in a program that never imports it (#296).
+    fn configured_by(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+}
+
+/// Where a call's options are, and which of them unhold its held members
+/// ([`HookSummary::unholding_options`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unholding {
+    /// The first argument that may hold options: SWR's key comes first and
+    /// is never read as them.
+    pub from: usize,
+    pub keys: &'static [&'static str],
 }
 
 // ── SummaryRegistry ───────────────────────────────────────────────────────────
@@ -159,44 +184,81 @@ impl SummaryRegistry {
         // claim its member had before it was named a writer: these tables add
         // writes, not identities, and a stability claim is the direction that
         // loses findings.
-        for (pkg, hook) in [
-            ("swr", "useSWR"),
-            ("swr", "useSWRConfig"),
-            ("swr/immutable", "useSWRImmutable"),
-        ] {
-            r.register_for_package(pkg, Box::new(ShapeSummary(hook, SWR_MEMBERS)));
-        }
+        // A cache library's result holds the cached reference (#296): its
+        // `data` and `error` are one reference between two writes of the
+        // store, unless an option of the call or the library's configuration
+        // computes them anew at a render.
+        let swr = |name, members| CachedShape {
+            name,
+            members,
+            unholding: Some(SWR_UNHOLDING),
+            configured_by: Some(("swr", "SWRConfig")),
+        };
+        r.register_for_package("swr", Box::new(swr("useSWR", SWR_MEMBERS)));
+        r.register_for_package(
+            "swr/immutable",
+            Box::new(swr("useSWRImmutable", SWR_MEMBERS)),
+        );
+        r.register_for_package(
+            "swr/infinite",
+            Box::new(swr("useSWRInfinite", SWR_INFINITE_MEMBERS)),
+        );
+        r.register_for_package(
+            "swr/mutation",
+            Box::new(swr("useSWRMutation", SWR_MUTATION_MEMBERS)),
+        );
+        r.register_for_package(
+            "swr",
+            Box::new(ShapeSummary("useSWRConfig", SWR_CONFIG_MEMBERS)),
+        );
         // The package's own `mutate` is the default cache's
         // `internalMutate` bound to it (`config-context…mjs:398`, `:488`,
         // exported from `dist/index/index.mjs:4`).
         r.register_export("swr", "mutate", SummaryValue::StoreWriter { stable: true });
-        r.register_for_package(
-            "swr/infinite",
-            Box::new(ShapeSummary("useSWRInfinite", SWR_INFINITE_MEMBERS)),
+        // The internal entry hands out the same default cache and its
+        // `mutate` (`dist/_internal/index.mjs:2`, `:123`).
+        r.register_export(
+            "swr/_internal",
+            "mutate",
+            SummaryValue::StoreWriter { stable: true },
         );
-        r.register_for_package(
-            "swr/mutation",
-            Box::new(ShapeSummary("useSWRMutation", SWR_MUTATION_MEMBERS)),
-        );
+        r.register_export("swr/_internal", "cache", WRITER);
         r.register_for_package(
             "@tanstack/react-query",
             Box::new(ShapeSummary("useQueryClient", TANSTACK_CLIENT_MEMBERS)),
         );
+        // A client the program builds is a store of its own, which every
+        // query of its provider reads, its default options included
+        // (query-core 5.99.0 `build/modern/queryClient.js:26-33`, `:256-296`).
+        for pkg in ["@tanstack/react-query", "@tanstack/query-core"] {
+            r.register_export(pkg, "QueryClient", WRITER);
+        }
+        let query = |name, members| CachedShape {
+            name,
+            members,
+            unholding: Some(TANSTACK_UNHOLDING),
+            configured_by: None,
+        };
         for hook in ["useQuery", "useSuspenseQuery"] {
             r.register_for_package(
                 "@tanstack/react-query",
-                Box::new(ShapeSummary(hook, TANSTACK_QUERY_MEMBERS)),
+                Box::new(query(hook, TANSTACK_QUERY_MEMBERS)),
             );
         }
         for hook in ["useInfiniteQuery", "useSuspenseInfiniteQuery"] {
             r.register_for_package(
                 "@tanstack/react-query",
-                Box::new(ShapeSummary(hook, TANSTACK_INFINITE_MEMBERS)),
+                Box::new(query(hook, TANSTACK_INFINITE_MEMBERS)),
             );
         }
         r.register_for_package(
             "@tanstack/react-query",
-            Box::new(ShapeSummary("useMutation", TANSTACK_MUTATION_MEMBERS)),
+            Box::new(CachedShape {
+                name: "useMutation",
+                members: TANSTACK_MUTATION_MEMBERS,
+                unholding: None,
+                configured_by: None,
+            }),
         );
         r.register_for_package(
             "@mantine/form",
@@ -344,6 +406,37 @@ impl HookSummary for Subscribed {
     }
     fn reads_store(&self) -> bool {
         true
+    }
+    fn unholding_options(&self) -> Option<Unholding> {
+        self.0.unholding_options()
+    }
+    fn configured_by(&self) -> Option<(&'static str, &'static str)> {
+        self.0.configured_by()
+    }
+}
+
+/// A shaped hook result whose held members are a cached reference of a
+/// library (#296): held while no option of the call nor the library's
+/// configuration recomputes them at a render.
+struct CachedShape {
+    name: &'static str,
+    members: &'static [(&'static str, SummaryValue)],
+    unholding: Option<Unholding>,
+    configured_by: Option<(&'static str, &'static str)>,
+}
+
+impl HookSummary for CachedShape {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn members(&self) -> &'static [(&'static str, SummaryValue)] {
+        self.members
+    }
+    fn unholding_options(&self) -> Option<Unholding> {
+        self.unholding
+    }
+    fn configured_by(&self) -> Option<(&'static str, &'static str)> {
+        self.configured_by
     }
 }
 
@@ -499,20 +592,56 @@ const MANTINE_FORM_MEMBERS: &[(&str, SummaryValue)] =
 /// `useAtomValue` returns the value and stays ⊤.
 const JOTAI_ATOM_MEMBERS: &[(&str, SummaryValue)] = &[("1", SummaryValue::StableRef)];
 
-/// SWR (2.4.2) `useSWR`, `useSWRConfig`, `useSWRImmutable`. `data`, `error`
-/// and `isLoading` are the whole point of the hook changing, so they stay ⊤.
+/// SWR (2.4.2) `useSWR` and `useSWRImmutable`, which is `useSWR` with a
+/// middleware (`dist/immutable/index.mjs:12`).
+///
+/// `data` and `error` are held (#296): they are the cache entry's, read
+/// through `useSyncExternalStore` (`dist/index/index.mjs:273-281`), whose
+/// snapshot keeps its reference until the entry is written
+/// (`:207-266`); a revalidation keeps the cached reference when SWR's
+/// `compare` (`dequal`, `config-context…mjs:487`) finds the answer equal
+/// (`index.mjs:463`). The two exceptions are options: with the entry
+/// empty, `data` is the `fallbackData` option or the configuration's
+/// `fallback` (`index.mjs:185`, `:282`), and a `use` middleware may return
+/// anything ([`SWR_UNHOLDING`]). The same lines read in 2.1.5
+/// (`core/dist/index.mjs:30`, `:84-103`) and 2.2.4 (`:53`, `:107-129`,
+/// `:151-155`). `isLoading` and `isValidating` are not held: they are
+/// computed from the first mount at a render (`index.mjs:315-333`).
+///
 /// `mutate` is stable and writes the cache: `useSWR`'s is
 /// `useCallback(… internalMutate(cache, keyRef.current, …), [])`
-/// (`dist/index/index.mjs:523-527`, returned at `:671`), the config's the
-/// cache's own `internalMutate.bind(UNDEFINED, provider)`
-/// (`dist/_internal/config-context-12s-fLme8m6q.mjs:398`), and
-/// `useSWRImmutable` is `useSWR` with a middleware
-/// (`dist/immutable/index.mjs:12`). `internalMutate` stores the value
-/// through the cache helper's setter, which calls every subscriber of the
-/// key before it returns (`config-context…mjs:33-48`, `:302-358`,
-/// `:414-421`); with no value it revalidates the key (`:277-280`).
-const SWR_MEMBERS: &[(&str, SummaryValue)] =
-    &[("mutate", SummaryValue::StoreWriter { stable: true })];
+/// (`dist/index/index.mjs:523-527`, returned at `:671`). `internalMutate`
+/// stores the value through the cache helper's setter, which calls every
+/// subscriber of the key before it returns (`config-context…mjs:33-48`,
+/// `:302-358`, `:414-421`); with no value it revalidates the key
+/// (`:277-280`).
+const SWR_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("data", SummaryValue::Held),
+    ("error", SummaryValue::Held),
+    ("mutate", SummaryValue::StoreWriter { stable: true }),
+];
+
+/// The options that make SWR's `data` computed at a render: the fallback
+/// returned while the entry is empty, inline or from the configuration
+/// (`dist/index/index.mjs:185`), and a middleware, which wraps the hook and
+/// returns what it likes (`dist/_internal/index.mjs:75-91`, the
+/// configuration's merged at `config-context…mjs:522-523`). The key comes
+/// first and is never read as options (`dist/_internal/index.mjs:80`,
+/// `normalize`).
+const SWR_UNHOLDING: Unholding = Unholding {
+    from: 1,
+    keys: &["fallbackData", "fallback", "use"],
+};
+
+/// `useSWRConfig()`: the config's `mutate` is the cache's own
+/// `internalMutate.bind(UNDEFINED, provider)`
+/// (`dist/_internal/config-context-12s-fLme8m6q.mjs:398`), and `cache` is
+/// the provider itself, whose `set` and `delete` change what every hook of
+/// a key reads at its next render (`:414-421`).
+const SWR_CONFIG_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("mutate", SummaryValue::StoreWriter { stable: true }),
+    ("cache", WRITER),
+];
 
 /// A store writer whose identity is not claimed: the member read ⊤ before it
 /// was named a writer.
@@ -520,12 +649,25 @@ const WRITER: SummaryValue = SummaryValue::StoreWriter { stable: false };
 
 /// SWR's `useSWRInfinite`: `mutate` and `setSize` write the cache, through
 /// `useCallback`s over `[infiniteKey, cache]`, the key's identity
-/// (`dist/infinite/index.mjs:245-280`, `:282-321`).
-const SWR_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[("mutate", WRITER), ("setSize", WRITER)];
+/// (`dist/infinite/index.mjs:245-280`, `:282-321`). `data` and `error` are
+/// the getters of an inner `useSWR`'s (`:324-334`), held as its are.
+const SWR_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("data", SummaryValue::Held),
+    ("error", SummaryValue::Held),
+    ("mutate", WRITER),
+    ("setSize", WRITER),
+];
 
 /// SWR's `useSWRMutation`: `trigger` calls the cache's `mutate` on its key
-/// (`dist/mutation/index.mjs:89-150`, the call at `:110`).
-const SWR_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[("trigger", WRITER)];
+/// (`dist/mutation/index.mjs:89-150`, the call at `:110`), and `trigger` and
+/// `reset` set the hook's own state (`:106-108`, `:145`), which `data` and
+/// `error` read (`:162-169`): held, moved by those two only.
+const SWR_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("data", SummaryValue::Held),
+    ("error", SummaryValue::Held),
+    ("trigger", WRITER),
+    ("reset", WRITER),
+];
 
 /// TanStack Query (query-core 5.99.0) `useQueryClient()`: the methods of
 /// `QueryClient` that write the query or mutation cache
@@ -534,7 +676,14 @@ const SWR_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[("trigger", WRITER)];
 /// `removeQueries` (`:119-126`), `resetQueries` (`:127-141`),
 /// `cancelQueries` (`:142-148`), `invalidateQueries` (`:149-165`),
 /// `refetchQueries` (`:166-181`), the fetches (`:75-86`, `:182-205`),
-/// `resumePausedMutations` (`:206-211`), `clear` (`:297-300`).
+/// `resumePausedMutations` (`:206-211`), `clear` (`:297-300`); the caches
+/// it hands out, whose methods write them (`getQueryCache`,
+/// `getMutationCache`, `:212-217`); the default options every query and
+/// mutation reads, `select` and `placeholderData` among them
+/// (`setDefaultOptions`, `setQueryDefaults`, `setMutationDefaults`,
+/// `:221-245`, read at `:256-296`). A client reached otherwise than through
+/// this hook (a module's, an argument) writes through the same method names
+/// ([`crate::engine::store`]).
 const TANSTACK_CLIENT_MEMBERS: &[(&str, SummaryValue)] = &[
     ("setQueryData", WRITER),
     ("setQueriesData", WRITER),
@@ -551,15 +700,49 @@ const TANSTACK_CLIENT_MEMBERS: &[(&str, SummaryValue)] = &[
     ("prefetchInfiniteQuery", WRITER),
     ("resumePausedMutations", WRITER),
     ("clear", WRITER),
+    ("getQueryCache", WRITER),
+    ("getMutationCache", WRITER),
+    ("setDefaultOptions", WRITER),
+    ("setQueryDefaults", WRITER),
+    ("setMutationDefaults", WRITER),
 ];
 
 /// A TanStack query's result: `refetch` fetches the query again
 /// (`build/modern/queryObserver.js:158`, in the result at `:336`).
-const TANSTACK_QUERY_MEMBERS: &[(&str, SummaryValue)] = &[("refetch", WRITER)];
+///
+/// `data` and `error` are held (#296): `createResult` builds a new result
+/// object at each render, whose `data` and `error` are the query state's
+/// (query-core 5.99.0 `build/modern/queryObserver.js:236-374`, read at
+/// `:262-263`, put in the result at `:312-322`; 5.100.9 the same lines;
+/// 5.32.1 `:224-333`, `:250`, `:266`), unless an option recomputes them
+/// ([`TANSTACK_UNHOLDING`]). The query's state changes only through the
+/// client's writes and its own fetches.
+const TANSTACK_QUERY_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("data", SummaryValue::Held),
+    ("error", SummaryValue::Held),
+    ("refetch", WRITER),
+];
+
+/// The options that make a query's `data` computed at a render: an inline
+/// `select` runs again whenever its function is not the one the last
+/// result used, and its result is kept only when structurally equal plain
+/// data (5.99.0 `queryObserver.js:286-301`, `utils.js:107-187`); a
+/// `placeholderData` that is not the last one's is taken anew
+/// (`:265-285`). 5.32.1 reads them the same way (`:251-298`). Every
+/// argument is read: the options first, and a client second, read as
+/// options would be.
+const TANSTACK_UNHOLDING: Unholding = Unholding {
+    from: 0,
+    keys: &["select", "placeholderData"],
+};
 
 /// An infinite query's result: `refetch`, and the page fetches
 /// (`build/modern/infiniteQueryObserver.js:27-42`, in the result at `:54-55`).
+/// It spreads the query's result (`:37-60` in 5.100.9), whose `data` and
+/// `error` are held as [`TANSTACK_QUERY_MEMBERS`]'.
 const TANSTACK_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("data", SummaryValue::Held),
+    ("error", SummaryValue::Held),
     ("refetch", WRITER),
     ("fetchNextPage", WRITER),
     ("fetchPreviousPage", WRITER),
@@ -568,8 +751,13 @@ const TANSTACK_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
 /// `useMutation()`'s result: `mutate` and `mutateAsync` run the mutation
 /// (react-query 5.99.0 `build/modern/useMutation.js:31-40`), `reset` clears
 /// its state (query-core `build/modern/mutationObserver.js:50`, in the
-/// result at `:72`).
+/// result at `:72`). `data` and `error` are the mutation state's
+/// (`mutationObserver.js:63-72`, read through `useSyncExternalStore` at
+/// `useMutation.js:23-30`): held, moved by those writers and by the
+/// mutation they start.
 const TANSTACK_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
+    ("data", SummaryValue::Held),
+    ("error", SummaryValue::Held),
     ("mutate", WRITER),
     ("mutateAsync", WRITER),
     ("reset", WRITER),
@@ -849,6 +1037,7 @@ mod tests {
         for hook in ["useSWR", "useSWRConfig"] {
             assert_eq!(member("swr", hook, "mutate"), stable, "{hook}");
         }
+        assert_eq!(member("swr", "useSWRConfig", "cache"), unclaimed);
         assert_eq!(member("swr/immutable", "useSWRImmutable", "mutate"), stable);
         assert_eq!(
             member("swr/infinite", "useSWRInfinite", "setSize"),
@@ -922,10 +1111,60 @@ mod tests {
         }
         let swr = r.get("useSWR", Some("swr")).unwrap();
         assert_eq!(swr.name(), "useSWR");
+        assert_eq!(swr.members(), SWR_MEMBERS);
+        assert_eq!(swr.unholding_options(), Some(SWR_UNHOLDING));
+        assert_eq!(swr.configured_by(), Some(("swr", "SWRConfig")));
+    }
+
+    /// A cache library's `data` and `error` are held, and only those (#296):
+    /// the status flags SWR computes from the first mount, the whole result
+    /// object and a store writer are not.
+    #[test]
+    fn cache_libraries_hold_data_and_error() {
+        let r = SummaryRegistry::new_with_common();
+        let tq = "@tanstack/react-query";
+        for (pkg, hook) in [
+            ("swr", "useSWR"),
+            ("swr/immutable", "useSWRImmutable"),
+            ("swr/infinite", "useSWRInfinite"),
+            ("swr/mutation", "useSWRMutation"),
+            (tq, "useQuery"),
+            (tq, "useSuspenseQuery"),
+            (tq, "useInfiniteQuery"),
+            (tq, "useSuspenseInfiniteQuery"),
+            (tq, "useMutation"),
+        ] {
+            let s = r.get(hook, Some(pkg)).unwrap();
+            let held: Vec<&str> = s
+                .members()
+                .iter()
+                .filter(|(_, v)| *v == SummaryValue::Held)
+                .map(|(k, _)| *k)
+                .collect();
+            assert_eq!(held, ["data", "error"], "{hook}");
+            assert!(!s.held_across_updates(), "{hook}: the container is not");
+        }
+        let query = r.get("useQuery", Some(tq)).unwrap();
         assert_eq!(
-            swr.members(),
-            &[("mutate", SummaryValue::StoreWriter { stable: true })]
+            query.unholding_options().map(|u| u.keys),
+            Some(&["select", "placeholderData"][..])
         );
+        assert_eq!(
+            r.get("useMutation", Some(tq)).unwrap().unholding_options(),
+            None
+        );
+        assert_eq!(
+            r.get("useSWRMutation", Some("swr/mutation"))
+                .unwrap()
+                .members()
+                .iter()
+                .find(|(k, _)| *k == "reset")
+                .map(|(_, v)| v.clone()),
+            Some(WRITER)
+        );
+        for (pkg, name) in [(tq, "QueryClient"), ("@tanstack/query-core", "QueryClient")] {
+            assert_eq!(r.export(pkg, name), Some(&WRITER), "{pkg}");
+        }
     }
 
     /// `useSelectedLayoutSegments` builds a new array at each call: known,

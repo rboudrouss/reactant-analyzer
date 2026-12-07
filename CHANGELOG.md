@@ -109,6 +109,22 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **A cache library's value moves when its store is written, not at any render** (#296): SWR's
+  `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`) and
+  TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`) are one
+  reference between two writes of the library store, as each library's source shows. An effect
+  that copies them into state (`useEffect(() => setSelected(data?.date), [data])`) is no longer
+  "may differ at any render", and its Warning goes; an effect that writes the store, or a key
+  computed from the state the effect writes, keeps it, through the store. Not held where the
+  value is computed anew at a render: an option the call may pass (`fallbackData`, `fallback`, a
+  `use` middleware; `select`, `placeholderData`), options the analysis cannot read (a spread, a
+  call, a prop), the whole result object, or any SWR value in a program that imports
+  `SWRConfig`. A held member of a summary read through a destructuring is read as held too
+  (react-router's `const [searchParams] = useSearchParams()`). Writers added so the store's
+  writes stay seen: SWR's `cache` and `useSWRMutation`'s `reset`; a TanStack client's caches and
+  default options, its cache writes under their method names off any receiver (a module's client),
+  `clear()` off a client no scope binds, and `new QueryClient()` itself. A writer handed on as a
+  value (a prop, an argument) makes any state write of the program a possible write of the store.
 - **A setter handed to program code the analysis does not follow is an Info
   by default** (breaking, #480): `setter-in-render` and `cross-setter-in-render`
   rows saying "handed to a callee with no timing summary" (an element type it

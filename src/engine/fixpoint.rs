@@ -340,6 +340,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         &mut splice_salt,
         &mut spliced,
         &mut reads_store,
+        &comp_file,
+        &|package, export| program.modules.reaches_export(package, export),
     );
 
     // Every `new` of a class a module of the program defines runs its
@@ -2074,6 +2076,8 @@ fn expand_custom_hooks(
     salt: &mut SpliceIds,
     names: &mut SplicedNames,
     reads_store: &mut bool,
+    comp_file: &std::path::Path,
+    reaches_export: &dyn Fn(&str, &str) -> bool,
 ) {
     let Some(reg) = hook_registry else {
         return;
@@ -2127,6 +2131,32 @@ fn expand_custom_hooks(
             // render_cfg binding so the fixpoint sees the right abstraction.
             if let Some(summary) = config.summary_registry.get(&name, import_source.as_deref()) {
                 *reads_store |= summary.reads_store();
+                // A held member holds at a call whose options cannot
+                // compute it anew at a render, in a program that does not
+                // configure the library (#296); written in the file it is
+                // spliced from, the call names that file's functions.
+                let voidable = (summary.unholding_options().is_some()
+                    || summary.configured_by().is_some())
+                    && summary
+                        .members()
+                        .iter()
+                        .any(|(_, v)| *v == SummaryValue::Held);
+                let holds = !voidable || {
+                    let bindings = crate::ir::bindings::local_bindings(render_cfg);
+                    let bound = |v: &str| bindings.get(v).cloned().unwrap_or_default();
+                    let file = regions
+                        .entry_files
+                        .get(&custom_label)
+                        .map_or(comp_file, |f| f.as_path());
+                    let function = |v: &str| config.function_registry.resolve(file, v).is_some();
+                    summary.unholding_options().is_none_or(|u| {
+                        !crate::engine::store::options_may_carry(
+                            &call_args, u.from, u.keys, &bound, &function,
+                        )
+                    }) && summary
+                        .configured_by()
+                        .is_none_or(|(package, export)| !reaches_export(package, export))
+                };
                 // A per-member contract needs an allocation site of its own —
                 // one per call, so two `useForm()`s are two objects. Drawn
                 // from the component's splice cursor, the same supply a graft
@@ -2144,6 +2174,7 @@ fn expand_custom_hooks(
                             summary
                                 .members()
                                 .iter()
+                                .filter(|(_, v)| holds || *v != SummaryValue::Held)
                                 .map(|(k, v)| ((*k).to_string(), v.clone()))
                                 .collect(),
                         ),

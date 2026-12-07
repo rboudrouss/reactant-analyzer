@@ -707,6 +707,14 @@ fn unproven(
                  that reads it"
             ),
         ),
+        Some(Obstacle::Escaped) => (
+            "store",
+            format!(
+                "a library store writer is handed{at} to code whose calls the analysis does not \
+                 follow, so a change of {from} may be followed by a write of the store, which \
+                 re-renders every component that reads it"
+            ),
+        ),
         Some(Obstacle::Listener) => (
             "listener",
             format!(
