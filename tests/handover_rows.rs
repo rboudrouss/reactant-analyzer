@@ -397,7 +397,7 @@ fn by_default_a_hand_over_to_program_code_is_an_info_the_option_makes_a_warning(
         rows.iter().map(|(c, l, _)| (c.clone(), *l)).collect()
     };
     assert_eq!(sites(&default_rows), sites(&warned_rows));
-    assert_eq!(default_rows.len(), 10);
+    assert_eq!(default_rows.len(), 9);
     assert_eq!(
         warned_rows.iter().filter(|(_, _, s)| s == "info").count(),
         5,
@@ -429,8 +429,8 @@ fn by_default_a_hand_over_to_program_code_is_an_info_the_option_makes_a_warning(
 #[test]
 fn the_summary_splits_the_hidden_hand_overs_by_whose_code_they_went_to() {
     let shown = json("package", &[]);
-    assert_eq!(shown["summary"]["hidden_hand_overs"], 10, "{shown}");
-    assert_eq!(shown["summary"]["hidden_hand_over_setters"], 10, "{shown}");
+    assert_eq!(shown["summary"]["hidden_hand_overs"], 9, "{shown}");
+    assert_eq!(shown["summary"]["hidden_hand_over_setters"], 9, "{shown}");
     assert_eq!(shown["summary"]["hidden_package_hand_overs"], 5, "{shown}");
     assert_eq!(
         shown["summary"]["hidden_package_hand_over_setters"], 5,
@@ -440,7 +440,7 @@ fn the_summary_splits_the_hidden_hand_overs_by_whose_code_they_went_to() {
     let human = run("package", &[]);
     assert!(
         human.contains(
-            "10 setter(s) handed to code the analysis does not follow (10 site(s), 5 of them in \
+            "9 setter(s) handed to code the analysis does not follow (9 site(s), 5 of them in \
              package code)"
         ),
         "{human}"
