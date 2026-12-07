@@ -372,7 +372,7 @@ that writes it (see *Cross-file limits*).
   code the analysis does not follow is that hand-over, as a state setter's is
   [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508). Like a setter's, a writer
   stored in state by a lazy initializer (`useState(() => mutate)`) and called through the
-  slot is not followed.
+  slot is not followed [#519](https://github.com/rboudrouss/reactant-analyzer/issues/519).
 - It also assumes a `useMemo` or `useCallback` with an exact deps list over held values hands back
   its cached value. React documents the cache as a performance hint, not a guarantee: a React that
   dropped it would recompute a fresh value the proof reads as held
