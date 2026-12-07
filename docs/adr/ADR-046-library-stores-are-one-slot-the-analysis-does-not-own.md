@@ -63,6 +63,11 @@ assumption above now covers every callee no summary names, jotai's and react-red
 among them: the one store slot would read an effect that reads one atom and writes another as a
 loop (+221 rows on twenty), so they wait for atoms to be cells (#512).
 
+Amended by #508: a closure another component built is walked where it is called, in the caller's
+names, which bind none of its builder's. A call there through a name the closure does not bind,
+that the call relation resolves to no setter and no body and that is no global, may be a writer
+its builder binds: it is read as a write of the store, in the phase it runs in.
+
 ## Alternatives refused
 
 - **One node per library.** Stores are not independent: a navigation moves an SWR key computed

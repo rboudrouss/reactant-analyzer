@@ -330,10 +330,12 @@ that writes it (see *Cross-file limits*).
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
   the store and a render alone (`navigate(…)` in a render body, no effect), outside the churn graph
-  like `setter-in-render`'s; a store write's effect on a child's props in the convergence and
-  mount proofs, which read the props as holding across it; and a writer spelled through another
-  component's names inside a closure it hands down (`const flip = () => mutate(…)` called by a
-  child's effect): a name resolves only in the bodies on the calling component's walk
+  like `setter-in-render`'s; and a store write's effect on a child's props in the convergence and
+  mount proofs, which read the props as holding across it. A closure another component built
+  (`const flip = () => mutate(…)` called by a child's effect) is walked in the calling
+  component's names, which bind none of its builder's: a call there through a name the closure
+  does not bind, that resolves to no setter and no body of the program and is no global, is read
+  as a possible write of the store, failing closed
   [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508).
 - It also assumes a `useMemo` or `useCallback` with an exact deps list over held values hands back
   its cached value. React documents the cache as a performance hint, not a guarantee: a React that

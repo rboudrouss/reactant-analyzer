@@ -613,6 +613,7 @@ impl<'a> WriterTables<'a> {
                     self.store_exports,
                 )]
             }),
+            foreign_from: None,
             scopes: vec![Scope::root(cfg)],
             calls,
             cleanup,
@@ -2505,6 +2506,10 @@ struct SetterWalk<'a> {
     /// body on the walk's stack, the render's first, which a mover's name is
     /// resolved through. `None` for every consumer that does not ask.
     store_scopes: Option<Vec<HashMap<&'a str, Vec<&'a Expr>>>>,
+    /// Where, in [`Self::store_scopes`], the bodies of the outermost body
+    /// another component built begin, while the walk is in one: the names
+    /// that body binds, and those of the bodies it entered.
+    foreign_from: Option<usize>,
     /// Every body on the walk's stack, the root's first ([`Scope`]).
     scopes: Vec<Scope<'a>>,
     /// The call relation (ADR-047): what a call runs, what a value handed
@@ -3347,9 +3352,14 @@ impl<'a> SetterWalk<'a> {
             names,
             other_component: matches!(reached, Reached::Other),
         });
+        let foreign = self.foreign_from;
+        if matches!(reached, Reached::Other) && foreign.is_none() {
+            self.foreign_from = self.store_scopes.as_ref().map(Vec::len);
+        }
         let outer = std::mem::replace(&mut self.body_site, site.map(Some));
         self.cfg(body, depth, found, mode, prov, witness);
         self.body_site = outer;
+        self.foreign_from = foreign;
         self.scopes.pop();
     }
 
@@ -3405,6 +3415,28 @@ impl<'a> SetterWalk<'a> {
                 .collect()
         };
         crate::engine::store::call_writes(fn_, &bound, crate::engine::store::Forms::Row)
+    }
+
+    /// Is the call `id` through `fn_` one in a body another component built,
+    /// through a name that body does not bind — its builder's — which the
+    /// call relation resolves to no setter and no body? That name may be a
+    /// store writer the builder binds, which no scope here spells (#508's
+    /// class): read as one, failing closed (#296). A global of the language
+    /// or the page is no builder's name.
+    fn writes_captured(&self, id: crate::ir::types::ExprId, fn_: &'a Expr) -> bool {
+        let (Some(scopes), Some(from)) = (&self.store_scopes, self.foreign_from) else {
+            return false;
+        };
+        let Some(root) = fn_.root_var() else {
+            return false;
+        };
+        let root = root.as_str();
+        !scopes[from..].iter().any(|s| s.contains_key(root))
+            && !crate::engine::purity::page_global(root)
+            && self
+                .calls
+                .targets(id)
+                .is_none_or(|row| row.setters.is_empty() && row.bodies.is_empty())
     }
 
     /// [`Self::cfg`], with `self.body` set to `cfg`.
@@ -3703,7 +3735,9 @@ impl<'a> SetterWalk<'a> {
         }
         // A visible mover writes the store wherever it is written (ADR-046).
         match expr {
-            Expr::Call { fn_, .. } if self.writes_store(fn_) => {
+            Expr::Call { id, fn_, .. }
+                if self.writes_store(fn_) || self.writes_captured(*id, fn_) =>
+            {
                 self.store_site(expr.describe(), found, mode, stmt_span, at, prov);
             }
             Expr::CompApp { name, .. }

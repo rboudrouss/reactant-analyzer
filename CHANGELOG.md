@@ -466,6 +466,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A store writer called through a closure another component built wrote nothing: a child's effect
+  or mount calling `() => router.push(…)` or `() => mutate(…)` handed down by its parent read those
+  names in the child, which binds none of them, and a loop through the store went unreported. A
+  call in such a body through a name it does not bind, that resolves to no setter and no body of
+  the program, is now a possible write of the store, a Warning when it closes a loop (#508).
 - A program function an element renders by name is followed whatever its body: one that creates
   no element and calls no hook (`function Beacon({ api }) { api.tick(); return null; }`) was not
   analysed, so a loop through it was only a hand-over row at its parent; the call is now the
