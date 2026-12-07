@@ -89,9 +89,12 @@ restores what it changed before it ends (then the realm is pristine anyway).
 A restore of the prototypes instead of a respawn would miss whatever it did not
 list; a respawn cannot.
 
-A library's own timers are not on the virtual clock: only the timer functions
-the program itself sees are (the library calls the real `setTimeout`). A case
-must not depend on them.
+A library's own timers are on the virtual clock too: while a program runs, the
+global `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` are the
+run's clock (TanStack Query notifies its observers through `setTimeout(cb, 0)`),
+and the real ones are back once it is unmounted. A library that kept the real
+ones from its load (React's scheduler, SWR's focus and reconnect listeners)
+still runs them in real time: a case must not depend on those.
 
 ## The verdicts
 

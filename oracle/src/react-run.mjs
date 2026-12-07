@@ -356,6 +356,32 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
  */
 export async function runProgram(source, { root = "App" } = {}) {
   const clock = virtualClock();
+  const restoreTimers = installTimers(clock.api);
+  try {
+    return await runOn(clock, source, root);
+  } finally {
+    restoreTimers();
+  }
+}
+
+/**
+ * The timer functions a library reaches through the global scope, at each call: TanStack
+ * Query notifies its observers through `setTimeout(cb, 0)` (query-core 5.99.0
+ * `build/modern/timeoutManager.js:4-13,62-64`, `notifyManager.js:2,13`). While a program
+ * runs they are its virtual clock, as the program's own are, and the real ones are back once
+ * it is unmounted. Code that kept the real ones from its load (React's scheduler) keeps them.
+ */
+const GLOBAL_TIMERS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval"];
+
+function installTimers(api) {
+  const real = GLOBAL_TIMERS.map((name) => [name, globalThis[name]]);
+  for (const name of GLOBAL_TIMERS) globalThis[name] = api[name];
+  return () => {
+    for (const [name, fn] of real) globalThis[name] = fn;
+  };
+}
+
+async function runOn(clock, source, root) {
   const warnings = [];
   runs += 1;
   const errors = [];
