@@ -102,6 +102,15 @@ pub trait AbstractDomain: Clone + PartialEq + PartialOrd + std::fmt::Debug {
         self
     }
 
+    /// `typeof x` is `name` on this side (`holds`), or is not.
+    fn narrow_typeof(self, _name: &str, _holds: bool) -> Self {
+        self
+    }
+    /// Taken `x === s`: only the string `s` survives.
+    fn narrow_eq_str(self, _s: &str) -> Self {
+        self
+    }
+
     fn narrow_lt(self, _v: f64) -> Self {
         self
     }

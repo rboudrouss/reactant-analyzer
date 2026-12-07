@@ -109,6 +109,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- A method of the DOM table (`replace`, `focus`, `reset`, …) fires nothing off a
+  receiver the value layer proves a primitive or `null`/`undefined` on every
+  path, and the value layer proves more of them (#475): what a string, number
+  or boolean method returns off a value of that kind (`s.toLowerCase()`,
+  `n.toFixed(2)`), `String(x)`, `Boolean(x)`, `JSON.stringify(x)`, the string
+  members of `new URL(…)` (`hostname`, `pathname`, …), and a name under a
+  `typeof x === "string"` or a strict `x === "a"` test. Each holds only where
+  the program neither binds nor writes into `String`, `Number`, `Boolean`,
+  `Object`, `JSON` or `URL`. Measured: mantine −3 dispatch rows, dub −5 (the
+  `new URL(…).hostname.replace()` ones).
 - **A call of a function the analysis runs hands it its arguments, and no other
   code** (#485): `1 + make(setN)`, `useMemo(() => merge(inProps), …)`, a
   closure's call, `new K(setN)`, a call of a `useCallback`'s value. Every

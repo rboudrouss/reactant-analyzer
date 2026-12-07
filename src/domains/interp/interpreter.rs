@@ -2361,9 +2361,11 @@ fn spread_handlers<T: Transfer>(
 }
 
 /// The receiver `obj` of a method call is surely no DOM object, so its
-/// method is the language's and dispatches no event (#428): as spelled
-/// ([`crate::engine::listeners::language_receiver`]), or as a value surely a
-/// string, a number or a boolean.
+/// method is the language's and dispatches no event (#428, #475): as spelled
+/// ([`crate::engine::listeners::language_receiver`]), or as a value every
+/// kind of which is a primitive whose prototype is the language's, or
+/// `null` or `undefined`, off which the call throws before it runs anything
+/// ([`StateValue::primitive_kinds`]).
 fn receiver_not_dom<T: Transfer>(
     transfer: &T,
     obj: &Expr,
@@ -2371,12 +2373,13 @@ fn receiver_not_dom<T: Transfer>(
     ctx: &mut AnalysisCtx<T::Domain>,
 ) -> bool {
     use crate::engine::listeners::{language_receiver, primitive_receiver};
-    let kind = transfer
+    let kinds = transfer
         .eval_expr(obj, env, ctx)
         .as_state_value()
-        .and_then(|v| v.typeof_name());
+        .and_then(|v| v.primitive_kinds());
     let builtin = |g: &str| env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g);
-    language_receiver(obj, &builtin) || kind.is_some_and(|t| primitive_receiver(t, &builtin))
+    language_receiver(obj, &builtin)
+        || kinds.is_some_and(|ts| ts.iter().all(|t| primitive_receiver(t, &builtin)))
 }
 
 /// The value of the event name a call registers a listener for or
