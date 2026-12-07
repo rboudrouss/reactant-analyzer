@@ -436,6 +436,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   analysed, so a loop through it was only a hand-over row at its parent; the call is now the
   placed row of its body, and the parent's hand-over row goes. Such a function runs only where an
   element names it, never as a root (#492).
+- An element's default import renders the file's default export: it was looked up under the
+  importing name, so a binding the file also exports under that name ran in its place, and a
+  loop through the default was missed. A name asked through `export *` is never a default (#494).
 
 - A closure held in a state slot (`useState({ tick })`, a lazy initializer's
   result, `useReducer`'s initial state, a value a later `setS(…)` or

@@ -301,3 +301,40 @@ fn an_unrelated_namesake_renames_a_component_without_changing_its_findings() {
          got {collided_found:?}"
     );
 }
+
+/// #494: a default import renders the file's default export, whatever else
+/// the file exports under the importing name. `Quiet.tsx`'s named `Widget`
+/// calls nothing; its default, `Loud`, calls the setter it is handed while it
+/// renders, which is the body the element runs.
+#[test]
+fn a_default_import_is_the_default_export_not_a_same_named_one() {
+    for named in ["<div>clean</div>", "null"] {
+        let tmp = Tmp::new("default-import");
+        tmp.write(
+            "App.tsx",
+            r#"
+import { useState } from "react";
+import Widget from "./Quiet";
+
+export function App() {
+  const [n, setN] = useState(0);
+  return <Widget onChange={setN} value={n} />;
+}
+"#,
+        );
+        tmp.write(
+            "Quiet.tsx",
+            &format!(
+                "export function Widget() {{ return {named}; }}\n\
+                 export default function Loud({{ onChange }}) {{ onChange(1); return null; }}\n"
+            ),
+        );
+        let found = findings(&tmp, false);
+        assert!(
+            found
+                .iter()
+                .any(|(rule, comp)| rule == "cross-setter-in-render" && comp == "Loud"),
+            "`App` renders `Loud`; got {found:?}"
+        );
+    }
+}

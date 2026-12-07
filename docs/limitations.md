@@ -1353,7 +1353,12 @@ analysis does not tell apart from one that holds still
 [#411](https://github.com/rboudrouss/reactant-analyzer/issues/411). Not bound by any scope, a
 name keeps the file's stamp: the file's own top-level declarations, then its
 imports, alias included, followed through a barrel's re-exports to the
-definition. A name imported from a specifier the resolver cannot map (a
+definition. A default import is the file's `export default` — the function,
+class or name it is, the function in a `memo` / `forwardRef`, or a name
+exported `as default` — never a binding the file exports under the importing
+name; a default that is any other value (a call such as `connect(…)(X)`) is a
+child the analysis does not resolve, and `export *` never forwards a default
+[#494](https://github.com/rboudrouss/reactant-analyzer/issues/494). A name imported from a specifier the resolver cannot map (a
 package, an unknown alias, a missing file) is that package's component, which
 the analysis does not see — never a same-named component of the analysed
 tree, whose body would run in its place

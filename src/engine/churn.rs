@@ -638,7 +638,9 @@ fn mounted_unplaced(result: &ProgramAnalysisResult) -> HashSet<ComponentId> {
                     Some(ElementOrigin::Program(o)) => Some(o),
                     None => None,
                 };
-                let by_origin = origin.and_then(|o| table.id_of(o));
+                let by_origin = origin
+                    .and_then(|o| graph.origin(&o.file, &o.name, &defines))
+                    .and_then(|(file, name)| table.id_of(&CompOrigin { file, name }));
                 match by_origin {
                     Some(child) if child == *r.0 => {
                         out.insert(child);
