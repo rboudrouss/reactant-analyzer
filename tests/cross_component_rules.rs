@@ -470,6 +470,112 @@ fn a_conditionally_assigned_prop_still_fires() {
     );
 }
 
+// ── #483 — the parent's re-render must be able to move a dep ─────────────────
+
+/// The loop rows of `Child`: each row's hook and message.
+fn child_loop_rows(src: &str) -> Vec<(Option<reactant::ir::HookLabel>, String)> {
+    let result = parse_and_analyze(src);
+    let child = result.component_named("Child").expect("Child not analyzed");
+    InfiniteLoop
+        .check(&RuleCtx::new(&result, child))
+        .into_iter()
+        .map(|d| (d.hook_label, d.message))
+        .collect()
+}
+
+const OWN_STATE_DEP: &str = r#"
+    import { useEffect, useState } from "react";
+    function Child({ onAdd }) {
+      const [t, setT] = useState(0);
+      useEffect(() => { onAdd((n) => n + 1); }, [t]);
+      return <button onClick={() => setT(t + 1)}>+</button>;
+    }
+    export function App() {
+      const [n, setN] = useState(0);
+      return <div>{n}<Child onAdd={setN} /></div>;
+    }
+"#;
+
+/// The only dep is the child's own state, which the parent's re-render does
+/// not move: the effect runs once, whatever it writes into the parent.
+#[test]
+fn a_dep_no_parent_render_moves_closes_no_cross_loop() {
+    let rows = child_loop_rows(OWN_STATE_DEP);
+    assert!(rows.is_empty(), "no dep moves with `App`: {rows:?}");
+}
+
+/// The other side: the dep is the parent's state, handed down.
+#[test]
+fn a_dep_on_the_parent_state_keeps_the_cross_loop() {
+    let rows = child_loop_rows(
+        r#"
+        import { useEffect, useState } from "react";
+        function Child({ n, onSet }) {
+          useEffect(() => { onSet(n + 1); }, [n]);
+          return null;
+        }
+        export function App() {
+          const [n, setN] = useState(0);
+          return <Child n={n} onSet={setN} />;
+        }
+        "#,
+    );
+    assert!(
+        rows.iter()
+            .any(|(_, m)| m.contains("state setter of parent `App`")),
+        "{rows:?}"
+    );
+}
+
+/// A child's own slot its render writes from a prop moves with the parent.
+#[test]
+fn a_dep_written_at_render_keeps_the_cross_loop() {
+    let rows = child_loop_rows(
+        r#"
+        import { useEffect, useState } from "react";
+        function Child({ n, onAdd }) {
+          const [m, setM] = useState(n);
+          if (m !== n) setM(n);
+          useEffect(() => { onAdd((v) => v + 1); }, [m]);
+          return null;
+        }
+        export function App() {
+          const [n, setN] = useState(0);
+          return <Child n={n} onAdd={setN} />;
+        }
+        "#,
+    );
+    assert!(
+        rows.iter()
+            .any(|(_, m)| m.contains("state setter of parent `App`")),
+        "{rows:?}"
+    );
+}
+
+/// A child's own slot another effect copies from the parent's state: the
+/// loop runs through both effects, and the churn graph's cycle claims it on
+/// each once the arm leaves the second one.
+#[test]
+fn a_dep_another_effect_moves_is_claimed_by_the_cycle() {
+    let rows = child_loop_rows(
+        r#"
+        import { useEffect, useState } from "react";
+        function Child({ n, onAdd }) {
+          const [m, setM] = useState(-1);
+          useEffect(() => { setM(n); }, [n]);
+          useEffect(() => { onAdd((v) => v + 1); }, [m]);
+          return null;
+        }
+        export function App() {
+          const [n, setN] = useState(0);
+          return <Child n={n} onAdd={setN} />;
+        }
+        "#,
+    );
+    let effects: std::collections::HashSet<_> = rows.iter().map(|(l, _)| *l).collect();
+    assert_eq!(effects.len(), 2, "{rows:?}");
+}
+
 /// A reassignment whose right-hand side *mentions* a setter refutes nothing.
 #[test]
 fn a_reassignment_that_still_reaches_the_setter_fires() {
