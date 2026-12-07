@@ -318,7 +318,9 @@ fn eval_state_value(
         // A call the pass ran is what its bodies returned (#333).
         Expr::Call { id, fn_, args } => match ctx.returns.get(*id) {
             Some(returned) => returned.as_val(),
-            None => allocating_call(fn_, args, env, ctx).unwrap_or_else(StateValue::top),
+            None => builtin_result(fn_, env, ctx)
+                .or_else(|| allocating_call(fn_, args, env, ctx))
+                .unwrap_or_else(StateValue::top),
         },
         // `new` of a program class is what its construction body returned
         // (#335): the instance, or the object its constructor returns. Any
@@ -375,6 +377,111 @@ fn summary_value(sv: &crate::ir::expr::SummaryValue) -> StateValue {
             }
         }
         crate::ir::expr::SummaryValue::Str => StateValue::str_top(),
+    }
+}
+
+/// The methods of a primitive's prototype whose result is a string or a
+/// boolean whatever their arguments (ECMA-262 §22.1.3 `String.prototype`,
+/// §21.1.3 `Number.prototype`, §20.3.3 `Boolean.prototype`): `(typeof of the
+/// receiver, method, result)`. Each returns its kind or throws; none is
+/// shared by another kind of primitive under a different result.
+const PRIMITIVE_METHODS: &[(&str, &str, &str)] = &[
+    ("string", "charAt", "string"),
+    ("string", "concat", "string"),
+    ("string", "normalize", "string"),
+    ("string", "padEnd", "string"),
+    ("string", "padStart", "string"),
+    ("string", "repeat", "string"),
+    ("string", "replace", "string"),
+    ("string", "replaceAll", "string"),
+    ("string", "slice", "string"),
+    ("string", "substr", "string"),
+    ("string", "substring", "string"),
+    ("string", "toLocaleLowerCase", "string"),
+    ("string", "toLocaleUpperCase", "string"),
+    ("string", "toLowerCase", "string"),
+    ("string", "toString", "string"),
+    ("string", "toUpperCase", "string"),
+    ("string", "toWellFormed", "string"),
+    ("string", "trim", "string"),
+    ("string", "trimEnd", "string"),
+    ("string", "trimLeft", "string"),
+    ("string", "trimRight", "string"),
+    ("string", "trimStart", "string"),
+    ("string", "valueOf", "string"),
+    ("string", "endsWith", "boolean"),
+    ("string", "includes", "boolean"),
+    ("string", "isWellFormed", "boolean"),
+    ("string", "startsWith", "boolean"),
+    ("number", "toExponential", "string"),
+    ("number", "toFixed", "string"),
+    ("number", "toLocaleString", "string"),
+    ("number", "toPrecision", "string"),
+    ("number", "toString", "string"),
+    ("boolean", "toString", "string"),
+    ("boolean", "valueOf", "boolean"),
+];
+
+/// What a call of a builtin of the realm returns, by the language's
+/// semantics (#475), when the callee is surely that builtin; `None` for any
+/// other callee:
+///
+/// - a method of [`PRIMITIVE_METHODS`] off a receiver every kind of which is
+///   a primitive whose prototype is the language's, or `null` or
+///   `undefined`, off which the call throws ([`StateValue::primitive_kinds`]):
+///   the join of what each kind's method returns, a kind lacking it throwing;
+/// - `String(x)`, a string (§22.1.1.1: `""`, a symbol's description, or
+///   `ToString(x)`); `Boolean(x)`, a boolean (§20.3.1.1: `ToBoolean`);
+/// - `JSON.stringify(x)`, a string or `undefined` (§25.5.2: `undefined`
+///   for a function, a symbol, `undefined`).
+///
+/// A global is the language's where nothing the call sees binds its name and
+/// no file binds it or writes into it ([`crate::engine::ModuleScope::builtin_global`]).
+fn builtin_result(
+    callee: &Expr,
+    env: &AbstractEnv<StateValue>,
+    ctx: &mut AnalysisCtx<StateValue>,
+) -> Option<StateValue> {
+    let language = |g: &str, env: &AbstractEnv<StateValue>, ctx: &AnalysisCtx<StateValue>| {
+        env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g)
+    };
+    let of_kind = |kind: &str| match kind {
+        "string" => StateValue::str_top(),
+        _ => StateValue::boolean(BoolVal::Top),
+    };
+    match callee.peel_ts() {
+        Expr::Var(g) if g == "String" && language(g, env, ctx) => Some(of_kind("string")),
+        Expr::Var(g) if g == "Boolean" && language(g, env, ctx) => Some(of_kind("boolean")),
+        Expr::FieldAccess { obj, field }
+            if field == "stringify"
+                && matches!(obj.peel_ts(), Expr::Var(j) if j == "JSON" && language(j, env, ctx)) =>
+        {
+            Some(StateValue::str_top().join(&StateValue::undefined()))
+        }
+        Expr::FieldAccess { obj, field }
+            if PRIMITIVE_METHODS.iter().any(|(_, m, _)| m == field) =>
+        {
+            let kinds = eval_state_value(obj, env, ctx).primitive_kinds()?;
+            let proto = |t: &str| match t {
+                "string" => "String",
+                "number" => "Number",
+                _ => "Boolean",
+            };
+            if !language("Object", env, ctx) || kinds.iter().any(|t| !language(proto(t), env, ctx))
+            {
+                return None;
+            }
+            kinds
+                .iter()
+                .filter_map(|t| {
+                    PRIMITIVE_METHODS
+                        .iter()
+                        .find(|(on, m, _)| on == t && m == field)
+                        .map(|(_, _, gives)| of_kind(gives))
+                })
+                .reduce(|a, b| a.join(&b))
+        }
+        _ => None,
     }
 }
 
@@ -1100,6 +1207,11 @@ fn eval_member(
     env: &AbstractEnv<StateValue>,
     ctx: &mut AnalysisCtx<StateValue>,
 ) -> StateValue {
+    if let Some(m) = member
+        && let Some(value) = url_member(obj, m, env, ctx)
+    {
+        return value;
+    }
     let sites = alloc_literal(&StateValueTransfer, obj, env, ctx);
     let (vals, open) = match &sites {
         Some(sites) => {
@@ -1157,6 +1269,32 @@ fn eval_member(
         ..StateValue::top()
     };
     placed.map_or(any.clone(), |p| p.join(&any))
+}
+
+/// What `member` of the object `obj` builds is when `obj` is `new URL(…)`
+/// of the realm's `URL` (#475): each member the URL Standard's `URL` class
+/// gives as a `USVString` getter of its prototype (§6.1, "URL class") is a
+/// string, and the object holds no own member that could shadow it. The
+/// realm's `URL` is the global no file binds, assigns or writes into
+/// ([`crate::engine::ModuleScope::builtin_global`]); a replacement through
+/// the global object (`window.URL = …`) is not seen (#408).
+fn url_member(
+    obj: &Expr,
+    member: &str,
+    env: &AbstractEnv<StateValue>,
+    ctx: &AnalysisCtx<StateValue>,
+) -> Option<StateValue> {
+    const STRINGS: &[&str] = &[
+        "href", "origin", "protocol", "username", "password", "host", "hostname", "port",
+        "pathname", "search", "hash",
+    ];
+    let Expr::New { fn_, .. } = obj.peel_ts() else {
+        return None;
+    };
+    let realm = matches!(fn_.peel_ts(), Expr::Var(c) if c == "URL"
+        && env.lookup_env_val(c).is_none()
+        && ctx.query.builtin_global(c));
+    (realm && STRINGS.contains(&member)).then(StateValue::str_top)
 }
 
 /// Extract per-prop abstract values from a props expression.

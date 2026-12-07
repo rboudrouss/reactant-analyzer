@@ -292,6 +292,31 @@ impl StateValue {
         None
     }
 
+    /// The `typeof` of every primitive the value may be, when it may be
+    /// nothing else but `null` or `undefined` — off which a member read
+    /// throws (ECMA-262 §7.3.2 GetV: ToObject of either is a TypeError), so
+    /// a method call off the value runs a method of one of these primitives'
+    /// prototypes or none. `None` when it may be an object, a function or a
+    /// kind no slot models.
+    pub fn primitive_kinds(&self) -> Option<Vec<&'static str>> {
+        let kinds = self.populated_kinds();
+        let primitive = KindMask::NUM | KindMask::BOOL | KindMask::STR;
+        if !kinds.only(primitive | KindMask::NULL | KindMask::UNDEF) {
+            return None;
+        }
+        Some(
+            [
+                (KindMask::NUM, "number"),
+                (KindMask::BOOL, "boolean"),
+                (KindMask::STR, "string"),
+            ]
+            .into_iter()
+            .filter(|(bit, _)| kinds.0 & bit != 0)
+            .map(|(_, name)| name)
+            .collect(),
+        )
+    }
+
     /// Exact setter identity, only when the value can be nothing else.
     pub fn as_setter(&self) -> Option<(&ComponentId, &HookLabel)> {
         // Only the setter slot may be populated (`as_one` still yields `None`
@@ -769,6 +794,57 @@ impl AbstractDomain for StateValue {
         self
     }
 
+    /// `typeof x === name` holds (or fails) on this side: the slot of that
+    /// primitive alone survives (or dies). `"undefined"`, `"object"` and
+    /// `"function"` are left alone: `typeof document.all` is `"undefined"`
+    /// (HTML Standard, "the `[[IsHTMLDDA]]` internal slot"), and the reference
+    /// slot does not tell an object from a function. `other` may hide any
+    /// kind, so it brings the surviving slot back whole.
+    fn narrow_typeof(mut self, name: &str, holds: bool) -> Self {
+        let other = self.other;
+        match (name, holds) {
+            ("string", true) => StateValue {
+                str: if other { StrConst::Top } else { self.str },
+                ..Self::bottom_value()
+            },
+            ("number", true) => StateValue {
+                num: if other { Interval::top() } else { self.num },
+                ..Self::bottom_value()
+            },
+            ("boolean", true) => StateValue {
+                boolean: if other { BoolVal::Top } else { self.boolean },
+                ..Self::bottom_value()
+            },
+            ("string", false) => {
+                self.str = StrConst::Bottom;
+                self
+            }
+            ("number", false) => {
+                self.num = Interval::bottom();
+                self
+            }
+            ("boolean", false) => {
+                self.boolean = BoolVal::Bottom;
+                self
+            }
+            _ => self,
+        }
+    }
+
+    /// Taken `x === s`: `x` is the string `s`, if it may be one.
+    fn narrow_eq_str(self, s: &str) -> Self {
+        let may = self.other
+            || match &self.str {
+                StrConst::Top => true,
+                StrConst::Set(set) => set.contains(s),
+                StrConst::Bottom => false,
+            };
+        match may {
+            true => StateValue::str_singleton(s.to_string()),
+            false => Self::bottom_value(),
+        }
+    }
+
     /// Taken `x == null` guard: only null/undefined survive (`other` may hide
     /// either, so it conservatively re-enables both).
     fn narrow_keep_nullish_only(self) -> Self {
@@ -912,6 +988,34 @@ mod tests {
     }
     fn num_point(v: f64) -> StateValue {
         StateValue::number(Interval::point(v))
+    }
+
+    /// #475: a value that may be an object, a function or an unmodelled kind
+    /// has no primitive kinds; `null` and `undefined` add none.
+    #[test]
+    fn primitive_kinds_are_the_primitives_beside_nullish() {
+        let nullish = StateValue::null().join(&StateValue::undefined());
+        assert_eq!(nullish.primitive_kinds(), Some(vec![]));
+        assert_eq!(
+            str_singleton("a").join(&nullish).primitive_kinds(),
+            Some(vec!["string"])
+        );
+        assert_eq!(
+            num_point(1.0)
+                .join(&StateValue::str_top())
+                .primitive_kinds(),
+            Some(vec!["number", "string"])
+        );
+        for not in [
+            StateValue::str_top().join(&StateValue::reference(Stability::Stable)),
+            StateValue {
+                other: true,
+                ..str_singleton("a")
+            },
+            StateValue::top(),
+        ] {
+            assert_eq!(not.primitive_kinds(), None, "{not:?}");
+        }
     }
 
     #[test]
