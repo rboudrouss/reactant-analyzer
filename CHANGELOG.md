@@ -506,6 +506,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A parameter of an inlined function or hook that no argument reaches was left unbound, so its
+  default (`function useItems({ opts } = {})`) read as an assignment of a free name: a value
+  computed from it read as one that may differ at any render. It is `undefined` now, which its
+  default then replaces, as in JavaScript (#296).
 - A store writer called through a closure another component built wrote nothing: a child's effect
   or mount calling `() => router.push(…)` or `() => mutate(…)` handed down by its parent read those
   names in the child, which binds none of them, and a loop through the store went unreported. A

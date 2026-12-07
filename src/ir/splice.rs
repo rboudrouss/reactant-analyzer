@@ -236,6 +236,16 @@ pub fn splice_callee_into_cfg(
         })
         .collect();
     let bound = positional.len().min(renamed_params.len());
+    // A parameter no argument reaches is `undefined`, which its default, if
+    // any, then replaces (#296): bound so, it is a local of the splice, not
+    // a free name the default's assignment writes.
+    if !args.iter().any(|a| matches!(a.peel_ts(), Expr::Spread(_))) {
+        param_lets.extend(renamed_params[bound..].iter().map(|p| Stmt::Let {
+            var: p.clone(),
+            rhs: Expr::Lit(crate::ir::expr::Prim::Unit),
+            span: call_span,
+        }));
+    }
     let mut callee_block_map = callee_block_map;
     // A spliced call is a plain one (a utility, a hook, by name): it binds
     // no receiver, so the `this` the callee's preamble binds is ⊤ (#338),
@@ -1295,6 +1305,47 @@ mod tests {
         assert_eq!(rename.get("reducer").map(String::as_str), Some("reducer#5"));
         assert_eq!(rename.get("step").map(String::as_str), Some("step#5"));
         assert!(!rename.contains_key("other"), "{rename:?}");
+    }
+
+    /// A parameter no argument reaches is bound to `undefined`, a local of
+    /// the splice its default then replaces, not a free name (#296); past a
+    /// spread no position is known, and it stays unbound.
+    #[test]
+    fn a_parameter_no_argument_reaches_is_undefined() {
+        let x = "x".to_string();
+        let params = ["a".to_string(), "b".to_string()];
+        let lets_of = |args: &[Expr]| {
+            let mut caller = caller(vec![let_("x", Expr::HookMarker(0, MarkerVal::Unknown))]);
+            splice_callee_into_cfg(
+                &mut caller,
+                0,
+                0,
+                Splice {
+                    callee: super::tests::caller(vec![]),
+                    params: &params,
+                    args,
+                    bound_var: Some(&x),
+                    rename: &HashMap::new(),
+                },
+            );
+            all_stmts(&caller)
+                .into_iter()
+                .filter_map(|s| match s {
+                    Stmt::Let { var, rhs, .. } if params.contains(var) => {
+                        Some(format!("{var} = {rhs:?}"))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lets_of(&[Expr::Lit(Prim::Int(1))]),
+            vec![
+                format!("a = {:?}", Expr::Lit(Prim::Int(1))),
+                format!("b = {:?}", Expr::Lit(Prim::Unit)),
+            ]
+        );
+        assert!(lets_of(&[Expr::Spread(Box::new(Expr::Var("xs".into())))]).is_empty());
     }
 
     /// A callee whose entry block is missing is not spliceable — and bailing
