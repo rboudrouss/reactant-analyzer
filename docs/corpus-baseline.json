@@ -1,18 +1,18 @@
 {
-  "total": 5924,
-  "digest": "53fe403b5aa1c9a2391b94dddee630b3da4e27302e19a31057e95aa5fe253138",
+  "total": 3435,
+  "digest": "af5c64bb33565c91855df8fdd123fe6e5eb0fdb0e191991508d36d642915ca4d",
   "by_rule": {
     "always-unstable-deps": 610,
     "conditional-hook": 11,
     "cross-component-infinite-loop": 373,
-    "cross-setter-in-render": 1262,
+    "cross-setter-in-render": 299,
     "frozen-initial-state": 73,
     "infinite-loop": 438,
     "lazy-init": 223,
     "missing-cleanup": 4,
     "missing-deps": 498,
     "redundant-set-state": 2,
-    "setter-in-render": 1555,
+    "setter-in-render": 29,
     "stale-closure": 1,
     "state-lifted-too-high": 179,
     "state-mutation": 18,
@@ -21,91 +21,119 @@
     "wasted-subtree-render": 479
   },
   "by_repo": {
-    "ai-chatbot": 53,
+    "ai-chatbot": 42,
     "bulletproof-react": 25,
-    "chakra-ui": 363,
+    "chakra-ui": 136,
     "commerce": 5,
-    "dub": 1331,
-    "excalidraw": 147,
-    "mantine": 1697,
-    "memos": 182,
-    "next-shadcn-dashboard-starter": 41,
+    "dub": 1120,
+    "excalidraw": 126,
+    "mantine": 562,
+    "memos": 160,
+    "next-shadcn-dashboard-starter": 31,
     "novel": 8,
     "precedent": 1,
-    "shadcn-admin": 31,
-    "twenty": 2037,
+    "shadcn-admin": 26,
+    "twenty": 1190,
     "zustand": 3
   },
   "hidden": {
     "ai-chatbot": {
-      "infos": 254,
-      "hand_overs": 25,
-      "setters": 28
+      "infos": 265,
+      "hand_overs": 36,
+      "setters": 39,
+      "package_hand_overs": 25,
+      "package_setters": 28
     },
     "bulletproof-react": {
       "infos": 368,
       "hand_overs": 24,
-      "setters": 30
+      "setters": 30,
+      "package_hand_overs": 24,
+      "package_setters": 30
     },
     "chakra-ui": {
-      "infos": 10687,
-      "hand_overs": 4,
-      "setters": 4
+      "infos": 10914,
+      "hand_overs": 231,
+      "setters": 237,
+      "package_hand_overs": 4,
+      "package_setters": 4
     },
     "commerce": {
       "infos": 58,
       "hand_overs": 2,
-      "setters": 2
+      "setters": 2,
+      "package_hand_overs": 2,
+      "package_setters": 2
     },
     "dub": {
-      "infos": 4275,
-      "hand_overs": 262,
-      "setters": 3665
+      "infos": 4486,
+      "hand_overs": 473,
+      "setters": 4078,
+      "package_hand_overs": 262,
+      "package_setters": 3665
     },
     "excalidraw": {
-      "infos": 393,
-      "hand_overs": 36,
-      "setters": 48
+      "infos": 414,
+      "hand_overs": 41,
+      "setters": 64,
+      "package_hand_overs": 20,
+      "package_setters": 32
     },
     "mantine": {
-      "infos": 9010,
-      "hand_overs": 1,
-      "setters": 1
+      "infos": 10145,
+      "hand_overs": 1136,
+      "setters": 1329,
+      "package_hand_overs": 1,
+      "package_setters": 1
     },
     "memos": {
-      "infos": 680,
-      "hand_overs": 141,
-      "setters": 400
+      "infos": 702,
+      "hand_overs": 163,
+      "setters": 425,
+      "package_hand_overs": 141,
+      "package_setters": 400
     },
     "next-shadcn-dashboard-starter": {
-      "infos": 666,
-      "hand_overs": 23,
-      "setters": 43
+      "infos": 676,
+      "hand_overs": 33,
+      "setters": 53,
+      "package_hand_overs": 23,
+      "package_setters": 43
     },
     "novel": {
       "infos": 106,
       "hand_overs": 11,
-      "setters": 11
+      "setters": 11,
+      "package_hand_overs": 11,
+      "package_setters": 11
     },
     "precedent": {
       "infos": 47,
       "hand_overs": 2,
-      "setters": 2
+      "setters": 2,
+      "package_hand_overs": 2,
+      "package_setters": 2
     },
     "shadcn-admin": {
-      "infos": 385,
-      "hand_overs": 26,
-      "setters": 45
+      "infos": 390,
+      "hand_overs": 31,
+      "setters": 52,
+      "package_hand_overs": 26,
+      "package_setters": 45
     },
     "twenty": {
-      "infos": 10548,
-      "hand_overs": 89,
-      "setters": 2989
+      "infos": 11395,
+      "hand_overs": 936,
+      "setters": 5605,
+      "package_hand_overs": 89,
+      "package_setters": 2989
     },
     "zustand": {
       "infos": 14,
       "hand_overs": 0,
-      "setters": 0
+      "setters": 0,
+      "package_hand_overs": 0,
+      "package_setters": 0
     }
   },
   "corpus": "00e5fa79fa000c85"
