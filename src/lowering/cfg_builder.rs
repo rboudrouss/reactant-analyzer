@@ -108,6 +108,8 @@ pub struct LowerCtx {
     /// The body being lowered is a class's constructor (#335), not a
     /// function nested in it.
     pub ctor: Option<std::sync::Arc<CtorScope>>,
+    /// The file's direct `eval` calls, by offset (#501).
+    pub evals: Rc<std::collections::HashMap<u32, super::block_scopes::EvalScope>>,
 }
 
 /// What `this` is where an expression is lowered. An arrow keeps its
@@ -153,6 +155,7 @@ impl LowerCtx {
             scoped_calls: Rc::default(),
             this: ThisScope::Opaque,
             ctor: None,
+            evals: Rc::default(),
         }
     }
 
@@ -331,6 +334,30 @@ impl BlockBuilder {
         self.add_edge(from, go, EdgeKind::IfTrue);
         self.add_edge(from, to, EdgeKind::IfFalse);
         self.start_block(go);
+    }
+
+    /// Code the analysis does not see may assign `names` here: on one arm of
+    /// a branch nothing knows, each holds an unknown value.
+    pub(super) fn may_assign_unknown(
+        &mut self,
+        names: &[String],
+        span: Option<crate::ir::SourceRange>,
+    ) {
+        if self.terminated || names.is_empty() {
+            return;
+        }
+        let join = self.new_block();
+        self.may_go_to(join);
+        for name in names {
+            self.push_stmt(Stmt::Assign {
+                var: name.clone(),
+                rhs: Expr::SummaryVal(SummaryValue::Top),
+                span,
+            });
+        }
+        let from = self.seal_with(Terminator::Jump(join));
+        self.add_edge(from, join, EdgeKind::Unconditional);
+        self.start_block(join);
     }
 
     /// Lowers `body` with throws going to `handler`, then restores the outer

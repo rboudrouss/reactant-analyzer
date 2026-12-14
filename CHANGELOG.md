@@ -505,6 +505,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   not the number 6), and `x++` evaluated to the new value instead of the old: `const z = y++;
   if (z === 0) …` was dead and a loop through it went unreported. An update now converts its
   operand to a number first, and evaluates to the converted old value or the new one (#523).
+- A direct `eval` in a component, a hook or a closure of theirs was read as a call handed a
+  string: the code it runs could call a setter or assign a local (`eval("y = 2")`) with nothing
+  reported. Every binding of the function bodies around it is now handed over at the call, and
+  each that is not a `const` may hold any value after it (#501).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the

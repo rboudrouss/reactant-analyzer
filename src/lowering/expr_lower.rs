@@ -982,7 +982,14 @@ fn bind_call_value(value: Expr, at: oxc_span::Span, builder: &mut BlockBuilder) 
 /// the call node.
 fn finish_call(call: &CallExpression, fn_: Expr, builder: &mut BlockBuilder) -> Expr {
     let fn_ = bind_call_value(fn_, call.callee.span(), builder);
-    let args = lower_arguments(&call.arguments, builder);
+    let mut args = lower_arguments(&call.arguments, builder);
+    // A direct `eval` runs code that may read, call and assign any binding of
+    // its scope (#501): each is handed to the call, and may hold anything
+    // once it returns.
+    let eval = builder.ctx.evals.get(&call.span.start).cloned();
+    if let Some(scope) = &eval {
+        args.extend(scope.reads.iter().cloned().map(Expr::Var));
+    }
     let id = builder.next_call_id();
     if builder.ctx.jsx.scoped_call(call.span.start) {
         builder.ctx.scoped_calls.borrow_mut().insert(id);
@@ -992,9 +999,17 @@ fn finish_call(call: &CallExpression, fn_: Expr, builder: &mut BlockBuilder) -> 
         fn_: Box::new(fn_),
         args,
     };
-    match &call.type_arguments {
+    let call_expr = match &call.type_arguments {
         Some(params) if !params.params.is_empty() => Expr::TSAnnotated(Box::new(call_expr)),
         _ => call_expr,
+    };
+    match eval {
+        Some(scope) => {
+            let value = bind_call_value(call_expr, call.span, builder);
+            builder.may_assign_unknown(&scope.writes, builder.span_at(call.span.start));
+            value
+        }
+        None => call_expr,
     }
 }
 

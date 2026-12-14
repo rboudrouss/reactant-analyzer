@@ -136,6 +136,8 @@ export function stmt(s) {
           return `${s.via}?.(${call});`;
         case "yield":
           return `for (const f of ${s.via}(${s.target})) ${writeCall({ ...s, target: "f" })};`;
+        case "eval":
+          return `eval(${JSON.stringify(call)});`;
         default:
           throw new Error(`print: wrap ${s.wrap}`);
       }
@@ -158,6 +160,11 @@ export function stmt(s) {
       const thrown = s.cond ? `if (${expr(s.cond)}) throw 0;` : "throw 0;";
       const attempt = `try {\n  t = ${expr(s.value)};\n  ${thrown}\n} catch ${block(s.body, 0)}`;
       return `{\n${indent(`let t = ${expr(s.init)};`, 1)}\n${indent(attempt, 1)}\n}`;
+    }
+    case "evallet": {
+      const write = JSON.stringify(`t = ${expr(s.value)}`);
+      const run = s.cond ? `if (${expr(s.cond)}) eval(${write});` : `eval(${write});`;
+      return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
     }
     case "incr":
       return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);

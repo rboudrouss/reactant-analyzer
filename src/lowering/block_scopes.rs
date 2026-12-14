@@ -13,6 +13,9 @@
 //! A read of the name in the block before its declaration resolves to the
 //! block's binding, as in JavaScript: the lowering reads a name not yet bound,
 //! ⊤, where JavaScript throws.
+//!
+//! The same resolution lists, at each direct `eval`, the bindings the code it
+//! runs may read and assign ([`direct_evals`], #501).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +48,26 @@ pub(crate) fn name_block_bindings<'a>(program: &mut Program<'a>, alloc: &'a Allo
     .visit_program(program);
 }
 
+/// The bindings a direct `eval` may read or assign where it is called (#501):
+/// every name the function bodies around the call bind, innermost first, as
+/// the lowering names them. A `const` is never assigned.
+#[derive(Debug, Clone, Default)]
+pub struct EvalScope {
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+}
+
+/// The scope of each direct `eval(…)` of `program`, by the offset of the
+/// call: a callee that is the global `eval`, called without `?.`.
+pub(crate) fn direct_evals(program: &Program) -> HashMap<u32, EvalScope> {
+    let mut scopes = Scopes::default();
+    scopes.visit_program(program);
+    scopes.resolve = true;
+    scopes.entered = 0;
+    scopes.visit_program(program);
+    scopes.evals
+}
+
 /// One scope: the names it binds, and the function body (or module) its
 /// bindings land in.
 struct Scope<'a> {
@@ -61,6 +84,8 @@ struct Binding<'a> {
     block: bool,
     /// Offset of its first declaration.
     at: u32,
+    /// A `const` or `using`, which nothing assigns.
+    constant: bool,
 }
 
 /// What a name means at one place: a binding, or a global.
@@ -91,13 +116,52 @@ struct Scopes<'a> {
     meanings: HashMap<(usize, &'a str), HashSet<Meaning>>,
     /// The binding identifiers being visited are a `var`'s.
     var: bool,
+    /// The binding identifiers being visited are a `const`'s or a `using`'s.
+    constant: bool,
     /// A function declaration's name, declared where the function is.
     declared_fn: Option<u32>,
+    evals: HashMap<u32, EvalScope>,
 }
 
 impl<'a> Scopes<'a> {
     fn current(&self) -> usize {
         *self.stack.last().expect("a scope is entered")
+    }
+
+    /// The binding `name` reads from `scope`, `None` for a global.
+    fn lookup(&self, scope: usize, name: &str) -> Option<usize> {
+        let mut scope = Some(scope);
+        while let Some(s) = scope {
+            if let Some(&b) = self.scopes[s].names.get(name) {
+                return Some(b);
+            }
+            scope = self.scopes[s].parent;
+        }
+        None
+    }
+
+    /// Every binding of the function bodies around `scope`, the innermost of
+    /// each name.
+    fn eval_scope(&self, scope: usize) -> EvalScope {
+        let mut seen = HashSet::new();
+        let mut visible = Vec::new();
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|&s| self.scopes[s].body != 0) {
+            let mut own: Vec<usize> = self.scopes[s].names.values().copied().collect();
+            own.sort_unstable();
+            let shown = |b: &usize| seen.insert(crate::ir::source_name(self.bindings[*b].name));
+            visible.extend(own.into_iter().filter(shown));
+            scope = self.scopes[s].parent;
+        }
+        let names = |keep: &dyn Fn(&Binding) -> bool| {
+            let bindings = visible.iter().map(|&b| &self.bindings[b]);
+            let kept = bindings.filter(|b| keep(b));
+            kept.map(|b| b.name.to_string()).collect()
+        };
+        EvalScope {
+            reads: names(&|_| true),
+            writes: names(&|b| !b.constant),
+        }
     }
 
     fn declare(&mut self, scope: usize, id: &BindingIdentifier<'a>) {
@@ -112,6 +176,7 @@ impl<'a> Scopes<'a> {
                     body,
                     block: scope != body,
                     at: id.span.start,
+                    constant: self.constant,
                 });
                 self.scopes[scope].names.insert(name, b);
                 self.meanings
@@ -178,8 +243,15 @@ impl<'a> Visit<'a> for Scopes<'a> {
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
         for d in &it.declarations {
             self.var = it.kind == VariableDeclarationKind::Var;
+            self.constant = matches!(
+                it.kind,
+                VariableDeclarationKind::Const
+                    | VariableDeclarationKind::Using
+                    | VariableDeclarationKind::AwaitUsing
+            );
             self.visit_binding_pattern(&d.id);
             self.var = false;
+            self.constant = false;
             if let Some(init) = &d.init {
                 self.visit_expression(init);
             }
@@ -188,6 +260,7 @@ impl<'a> Visit<'a> for Scopes<'a> {
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         let var = std::mem::take(&mut self.var);
+        let constant = std::mem::take(&mut self.constant);
         if it.is_declaration()
             && let Some(id) = &it.id
         {
@@ -205,12 +278,15 @@ impl<'a> Visit<'a> for Scopes<'a> {
         }
         walk::walk_function(self, it, flags);
         self.var = var;
+        self.constant = constant;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let var = std::mem::take(&mut self.var);
+        let constant = std::mem::take(&mut self.constant);
         walk::walk_arrow_function_expression(self, it);
         self.var = var;
+        self.constant = constant;
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
@@ -236,16 +312,7 @@ impl<'a> Visit<'a> for Scopes<'a> {
         }
         let name = it.name.as_str();
         let here = self.current();
-        let mut scope = Some(here);
-        let binding = loop {
-            match scope {
-                Some(s) => match self.scopes[s].names.get(name) {
-                    Some(&b) => break Some(b),
-                    None => scope = self.scopes[s].parent,
-                },
-                None => break None,
-            }
-        };
+        let binding = self.lookup(here, name);
         let meaning = match binding {
             Some(b) => {
                 self.referenced.insert(it.span.start, b);
@@ -266,6 +333,19 @@ impl<'a> Visit<'a> for Scopes<'a> {
                 _ => break,
             }
         }
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if self.resolve
+            && !it.optional
+            && let Expression::Identifier(callee) = it.callee.get_inner_expression()
+            && callee.name == "eval"
+            && self.lookup(self.current(), "eval").is_none()
+        {
+            let scope = self.eval_scope(self.current());
+            self.evals.insert(it.span.start, scope);
+        }
+        walk::walk_call_expression(self, it);
     }
 
     // Types bind and read no value.
@@ -483,5 +563,41 @@ mod tests {
         }
         Names(&mut names).visit_program(&ret.program);
         assert!(names.iter().all(|n| !n.contains(SPLICE_MARK)), "{names:?}");
+    }
+
+    /// Each direct `eval` of `src`, in source order, after the rename.
+    fn evals(src: &str) -> Vec<EvalScope> {
+        let alloc = Allocator::default();
+        let mut ret = Parser::new(&alloc, src, SourceType::tsx().with_module(true)).parse();
+        assert!(ret.diagnostics.is_empty(), "{:?}", ret.diagnostics);
+        name_block_bindings(&mut ret.program, &alloc);
+        let mut evals: Vec<_> = direct_evals(&ret.program).into_iter().collect();
+        evals.sort_by_key(|(at, _)| *at);
+        evals.into_iter().map(|(_, scope)| scope).collect()
+    }
+
+    #[test]
+    fn a_direct_eval_sees_every_binding_of_the_bodies_around_it() {
+        let src = "const m = 1; function f(p) { let y = 1; const c = 2; \
+                   const g = () => { let z; { let y = 3; eval(s); } }; }";
+        let [scope] = &evals(src)[..] else { panic!() };
+        assert_eq!(scope.reads, ["y", "z", "p", "c", "g"]);
+        assert_eq!(scope.writes, ["y", "z", "p"]);
+    }
+
+    #[test]
+    fn a_direct_eval_sees_a_shadowing_binding_by_its_new_name_and_not_the_outer() {
+        let src = "function f() { let y = 1; { let y = 3; eval(s); } return y; }";
+        let [scope] = &evals(src)[..] else { panic!() };
+        let inner = format!("y#s{}", src.find("y = 3").unwrap());
+        assert_eq!(scope.reads, [inner]);
+    }
+
+    #[test]
+    fn an_indirect_eval_sees_none() {
+        let src = "function f(ev) { let y = 1; (0, eval)(s); eval?.(s); window.eval(s); \
+                   ev(s); new Function(s)(); (eval)(s); (eval as any)(s); }";
+        let scopes = evals(src);
+        assert_eq!(scopes.len(), 2, "{scopes:?}");
     }
 }

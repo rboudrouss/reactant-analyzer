@@ -245,8 +245,10 @@ function genStmt(r, p, env, where, depth) {
     // A block constant under the name of an outer value, read in the block and
     // not after it (#521).
     [depth > 0 && shadowable.length ? 1 : 0, "shadow"],
-    // A local written in a `try` before a throw, read by the handler (#522).
+    // A local written in a `try` before a throw, read by the handler (#522),
+    // or written by a direct `eval` (#501).
     [depth > 0 ? 1 : 0, "trylet"],
+    [depth > 0 ? 1 : 0, "evallet"],
     // `++` / `--` on a string, a boolean or null, its value read (#523).
     [depth > 0 ? 1 : 0, "incr"],
   ]);
@@ -266,11 +268,12 @@ function genStmt(r, p, env, where, depth) {
       const outside = { ...env, reads: env.reads.filter((x) => !mentions(x)) };
       return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
     }
-    case "trylet": {
+    case "trylet":
+    case "evallet": {
       const type = r.pick(["num", "bool"]);
       const inner = { ...env, reads: [...env.reads, { e: v("t"), type }] };
       return {
-        kind: "trylet",
+        kind: choice,
         init: genExpr(r, env, type, 1),
         value: genExpr(r, inner, type, 1),
         cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
@@ -329,6 +332,8 @@ function genWrite(r, p, env, where) {
     [5, "optarg"],
     // Yielded by a generator and called by the loop that drives it (#317).
     [1, "yield"],
+    // Run by a direct `eval`, which may call any name of its scope (#501).
+    [1, "eval"],
   ]);
   if (wrap === "helper") {
     let h = p.helpers.find((x) => x.kind === "bump" && r.chance(0.5));
