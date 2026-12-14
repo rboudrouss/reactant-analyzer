@@ -490,6 +490,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A block-scoped declaration (`let`, `const`, `class`, a function in a block, a `catch`
+  parameter, a `for` head, a `switch` case) under the name of another binding overwrote it: after
+  `let y = 1; { let y = 5; }` the analysis read `y` as `5`, so a test of the outer value was dead
+  and a loop through it went unreported; a setter, a state value, a module constant or a
+  component shadowed in a block was lost the same way. Each such binding is now a binding of its
+  own scope, closures included; messages still print its source name (#521).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the

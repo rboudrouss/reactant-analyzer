@@ -10,7 +10,7 @@
 // semantics, not a second, hand-kept model of scoping.
 
 const EXPR = new Set(["num", "str", "bool", "null", "undefined", "var", "member", "bin", "not", "cond", "fcall", "obj", "arr", "arrow", "coalesce", "optcall", "or", "index"]);
-const STMT = new Set(["write", "helpercall", "call", "if", "refset"]);
+const STMT = new Set(["write", "helpercall", "call", "if", "refset", "shadow"]);
 const NULLABLE = new Set(["cleanup", "key", "cond", "spread", "default"]);
 const PLAIN = { wrap: "plain", layout: false, lazy: false, file: "App.tsx", optional: false, wrapOptional: false };
 
@@ -87,6 +87,12 @@ export function* candidates(p) {
       const arr = get(p, arrPath);
       const i = path[path.length - 1];
       for (const branch of [x.then, x.else]) yield set(p, arrPath, [...arr.slice(0, i), ...branch, ...arr.slice(i + 1)]);
+    }
+    if (x.kind === "shadow" && Array.isArray(get(p, path.slice(0, -1)))) {
+      const arrPath = path.slice(0, -1);
+      const arr = get(p, arrPath);
+      const i = path[path.length - 1];
+      yield set(p, arrPath, [...arr.slice(0, i), ...x.body, ...arr.slice(i + 1)]);
     }
     // 4. replace by a same-sort descendant, then by a literal.
     if (x.kind && (EXPR.has(x.kind) || STMT.has(x.kind))) {

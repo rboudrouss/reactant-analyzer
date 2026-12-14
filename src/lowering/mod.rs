@@ -1,3 +1,4 @@
+mod block_scopes;
 mod body_scan;
 pub mod cfg_builder;
 pub mod class_lowerer;
@@ -48,6 +49,23 @@ use crate::{
     },
     resolver::{DefaultImportResolver, ImportResolver},
 };
+
+/// `source` parsed into the program every reader of the analysis reads: its
+/// block bindings named apart where a name would mean two things in one
+/// body ([`block_scopes`], #521).
+pub fn parse<'a>(
+    alloc: &'a oxc_allocator::Allocator,
+    source: &'a str,
+    source_type: oxc_span::SourceType,
+) -> oxc_parser::ParserReturn<'a> {
+    let mut ret = oxc_parser::Parser::new(alloc, source, source_type)
+        .with_options(oxc_parser::ParseOptions::default())
+        .parse();
+    if !ret.panicked {
+        block_scopes::name_block_bindings(&mut ret.program, alloc);
+    }
+    ret
+}
 
 /// React's naming rule for a custom hook: `use` followed by an uppercase letter
 /// or a digit (`useCounter`, `use2FA`). A lowercase 4th char (`useful`,

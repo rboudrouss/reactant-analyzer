@@ -236,11 +236,15 @@ function genStmts(r, p, env, where, n, depth) {
 }
 
 function genStmt(r, p, env, where, depth) {
+  const shadowable = env.reads.filter((x) => x.e.kind === "var");
   const choice = r.weighted([
     [env.writers.length ? 8 : 0, "write"],
     [depth > 0 ? 2 : 0, "if"],
     [env.refs.length ? 1 : 0, "refset"],
     [env.fns.length ? 1 : 0, "call"],
+    // A block constant under the name of an outer value, read in the block and
+    // not after it (#521).
+    [depth > 0 && shadowable.length ? 1 : 0, "shadow"],
   ]);
   switch (choice) {
     case "write":
@@ -252,6 +256,12 @@ function genStmt(r, p, env, where, depth) {
         then: genStmts(r, p, env, where, 1, depth - 1),
         else: r.chance(0.3) ? genStmts(r, p, env, where, 1, depth - 1) : [],
       };
+    case "shadow": {
+      const { e, type } = r.pick(shadowable);
+      const mentions = (x) => x.e.kind === "var" ? x.e.name === e.name : x.e.obj?.kind === "var" && x.e.obj.name === e.name;
+      const outside = { ...env, reads: env.reads.filter((x) => !mentions(x)) };
+      return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
+    }
     case "refset": {
       const ref = r.pick(env.refs);
       return { kind: "refset", ref, value: genExpr(r, env, "num", 1) };

@@ -152,6 +152,10 @@ export function stmt(s) {
         : `if (${expr(s.cond)}) ${block(s.then, 0)}`;
     case "refset":
       return `${s.ref}.current = ${expr(s.value)};`;
+    case "shadow":
+      return block([{ kind: "const", name: s.name, value: s.value }, ...s.body], 0);
+    case "const":
+      return `const ${s.name} = ${expr(s.value)};`;
     default:
       throw new Error(`print: stmt ${s.kind}`);
   }
