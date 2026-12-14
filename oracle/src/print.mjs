@@ -87,7 +87,8 @@ function item(it) {
     case "local":
       return `const ${it.name} = ${expr(it.value)};`;
     case "effect": {
-      const hook = it.layout ? "useLayoutEffect" : "useEffect";
+      const name = it.layout ? "useLayoutEffect" : "useEffect";
+      const hook = it.cast ? `(${name} as any)` : name;
       const body = [...it.body.map(stmt)];
       if (it.cleanup) body.push(`return () => ${block(it.cleanup, 0)};`);
       const text = body.length ? `{\n${body.map((s) => indent(s, 1)).join("\n")}\n}` : "{}";
@@ -136,6 +137,8 @@ export function stmt(s) {
           return `${s.via}?.(${call});`;
         case "yield":
           return `for (const f of ${s.via}(${s.target})) ${writeCall({ ...s, target: "f" })};`;
+        case "eval":
+          return `eval(${JSON.stringify(call)});`;
         default:
           throw new Error(`print: wrap ${s.wrap}`);
       }
@@ -159,6 +162,22 @@ export function stmt(s) {
       const second = `if (${s.name} === ${expr(s.test)}) ${block(s.then, 0)}`;
       return `{ let ${s.name}: any = ${expr(s.first)};${decl} if (${s.name} === ${expr(s.first)}) { ${move} ${second} } }`;
     }
+    case "shadow":
+      return block([{ kind: "raw", text: `const ${s.name} = ${expr(s.value)};` }, ...s.body], 0);
+    case "trylet": {
+      const thrown = s.cond ? `if (${expr(s.cond)}) throw 0;` : "throw 0;";
+      const attempt = `try {\n  t = ${expr(s.value)};\n  ${thrown}\n} catch ${block(s.body, 0)}`;
+      return `{\n${indent(`let t = ${expr(s.init)};`, 1)}\n${indent(attempt, 1)}\n}`;
+    }
+    case "evallet": {
+      const write = JSON.stringify(`t = ${expr(s.value)}`);
+      const run = s.cond ? `if (${expr(s.cond)}) eval(${write});` : `eval(${write});`;
+      return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
+    }
+    case "incr":
+      return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);
+    case "raw":
+      return s.text;
     default:
       throw new Error(`print: stmt ${s.kind}`);
   }
@@ -166,7 +185,11 @@ export function stmt(s) {
 
 // `f?.(x)` for an optional call, `f(x)` otherwise.
 const opt = (optional) => (optional ? "?." : "");
-const writeCall = (s) => `${s.target}${opt(s.optional)}(${arg(s.arg)})`;
+const writeCall = (s) => {
+  const target = s.cast === "callee" ? `(${s.target} as any)` : s.target;
+  const value = s.cast === "arg" ? `(${arg(s.arg)}) as any` : arg(s.arg);
+  return `${target}${opt(s.optional)}(${value})`;
+};
 const callCall = (s) => `${s.target}${opt(s.optional)}(${expr(s.arg)})`;
 
 // The context of a concise arrow body, where a leading `{` would open a block.

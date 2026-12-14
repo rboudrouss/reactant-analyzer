@@ -1,3 +1,4 @@
+mod block_scopes;
 mod body_scan;
 pub mod cfg_builder;
 pub mod class_lowerer;
@@ -11,6 +12,7 @@ pub mod import_resolution;
 mod jsx_scope;
 pub mod module_facts;
 pub mod react_wrappers;
+mod type_wrappers;
 pub mod utility_detector;
 pub mod utility_lowerer;
 
@@ -48,6 +50,46 @@ use crate::{
     },
     resolver::{DefaultImportResolver, ImportResolver},
 };
+
+/// `source` parsed into the program every reader of the analysis reads: no
+/// wrapper without a meaning at run time (`type_wrappers`, #520), and its
+/// block bindings named apart where a name would mean two things in one
+/// body (`block_scopes`, #521).
+pub fn parse<'a>(
+    alloc: &'a oxc_allocator::Allocator,
+    source: &'a str,
+    source_type: oxc_span::SourceType,
+) -> oxc_parser::ParserReturn<'a> {
+    let mut ret = oxc_parser::Parser::new(alloc, source, source_type)
+        .with_options(oxc_parser::ParseOptions::default())
+        .parse();
+    if !ret.panicked {
+        type_wrappers::erase_type_wrappers(&mut ret.program, alloc);
+        block_scopes::name_block_bindings(&mut ret.program, alloc);
+    }
+    ret
+}
+
+/// The context every body of `program`, the file `file`, is lowered in: one
+/// per file, carrying the shared allocation-site counter (`ExprIds`, #134),
+/// the JSX callee origins (#7) and the scopes of its direct `eval`s (#501)
+/// into every body.
+pub(crate) fn file_ctx(
+    program: &Program,
+    source: &str,
+    file: &Path,
+    files: &mut FileTable,
+    resolver: &dyn ImportResolver,
+) -> LowerCtx {
+    let mut ctx = LowerCtx::new(
+        SourceMap::new(source, files.intern(file)),
+        build_jsx_origins(program, file, resolver),
+    );
+    if source.contains("eval") {
+        ctx.evals = std::rc::Rc::new(block_scopes::direct_evals(program));
+    }
+    ctx
+}
 
 /// React's naming rule for a custom hook: `use` followed by an uppercase letter
 /// or a digit (`useCounter`, `use2FA`). A lowercase 4th char (`useful`,
@@ -698,12 +740,7 @@ pub(crate) fn lower_file_hooks(
     files: &mut FileTable,
     resolver: &dyn ImportResolver,
 ) -> (Vec<HookIR>, HookNames, Vec<HookValueSite>) {
-    // One context per file: it carries the shared allocation-site counter
-    // (`ExprIds`, #134) and the JSX callee origins (#7) into every body.
-    let ctx = LowerCtx::new(
-        SourceMap::new(source, files.intern(file)),
-        build_jsx_origins(program, file, resolver),
-    );
+    let ctx = file_ctx(program, source, file, files, resolver);
     let origins = build_hook_origins(program, file, resolver);
     let react_ns = build_react_ns(program);
     let candidates = detect_custom_hooks(program);
@@ -1443,12 +1480,7 @@ pub fn lower_program_with_resolver(
     files: &mut FileTable,
     resolver: &dyn ImportResolver,
 ) -> Vec<ComponentIR> {
-    // One context per file: it carries the shared allocation-site counter
-    // (`ExprIds`, #134) and the JSX callee origins (#7) into every body.
-    let ctx = LowerCtx::new(
-        SourceMap::new(source, files.intern(file)),
-        build_jsx_origins(program, file, resolver),
-    );
+    let ctx = file_ctx(program, source, file, files, resolver);
     let origins = build_hook_origins(program, file, resolver);
     let react_ns = build_react_ns(program);
     let module_consts = Arc::new(collect_module_consts(program, &react_ns, file));

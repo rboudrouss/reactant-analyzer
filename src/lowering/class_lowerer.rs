@@ -14,8 +14,8 @@ use oxc_ast::ast::{
 };
 
 use crate::{
-    ir::{FileTable, FunctionIR, SourceMap, expr::CONSTRUCT_KEY, expr::Expr},
-    lowering::{LowerCtx, build_jsx_origins, cfg_builder::BlockBuilder, expr_lower::lower_class},
+    ir::{FileTable, FunctionIR, expr::CONSTRUCT_KEY, expr::Expr},
+    lowering::{cfg_builder::BlockBuilder, expr_lower::lower_class},
     resolver::ImportResolver,
 };
 
@@ -84,10 +84,7 @@ pub fn lower_classes_with_resolver(
     files: &mut FileTable,
     resolver: &dyn ImportResolver,
 ) -> Vec<FunctionIR> {
-    let ctx = LowerCtx::new(
-        SourceMap::new(source, files.intern(file)),
-        build_jsx_origins(program, file, resolver),
-    );
+    let ctx = super::file_ctx(program, source, file, files, resolver);
     let mut out = Vec::new();
     for (name, class) in top_level_classes(program) {
         let mut definition = BlockBuilder::new(&ctx);

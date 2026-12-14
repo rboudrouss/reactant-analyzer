@@ -698,9 +698,11 @@ carries an Error.
   the array or on `Array.prototype`) reads as the builtin's
   [#312](https://github.com/rboudrouss/reactant-analyzer/issues/312).
 - **A direct `eval`** is not followed: a function that calls it is no utility the analysis
-  runs, so what it is handed is handed over at its call, but `eval` in a component's own body
-  may call any name of its scope, a setter included, with nothing reported
-  [#501](https://github.com/rboudrouss/reactant-analyzer/issues/501).
+  runs, so what it is handed is handed over at its call, and at the `eval` itself every binding
+  of the function bodies around it is handed over and, unless it is a `const`, may hold any
+  value after it [#501](https://github.com/rboudrouss/reactant-analyzer/issues/501). A
+  binding of the module scope is not handed over: what the code it runs does with a module
+  function or an import goes unseen.
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error

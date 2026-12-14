@@ -1,9 +1,7 @@
 // oracle: react=loop
-// oracle: known=fn #521
+// oracle: default=tp
 // #521: the inner block's `let y` is another binding, so after the block `y`
-// is still the outer `1` and the effect writes after every render. The
-// lowering flattens the block, so the analysis reads `y` as `5` and the
-// branch as dead.
+// is still the outer `1` and the effect writes after every render.
 import { useEffect, useState } from "react";
 
 export function App() {

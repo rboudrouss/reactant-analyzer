@@ -155,7 +155,7 @@ function genComp(r, p, name, isApp) {
   for (let i = 0; i < nEffects; i++) {
     const body = genStmts(r, p, env, "effect", r.int(1, 2), 2);
     const cleanup = r.chance(0.15) ? genStmts(r, p, env, "cleanup", 1, 1) : null;
-    comp.body.push({ kind: "effect", layout: r.chance(0.15), body, cleanup, deps: genDeps(r, env, true) });
+    comp.body.push({ kind: "effect", layout: r.chance(0.15), cast: r.chance(0.1), body, cleanup, deps: genDeps(r, env, true) });
   }
   comp.view = genView(r, p, comp, env);
   return comp;
@@ -236,6 +236,7 @@ function genStmts(r, p, env, where, n, depth) {
 }
 
 function genStmt(r, p, env, where, depth) {
+  const shadowable = env.reads.filter((x) => x.e.kind === "var");
   const choice = r.weighted([
     [env.writers.length ? 8 : 0, "write"],
     [depth > 0 ? 2 : 0, "if"],
@@ -245,6 +246,15 @@ function genStmt(r, p, env, where, depth) {
     // directly — and tested again around a write: what the first test proved
     // no longer holds at the second (S72b).
     [env.writers.length ? 1 : 0, "retest"],
+    // A block constant under the name of an outer value, read in the block and
+    // not after it (#521).
+    [depth > 0 && shadowable.length ? 1 : 0, "shadow"],
+    // A local written in a `try` before a throw, read by the handler (#522),
+    // or written by a direct `eval` (#501).
+    [depth > 0 ? 1 : 0, "trylet"],
+    [depth > 0 ? 1 : 0, "evallet"],
+    // `++` / `--` on a string, a boolean or null, its value read (#523).
+    [depth > 0 ? 1 : 0, "incr"],
   ]);
   switch (choice) {
     case "write":
@@ -273,6 +283,32 @@ function genStmt(r, p, env, where, depth) {
         then: genStmts(r, p, env, where, 1, depth - 1),
         else: r.chance(0.3) ? genStmts(r, p, env, where, 1, depth - 1) : [],
       };
+    case "shadow": {
+      const { e, type } = r.pick(shadowable);
+      const outside = binding(env, [[e.name, type]], false);
+      return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
+    }
+    case "trylet":
+    case "evallet": {
+      const type = r.pick(["num", "bool"]);
+      const inner = binding(env, [["t", type]]);
+      return {
+        kind: choice,
+        init: genExpr(r, binding(env, [["t", type]], false), type, 1),
+        value: genExpr(r, { ...inner, evaluated: choice === "evallet" }, type, 1),
+        cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
+        body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
+      };
+    }
+    case "incr": {
+      const inner = binding(env, [["u", "num"], ["w", "num"]]);
+      return {
+        kind: "incr",
+        init: r.pick([{ kind: "str", v: "" }, { kind: "str", v: "a" }, { kind: "str", v: "1" }, { kind: "str", v: "2" }, { kind: "null" }, { kind: "bool", v: true }, num(1)]),
+        op: r.pick(["u++", "++u", "u--", "--u"]),
+        body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
+      };
+    }
     case "refset": {
       const ref = r.pick(env.refs);
       return { kind: "refset", ref, value: genExpr(r, env, "num", 1) };
@@ -282,6 +318,18 @@ function genStmt(r, p, env, where, depth) {
     default:
       return null;
   }
+}
+
+/**
+ * `env` in a block that declares `names` (each `[name, type]`): an outer read
+ * of one of them is no longer in scope; with `bound`, each is read as declared,
+ * without, the declaration is still in its dead zone.
+ */
+function binding(env, names, bound = true) {
+  const declared = new Set(names.map(([n]) => n));
+  const root = (e) => (e.kind === "var" ? e.name : e.obj?.kind === "var" ? e.obj.name : null);
+  const reads = env.reads.filter((x) => !declared.has(root(x.e)));
+  return { ...env, reads: bound ? [...reads, ...names.map(([n, type]) => ({ e: v(n), type }))] : reads };
 }
 
 function genWrite(r, p, env, where) {
@@ -316,6 +364,9 @@ function genWrite(r, p, env, where) {
     [5, "optarg"],
     // Yielded by a generator and called by the loop that drives it (#317).
     [1, "yield"],
+    // Run by a direct `eval`, which may call any name of its scope (#501);
+    // not an argument reading an import, which the compiler renames.
+    [/"(name|fn)":"(absent|runNow|format)"/.test(JSON.stringify(arg)) ? 0 : 1, "eval"],
   ]);
   if (wrap === "helper") {
     let h = p.helpers.find((x) => x.kind === "bump" && r.chance(0.5));
@@ -338,6 +389,9 @@ function genWrite(r, p, env, where) {
   // nullish here, or a callback prop the parent may leave undefined.
   if (w.kind === "propfn") s.optional = w.optional || r.chance(0.15);
   if (wrap === "runNow" || wrap === "defer") s.wrapOptional = r.chance(0.2);
+  // A TypeScript wrapper on the callee or the argument (#520); none in the
+  // string `eval` runs, which is JavaScript.
+  if (wrap !== "eval") s.cast = r.weighted([[8, false], [1, "callee"], [1, "arg"]]);
   return s;
 }
 
@@ -402,21 +456,23 @@ function grow(r, env, type, base, depth) {
 // `absent` (always undefined), an optional call of `absent` (skipped:
 // undefined) or of `format` (a string), or a ternary that may be `undefined`
 // or `null`; `||` also falls back on `0`, `""` and `false`. A ternary's other
-// arm is `base`, so the value is never nullish where it is read.
+// arm is `base`, so the value is never nullish where it is read. Code an
+// `eval` runs (`env.evaluated`) reads no import: the compiler renames them.
 function fallback(r, env, type, base, depth) {
+  const ext = env.evaluated ? 0 : 1;
   const d = genExpr(r, env, type, depth - 1, true);
   const form = r.pick(["coalesce", "or", "cond"]);
   if (form === "cond") {
     // The test may be a value the analysis cannot see: `absent` (undefined)
     // or `runNow` (a function).
-    const c = r.weighted([[2, () => genExpr(r, env, "bool", 0)], [1, () => v("absent")], [1, () => v("runNow")]])();
+    const c = r.weighted([[2, () => genExpr(r, env, "bool", 0)], [ext, () => v("absent")], [ext, () => v("runNow")]])();
     return r.chance(0.5) ? { kind: "cond", c, t: base, f: d } : { kind: "cond", c, t: d, f: base };
   }
   const l = r.weighted([
     [2, () => base],
-    [1, () => v("absent")],
-    [1, () => ({ kind: "optcall", fn: "absent", args: [genExpr(r, env, "num", 0)] })],
-    [type === "str" ? 2 : 0, () => ({ kind: "optcall", fn: "format", args: [genExpr(r, env, "num", 0)] })],
+    [ext, () => v("absent")],
+    [ext, () => ({ kind: "optcall", fn: "absent", args: [genExpr(r, env, "num", 0)] })],
+    [type === "str" ? 2 * ext : 0, () => ({ kind: "optcall", fn: "format", args: [genExpr(r, env, "num", 0)] })],
     [2, () => ({ kind: "cond", c: genExpr(r, env, "bool", 0), t: base, f: { kind: r.pick(["undefined", "null"]) } })],
   ])();
   return { kind: form, l, r: d };
