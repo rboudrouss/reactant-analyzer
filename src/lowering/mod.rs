@@ -52,9 +52,9 @@ use crate::{
 };
 
 /// `source` parsed into the program every reader of the analysis reads: no
-/// wrapper without a meaning at run time ([`type_wrappers`], #520), and its
+/// wrapper without a meaning at run time (`type_wrappers`, #520), and its
 /// block bindings named apart where a name would mean two things in one
-/// body ([`block_scopes`], #521).
+/// body (`block_scopes`, #521).
 pub fn parse<'a>(
     alloc: &'a oxc_allocator::Allocator,
     source: &'a str,
