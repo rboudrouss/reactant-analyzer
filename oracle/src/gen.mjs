@@ -274,7 +274,7 @@ function genStmt(r, p, env, where, depth) {
       return {
         kind: choice,
         init: genExpr(r, binding(env, [["t", type]], false), type, 1),
-        value: genExpr(r, inner, type, 1),
+        value: genExpr(r, { ...inner, evaluated: choice === "evallet" }, type, 1),
         cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
         body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
       };
@@ -343,8 +343,9 @@ function genWrite(r, p, env, where) {
     [5, "optarg"],
     // Yielded by a generator and called by the loop that drives it (#317).
     [1, "yield"],
-    // Run by a direct `eval`, which may call any name of its scope (#501).
-    [1, "eval"],
+    // Run by a direct `eval`, which may call any name of its scope (#501);
+    // not an argument reading an import, which the compiler renames.
+    [/"(name|fn)":"(absent|runNow|format)"/.test(JSON.stringify(arg)) ? 0 : 1, "eval"],
   ]);
   if (wrap === "helper") {
     let h = p.helpers.find((x) => x.kind === "bump" && r.chance(0.5));
@@ -434,21 +435,23 @@ function grow(r, env, type, base, depth) {
 // `absent` (always undefined), an optional call of `absent` (skipped:
 // undefined) or of `format` (a string), or a ternary that may be `undefined`
 // or `null`; `||` also falls back on `0`, `""` and `false`. A ternary's other
-// arm is `base`, so the value is never nullish where it is read.
+// arm is `base`, so the value is never nullish where it is read. Code an
+// `eval` runs (`env.evaluated`) reads no import: the compiler renames them.
 function fallback(r, env, type, base, depth) {
+  const ext = env.evaluated ? 0 : 1;
   const d = genExpr(r, env, type, depth - 1, true);
   const form = r.pick(["coalesce", "or", "cond"]);
   if (form === "cond") {
     // The test may be a value the analysis cannot see: `absent` (undefined)
     // or `runNow` (a function).
-    const c = r.weighted([[2, () => genExpr(r, env, "bool", 0)], [1, () => v("absent")], [1, () => v("runNow")]])();
+    const c = r.weighted([[2, () => genExpr(r, env, "bool", 0)], [ext, () => v("absent")], [ext, () => v("runNow")]])();
     return r.chance(0.5) ? { kind: "cond", c, t: base, f: d } : { kind: "cond", c, t: d, f: base };
   }
   const l = r.weighted([
     [2, () => base],
-    [1, () => v("absent")],
-    [1, () => ({ kind: "optcall", fn: "absent", args: [genExpr(r, env, "num", 0)] })],
-    [type === "str" ? 2 : 0, () => ({ kind: "optcall", fn: "format", args: [genExpr(r, env, "num", 0)] })],
+    [ext, () => v("absent")],
+    [ext, () => ({ kind: "optcall", fn: "absent", args: [genExpr(r, env, "num", 0)] })],
+    [type === "str" ? 2 * ext : 0, () => ({ kind: "optcall", fn: "format", args: [genExpr(r, env, "num", 0)] })],
     [2, () => ({ kind: "cond", c: genExpr(r, env, "bool", 0), t: base, f: { kind: r.pick(["undefined", "null"]) } })],
   ])();
   return { kind: form, l, r: d };
