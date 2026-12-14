@@ -436,7 +436,10 @@ that writes it (see *Cross-file limits*).
   argument's. A setter held in a container handed to such a callee (`foo(arr)`, `foo([setN])`)
   is a possible write there, as the store already had it
   [#322](https://github.com/rboudrouss/reactant-analyzer/issues/322). A parameter's default is its value when the argument is omitted or
-  `undefined`, as JavaScript stores it.
+  `undefined`, as JavaScript stores it. An omitted argument is `undefined` in a hook's inlining
+  only when every read of the hook in the run's files is a call the analysis inlines, in a
+  component or in a hook itself so called, on no recursion; any other parameter a call omits is
+  unknown (#296).
 - A getter or a setter of an object literal runs at every read or write of its member
   [#321](https://github.com/rboudrouss/reactant-analyzer/issues/321): where the heap places the
   object (a literal of the render, a memo's or a call's returned literal, a prop literal), the read

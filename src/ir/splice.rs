@@ -62,6 +62,11 @@ pub struct Splice<'a> {
     pub args: &'a [Expr],
     pub bound_var: Option<&'a Var>,
     pub rename: &'a HashMap<Var, Var>,
+    /// Every call of the callee in the program is one the analysis splices
+    /// ([`crate::engine::HookRegistry::spliced_only`]): an argument this
+    /// call omits is `undefined` here, and no call it does not see binds the
+    /// formal to anything else (#296).
+    pub every_call_spliced: bool,
 }
 
 /// The first allocation site of an [`Expr::Arguments`] a body binds (a rest
@@ -171,6 +176,7 @@ pub fn splice_callee_into_cfg(
         args,
         bound_var,
         rename,
+        every_call_spliced,
     } = splice;
     // 1. Alpha-rename callee-bound variables (params + locals) to fresh names.
     let CFG {
@@ -236,10 +242,10 @@ pub fn splice_callee_into_cfg(
         })
         .collect();
     let bound = positional.len().min(renamed_params.len());
-    // A parameter no argument reaches is `undefined`, which its default, if
-    // any, then replaces (#296): bound so, it is a local of the splice, not
-    // a free name the default's assignment writes.
-    if !args.iter().any(|a| matches!(a.peel_ts(), Expr::Spread(_))) {
+    // A parameter no argument of this call reaches is `undefined`, which its
+    // default, if any, then replaces (#296); a call the analysis does not
+    // splice may bind it to anything, which leaves it unknown.
+    if every_call_spliced && !args.iter().any(|a| matches!(a.peel_ts(), Expr::Spread(_))) {
         param_lets.extend(renamed_params[bound..].iter().map(|p| Stmt::Let {
             var: p.clone(),
             rhs: Expr::Lit(crate::ir::expr::Prim::Unit),
@@ -1308,13 +1314,14 @@ mod tests {
     }
 
     /// A parameter no argument reaches is bound to `undefined`, a local of
-    /// the splice its default then replaces, not a free name (#296); past a
-    /// spread no position is known, and it stays unbound.
+    /// the splice its default then replaces, not a free name (#296), when
+    /// every call of the callee is spliced; past a spread no position is
+    /// known, and a call no splice sees may pass it: it stays unbound.
     #[test]
-    fn a_parameter_no_argument_reaches_is_undefined() {
+    fn a_parameter_no_argument_reaches_is_undefined_when_every_call_is_spliced() {
         let x = "x".to_string();
         let params = ["a".to_string(), "b".to_string()];
-        let lets_of = |args: &[Expr]| {
+        let lets_of = |args: &[Expr], every_call_spliced: bool| {
             let mut caller = caller(vec![let_("x", Expr::HookMarker(0, MarkerVal::Unknown))]);
             splice_callee_into_cfg(
                 &mut caller,
@@ -1326,6 +1333,7 @@ mod tests {
                     args,
                     bound_var: Some(&x),
                     rename: &HashMap::new(),
+                    every_call_spliced,
                 },
             );
             all_stmts(&caller)
@@ -1338,14 +1346,13 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let one = format!("a = {:?}", Expr::Lit(Prim::Int(1)));
         assert_eq!(
-            lets_of(&[Expr::Lit(Prim::Int(1))]),
-            vec![
-                format!("a = {:?}", Expr::Lit(Prim::Int(1))),
-                format!("b = {:?}", Expr::Lit(Prim::Unit)),
-            ]
+            lets_of(&[Expr::Lit(Prim::Int(1))], true),
+            vec![one.clone(), format!("b = {:?}", Expr::Lit(Prim::Unit))]
         );
-        assert!(lets_of(&[Expr::Spread(Box::new(Expr::Var("xs".into())))]).is_empty());
+        assert_eq!(lets_of(&[Expr::Lit(Prim::Int(1))], false), vec![one]);
+        assert!(lets_of(&[Expr::Spread(Box::new(Expr::Var("xs".into())))], true).is_empty());
     }
 
     /// A callee whose entry block is missing is not spliceable — and bailing
@@ -1376,6 +1383,7 @@ mod tests {
                 args: &[],
                 bound_var: Some(&x),
                 rename: &HashMap::new(),
+                every_call_spliced: true,
             },
         );
 
@@ -1412,6 +1420,7 @@ mod tests {
                 args: &[],
                 bound_var: None,
                 rename: &HashMap::new(),
+                every_call_spliced: true,
             },
         );
 
@@ -1446,6 +1455,7 @@ mod tests {
                 args: &[],
                 bound_var: Some(&x),
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         let stmts = all_stmts(&caller);
@@ -1528,6 +1538,7 @@ mod tests {
                 args: &[],
                 bound_var: None,
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         // 1 original block + 2 callee blocks + 1 join = original + 3.
@@ -1572,6 +1583,7 @@ mod tests {
                 args: &args,
                 bound_var: Some(&out),
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         let stmts = all_stmts(&caller);
@@ -1701,6 +1713,7 @@ mod tests {
                 args: &[],
                 bound_var: Some(&temp),
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         assert!(caller.validate().is_ok(), "{:?}", caller.validate());

@@ -509,10 +509,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
-- A parameter of an inlined function or hook that no argument reaches was left unbound, so its
-  default (`function useItems({ opts } = {})`) read as an assignment of a free name: a value
-  computed from it read as one that may differ at any render. It is `undefined` now, which its
-  default then replaces, as in JavaScript (#296).
+- A parameter of an inlined hook that no argument reaches was left unbound, so its default
+  (`function useItems({ opts } = {})`) read as an assignment of a free name: a value computed
+  from it read as one that may differ at any render. It is `undefined` now, which its default
+  then replaces, as in JavaScript, when every read of the hook in the program is a call the
+  analysis inlines; a hook read otherwise (an alias, `call`, `apply`, `bind`, a member, an
+  argument, a call in a body no inlining runs, a recursion) keeps the parameter unknown, since a
+  call the analysis does not see may pass it (#296).
 - A tagged template called its tag with the `${…}` values from the first position on, as if
   there were no strings array: the array now comes first, each value at its own position
   (#296).

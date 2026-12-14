@@ -48,6 +48,10 @@ pub struct ModuleFacts {
     /// type the analysis cannot place (`<Comp/>` with `Comp = c ? A : B`), a
     /// library or a lazy import may mount.
     pub value_refs: Vec<ValueRef>,
+    /// Every read of a definition in this module, once per occurrence, an
+    /// export clause and a type aside: a call naming it, an element's tag,
+    /// an alias, a member, an argument (#296).
+    pub reads: Vec<ValueRef>,
     /// The member names an accessor this module writes defines (#334).
     pub accessors: AccessorNames,
     /// Every name the module binds at its top level, whatever the form (a

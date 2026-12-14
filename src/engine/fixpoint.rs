@@ -2375,6 +2375,7 @@ fn expand_custom_hooks(
                     args: &call_args,
                     bound_var: bound_var.as_ref(),
                     rename: &rename,
+                    every_call_spliced: reg.spliced_only(hook_ir),
                 },
             );
             // Provenance region (ADR-027 §4): the hook's render-level
@@ -3769,6 +3770,7 @@ fn splice_one_call(
             args: &call_args,
             bound_var: bound_var.as_ref(),
             rename: &rename,
+            every_call_spliced: false,
         },
     )?;
     names.record(&utility.file, &rename, &own);
