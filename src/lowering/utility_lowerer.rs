@@ -9,8 +9,8 @@ use std::path::Path;
 use oxc_ast::ast::Program;
 
 use crate::{
-    ir::{FileTable, FunctionIR, SourceMap},
-    lowering::{LowerCtx, build_jsx_origins, utility_detector::detect_utilities},
+    ir::{FileTable, FunctionIR},
+    lowering::utility_detector::detect_utilities,
     resolver::{DefaultImportResolver, ImportResolver},
 };
 
@@ -42,11 +42,7 @@ pub fn lower_utilities_with_resolver(
     files: &mut FileTable,
     resolver: &dyn ImportResolver,
 ) -> Vec<FunctionIR> {
-    // One context per file — see `LowerCtx`.
-    let ctx = LowerCtx::new(
-        SourceMap::new(source, files.intern(file)),
-        build_jsx_origins(program, file, resolver),
-    );
+    let ctx = super::file_ctx(program, source, file, files, resolver);
     let utilities = detect_utilities(program)
         .into_iter()
         .map(|candidate| {

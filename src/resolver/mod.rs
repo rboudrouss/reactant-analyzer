@@ -287,7 +287,6 @@ pub fn lower_files_with(
     resolver: &dyn ImportResolver,
 ) -> LoweredProgram {
     use oxc_allocator::Allocator;
-    use oxc_parser::{ParseOptions, Parser as OxcParser};
 
     let mut lowered = LoweredProgram {
         components: Vec::new(),
@@ -334,9 +333,7 @@ pub fn lower_files_with(
             }
         };
         let alloc = Allocator::default();
-        let ret = OxcParser::new(&alloc, &source, source_type_for(path))
-            .with_options(ParseOptions::default())
-            .parse();
+        let ret = crate::lowering::parse(&alloc, &source, source_type_for(path));
         // `panicked` is oxc's only "this AST is unusable" signal (the program
         // is empty). The parser recovers from every other syntax error and
         // still returns a lowerable program, so skipping on a non-empty
