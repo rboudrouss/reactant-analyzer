@@ -236,6 +236,9 @@ struct LoopFrame {
     break_to: BlockId,
     /// `None` for a `switch`: `continue` skips past it to the enclosing loop.
     continue_to: Option<BlockId>,
+    /// A labelled statement that is no loop and no `switch`: only a `break`
+    /// naming its label leaves it.
+    labelled_only: bool,
 }
 
 impl BlockBuilder {
@@ -261,6 +264,18 @@ impl BlockBuilder {
             label,
             break_to,
             continue_to,
+            labelled_only: false,
+        });
+    }
+
+    /// Enter a labelled statement that is no loop: `break label` goes to
+    /// `break_to`.
+    pub(super) fn push_label(&mut self, label: &str, break_to: BlockId) {
+        self.loop_stack.push(LoopFrame {
+            label: Some(label.to_string()),
+            break_to,
+            continue_to: None,
+            labelled_only: true,
         });
     }
 
@@ -283,7 +298,7 @@ impl BlockBuilder {
     fn frame(&self, label: Option<&str>, continuable: bool) -> Option<&LoopFrame> {
         self.loop_stack.iter().rev().find(|f| match label {
             Some(l) => f.label.as_deref() == Some(l),
-            None => !continuable || f.continue_to.is_some(),
+            None => !f.labelled_only && (!continuable || f.continue_to.is_some()),
         })
     }
 
@@ -608,11 +623,10 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
         Statement::SwitchStatement(sw) => {
             lower_switch(sw, builder);
         }
+        // A label on a loop names the loop's own frame; on any other
+        // statement, a frame of its own that only `break label` leaves, to
+        // the code after it.
         Statement::LabeledStatement(l) => {
-            // Only a label on a loop is honoured. A labeled *block* is legal
-            // JS but vanishingly rare in components, and attaching its label
-            // to a loop nested inside would send `break outer` to the wrong
-            // place — leave those to the unlabeled fallback.
             if matches!(
                 l.body,
                 Statement::WhileStatement(_)
@@ -622,8 +636,18 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
                     | Statement::ForOfStatement(_)
             ) {
                 builder.set_pending_label(l.label.name.as_str());
+                lower_stmt(&l.body, builder);
+            } else {
+                let after = builder.new_block();
+                builder.push_label(l.label.name.as_str(), after);
+                lower_stmt(&l.body, builder);
+                builder.pop_loop();
+                if !builder.is_terminated() {
+                    let b = builder.seal_with(Terminator::Jump(after));
+                    builder.add_edge(b, after, EdgeKind::Unconditional);
+                }
+                builder.start_block(after);
             }
-            lower_stmt(&l.body, builder);
         }
         // A `break`/`continue` is a real edge to the loop's exit or header.
         // Sealing `Unreachable` instead dropped the state the jump carries out
@@ -2264,6 +2288,19 @@ mod tests {
             );
         }
         assert!(reachable.contains(&cfg.entry));
+    }
+
+    /// `break l` out of a labelled block goes to the code after it; a bare
+    /// `break` in it still leaves the loop around it.
+    #[test]
+    fn a_labelled_block_is_left_by_its_break() {
+        let cfg = cfg_of("l: { if (x) { break l; } g(); } h();");
+        let after = block_calling(&cfg, "h");
+        assert_eq!(preds(&cfg, after), 2, "{:?}", cfg.edges);
+        assert!(reaches(&cfg, cfg.entry, after));
+        let cfg = cfg_of("while (c) { l: { if (x) { break; } g(); } } h();");
+        let exit = block_calling(&cfg, "h");
+        assert_eq!(preds(&cfg, exit), 2, "{:?}", cfg.edges);
     }
 
     /// A stray `break` is not valid JavaScript; keep sealing it rather than

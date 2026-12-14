@@ -515,6 +515,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `(y as any)++`, `y! += 1`) wrote nothing, so their loops went unreported. Every wrapper with no
   meaning at run time (`as`, `satisfies`, `!`, `<T>x`, type arguments, parentheses) is now
   erased before the analysis reads the program (#520).
+- A `break label` out of a labelled block or `if` (a label on no loop) went nowhere: the code
+  after the labelled statement was unreachable on that path and a loop through it went
+  unreported. It now leaves the labelled statement for the code after it (#524).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the
