@@ -245,6 +245,8 @@ function genStmt(r, p, env, where, depth) {
     // A block constant under the name of an outer value, read in the block and
     // not after it (#521).
     [depth > 0 && shadowable.length ? 1 : 0, "shadow"],
+    // A local written in a `try` before a throw, read by the handler (#522).
+    [depth > 0 ? 1 : 0, "trylet"],
   ]);
   switch (choice) {
     case "write":
@@ -261,6 +263,17 @@ function genStmt(r, p, env, where, depth) {
       const mentions = (x) => x.e.kind === "var" ? x.e.name === e.name : x.e.obj?.kind === "var" && x.e.obj.name === e.name;
       const outside = { ...env, reads: env.reads.filter((x) => !mentions(x)) };
       return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
+    }
+    case "trylet": {
+      const type = r.pick(["num", "bool"]);
+      const inner = { ...env, reads: [...env.reads, { e: v("t"), type }] };
+      return {
+        kind: "trylet",
+        init: genExpr(r, env, type, 1),
+        value: genExpr(r, inner, type, 1),
+        cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
+        body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
+      };
     }
     case "refset": {
       const ref = r.pick(env.refs);

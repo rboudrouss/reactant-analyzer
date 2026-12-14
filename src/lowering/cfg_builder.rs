@@ -221,6 +221,9 @@ pub(super) struct BlockBuilder {
     loop_stack: Vec<LoopFrame>,
     /// Label of the statement being lowered, when it labels a loop directly.
     pending_label: Option<String>,
+    /// Where control goes when the statement being lowered throws: the
+    /// handler of the innermost enclosing `try`, if any (#522).
+    handler: Option<BlockId>,
     pub(super) ctx: LowerCtx,
 }
 
@@ -243,6 +246,7 @@ impl BlockBuilder {
             terminated: false,
             loop_stack: Vec::new(),
             pending_label: None,
+            handler: None,
             ctx: ctx.clone(),
         }
     }
@@ -300,10 +304,41 @@ impl BlockBuilder {
         self.ctx.ids.next_call()
     }
 
+    /// Appends `stmt` to the current block. Under a `try`, the statement may
+    /// be the last to run before a throw, so the env it leaves also reaches
+    /// the handler.
     pub(super) fn push_stmt(&mut self, stmt: Stmt) {
-        if !self.terminated {
-            self.current_stmts.push(stmt);
+        if self.terminated {
+            return;
         }
+        self.current_stmts.push(stmt);
+        if let Some(handler) = self.handler {
+            self.may_go_to(handler);
+        }
+    }
+
+    /// Seals the current block on a condition nothing knows, one arm to
+    /// `to`, and continues in the other.
+    fn may_go_to(&mut self, to: BlockId) {
+        let go = self.new_block();
+        let from = self.seal_with(Terminator::Branch {
+            cond: Expr::SummaryVal(SummaryValue::Top),
+            then_: go,
+            else_: to,
+            span: None,
+            chain_link: false,
+        });
+        self.add_edge(from, go, EdgeKind::IfTrue);
+        self.add_edge(from, to, EdgeKind::IfFalse);
+        self.start_block(go);
+    }
+
+    /// Lowers `body` with throws going to `handler`, then restores the outer
+    /// one.
+    pub(super) fn with_handler(&mut self, handler: Option<BlockId>, body: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.handler, handler);
+        body(self);
+        self.handler = outer;
     }
 
     /// Seal current block with terminator. Returns sealed block id.
@@ -667,7 +702,10 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
 /// The shape below says both true things at once. A branch on an unknowable
 /// condition — the body may or may not throw — puts the handler on *a* path and
 /// not on all of them, and both arms converge on the finalizer, which is on all
-/// of them. That is what `try`/`catch`/`finally` means.
+/// of them. That is what `try`/`catch`/`finally` means. The throw may come
+/// after any statement of the body, so the handler is entered from before the
+/// body and after each of them ([`BlockBuilder::push_stmt`], #522); a throw
+/// out of the handler reaches the finalizer the same way.
 ///
 /// One honest divergence: a `return` inside the try body seals its block, so
 /// that path does not reach the finalizer, where JS would run it first. The
@@ -694,7 +732,7 @@ fn lower_try(tr: &TryStatement, builder: &mut BlockBuilder) {
     builder.add_edge(branch, catch_block, EdgeKind::IfFalse);
 
     builder.start_block(try_block);
-    lower_stmts(&tr.block.body, builder);
+    builder.with_handler(Some(catch_block), |b| lower_stmts(&tr.block.body, b));
     if !builder.is_terminated() {
         let b = builder.seal_with(Terminator::Jump(after));
         builder.add_edge(b, after, EdgeKind::Unconditional);
@@ -702,18 +740,26 @@ fn lower_try(tr: &TryStatement, builder: &mut BlockBuilder) {
 
     builder.start_block(catch_block);
     if let Some(handler) = &tr.handler {
-        // Bind the catch param (`catch (e)`) so `compute_free_vars` doesn't see
-        // it as a component-scope capture. The thrown value is unknowable → Top.
-        if let Some(param) = &handler.param {
-            let pspan = builder.span_at(param.span.start);
-            lower_binding_pattern(
-                &param.pattern,
-                Expr::SummaryVal(crate::ir::expr::SummaryValue::Top),
-                pspan,
-                builder,
-            );
-        }
-        lower_stmts(&handler.body.body, builder);
+        // A throw out of the handler still runs the finalizer, on the join.
+        let rethrow = match tr.finalizer {
+            Some(_) => Some(after),
+            None => builder.handler,
+        };
+        builder.with_handler(rethrow, |builder| {
+            // Bind the catch param (`catch (e)`) so `compute_free_vars` doesn't
+            // see it as a component-scope capture. The thrown value is
+            // unknowable → Top.
+            if let Some(param) = &handler.param {
+                let pspan = builder.span_at(param.span.start);
+                lower_binding_pattern(
+                    &param.pattern,
+                    Expr::SummaryVal(crate::ir::expr::SummaryValue::Top),
+                    pspan,
+                    builder,
+                );
+            }
+            lower_stmts(&handler.body.body, builder);
+        });
     }
     if !builder.is_terminated() {
         let b = builder.seal_with(Terminator::Jump(after));
@@ -2202,5 +2248,41 @@ mod tests {
             cfg.blocks.get(&cfg.entry).map(|b| &b.term),
             Some(Terminator::Unreachable)
         ));
+    }
+
+    /// A throw may come after any statement of a `try` body: the handler is
+    /// entered from before the body and after each of its statements (#522).
+    #[test]
+    fn the_handler_is_entered_after_each_statement_of_the_body() {
+        let cfg = cfg_of("let y = 1; try { y = 2; y = 3; } catch { h(y); }");
+        let handler = block_calling(&cfg, "h");
+        let assigns = |b: BlockId, n: i32| {
+            cfg.blocks[&b].stmts.iter().any(|s| {
+                matches!(s, Stmt::Assign { var, rhs: Expr::Lit(Prim::Int(k)), .. }
+                    if var == "y" && *k == n)
+            })
+        };
+        let into = |from: &dyn Fn(BlockId) -> bool| {
+            cfg.edges.iter().any(|e| e.to == handler && from(e.from))
+        };
+        assert!(into(&|b| assigns(b, 2)), "{:?}", cfg.edges);
+        assert!(into(&|b| assigns(b, 3)), "{:?}", cfg.edges);
+        assert!(into(&|b| b == cfg.entry), "{:?}", cfg.edges);
+    }
+
+    /// A throw out of a handler goes to the enclosing one, or to the
+    /// finalizer when there is one.
+    #[test]
+    fn a_throw_out_of_a_handler_goes_where_a_throw_after_the_try_goes() {
+        let edge = |cfg: &CFG, from: &str, to: &str| {
+            let (from, to) = (block_calling(cfg, from), block_calling(cfg, to));
+            cfg.edges.iter().any(|e| e.from == from && e.to == to)
+        };
+        let cfg = cfg_of("try { try { a(); } catch { b(); } } catch { h(); }");
+        assert!(edge(&cfg, "b", "h"), "{:?}", cfg.edges);
+        // The end of the body, the end of the handler, and the throw after `b()`.
+        let cfg = cfg_of("try { a(); } catch { b(); } finally { h(); }");
+        assert!(edge(&cfg, "b", "h"), "{:?}", cfg.edges);
+        assert_eq!(preds(&cfg, block_calling(&cfg, "h")), 3, "{:?}", cfg.edges);
     }
 }

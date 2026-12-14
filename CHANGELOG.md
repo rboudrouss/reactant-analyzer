@@ -496,6 +496,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   and a loop through it went unreported; a setter, a state value, a module constant or a
   component shadowed in a block was lost the same way. Each such binding is now a binding of its
   own scope, closures included; messages still print its source name (#521).
+- A `catch` block, a `finally` block and the code after a `try` read a local as it was before
+  the `try`, not as the `try` body left it when it threw: after `try { y = 2; throw e; } catch {}`
+  a test of `y === 2` was dead and a loop through it went unreported. The handler now reads
+  the local as any statement of the body may have left it, and a throw out of the handler
+  reaches the `finally` the same way (#522).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the
