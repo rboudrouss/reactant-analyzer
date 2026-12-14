@@ -484,27 +484,41 @@ pub(super) fn lower_expr(expr: &Expression, builder: &mut BlockBuilder) -> Expr 
                 },
             }
         }
-        // `i++` / `--i`: emit the write (`i = i ± 1`), then yield the variable.
-        // Prefix/postfix differ only in the *value* expression (new vs old); we
-        // return the post-write `Var` for both — a sound approximation for the
-        // numeric domain (the rare `a = i++` over-counts by one, never under).
+        // `i++` / `--i` convert first: `i` becomes `+i ± 1` (a string's `++`
+        // is no concatenation, #523), and the value is the converted old
+        // value (postfix) or the new one (prefix), held in a temp.
         Expression::UpdateExpression(upd) => match &upd.argument {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let name = id.name.to_string();
-                let op = match upd.operator {
-                    UpdateOperator::Increment => IrBinOp::Add,
-                    UpdateOperator::Decrement => IrBinOp::Sub,
-                };
-                builder.push_stmt(Stmt::Assign {
-                    var: name.clone(),
-                    rhs: Expr::BinOp {
-                        op,
-                        lhs: Box::new(Expr::Var(name.clone())),
-                        rhs: Box::new(Expr::Lit(Prim::Int(1))),
+                let step = |operand: Expr| Expr::BinOp {
+                    op: match upd.operator {
+                        UpdateOperator::Increment => IrBinOp::Add,
+                        UpdateOperator::Decrement => IrBinOp::Sub,
                     },
-                    span: builder.span_at(upd.span.start),
+                    lhs: Box::new(operand),
+                    rhs: Box::new(Expr::Lit(Prim::Int(1))),
+                };
+                let old = Expr::UnaryOp {
+                    op: IrUnaryOp::Plus,
+                    arg: Box::new(Expr::Var(name.clone())),
+                };
+                let value = builder.fresh_temp(upd.span);
+                let (value_rhs, new_rhs) = match upd.prefix {
+                    true => (step(old), Expr::Var(value.clone())),
+                    false => (old, step(Expr::Var(value.clone()))),
+                };
+                let span = builder.span_at(upd.span.start);
+                builder.push_stmt(Stmt::Let {
+                    var: value.clone(),
+                    rhs: value_rhs,
+                    span,
                 });
-                Expr::Var(name)
+                builder.push_stmt(Stmt::Assign {
+                    var: name,
+                    rhs: new_rhs,
+                    span,
+                });
+                Expr::Var(value)
             }
             // `obj.f++` / `arr[i]--`: an in-place write to an untracked cell —
             // the new value is unknown, the mutation of `obj` is the payload.
@@ -2421,6 +2435,46 @@ mod tests {
                 )),
             "expected `Assign i = i - 1` from i--, got {assigns:?}"
         );
+    }
+
+    /// `"a"++` is no concatenation: the operand is converted to a number first,
+    /// and the value is the converted old one (postfix) or the new one (#523).
+    #[test]
+    fn an_update_converts_its_operand_and_yields_the_converted_value() {
+        let cfg = build("function f() { let i: any = 'a'; const a = i++; const b = ++i; }");
+        let stmts = &cfg.blocks[&cfg.entry].stmts;
+        let bound = |name: &str| {
+            stmts.iter().find_map(|s| match s {
+                Stmt::Let { var, rhs, .. } if var == name => Some(rhs.clone()),
+                _ => None,
+            })
+        };
+        let temp_of = |name: &str| match bound(name) {
+            Some(Expr::Var(t)) => t,
+            other => panic!("`{name}` is bound to {other:?}"),
+        };
+        let plus_i = |e: &Expr| {
+            matches!(e, Expr::UnaryOp { op: IrUnaryOp::Plus, arg }
+                if matches!(&**arg, Expr::Var(v) if v == "i"))
+        };
+        let plus_one = |e: &Expr, lhs: &dyn Fn(&Expr) -> bool| {
+            matches!(e, Expr::BinOp { op: IrBinOp::Add, lhs: l, rhs: r }
+                if lhs(l) && matches!(&**r, Expr::Lit(Prim::Int(1))))
+        };
+        let writes: Vec<Expr> = entry_assigns(&cfg)
+            .into_iter()
+            .filter(|(v, _)| v == "i")
+            .map(|(_, rhs)| rhs)
+            .collect();
+        let (old, new) = (temp_of("a"), temp_of("b"));
+        assert!(plus_i(&bound(&old).unwrap()), "{stmts:?}");
+        assert!(
+            plus_one(&writes[0], &|e| matches!(e, Expr::Var(v) if *v == old)),
+            "{writes:?}"
+        );
+        assert!(plus_one(&bound(&new).unwrap(), &plus_i), "{stmts:?}");
+        let reads_new = matches!(&writes[1], Expr::Var(v) if *v == new);
+        assert!(reads_new, "{writes:?}");
     }
 
     #[test]

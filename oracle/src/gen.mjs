@@ -247,6 +247,8 @@ function genStmt(r, p, env, where, depth) {
     [depth > 0 && shadowable.length ? 1 : 0, "shadow"],
     // A local written in a `try` before a throw, read by the handler (#522).
     [depth > 0 ? 1 : 0, "trylet"],
+    // `++` / `--` on a string, a boolean or null, its value read (#523).
+    [depth > 0 ? 1 : 0, "incr"],
   ]);
   switch (choice) {
     case "write":
@@ -272,6 +274,15 @@ function genStmt(r, p, env, where, depth) {
         init: genExpr(r, env, type, 1),
         value: genExpr(r, inner, type, 1),
         cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
+        body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
+      };
+    }
+    case "incr": {
+      const inner = { ...env, reads: [...env.reads, { e: v("u"), type: "num" }, { e: v("w"), type: "num" }] };
+      return {
+        kind: "incr",
+        init: r.pick([{ kind: "str", v: "" }, { kind: "str", v: "a" }, { kind: "str", v: "1" }, { kind: "str", v: "2" }, { kind: "null" }, { kind: "bool", v: true }, num(1)]),
+        op: r.pick(["u++", "++u", "u--", "--u"]),
         body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
       };
     }

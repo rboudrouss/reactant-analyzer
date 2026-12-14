@@ -153,14 +153,16 @@ export function stmt(s) {
     case "refset":
       return `${s.ref}.current = ${expr(s.value)};`;
     case "shadow":
-      return block([{ kind: "const", name: s.name, value: s.value }, ...s.body], 0);
-    case "const":
-      return `const ${s.name} = ${expr(s.value)};`;
+      return block([{ kind: "raw", text: `const ${s.name} = ${expr(s.value)};` }, ...s.body], 0);
     case "trylet": {
       const thrown = s.cond ? `if (${expr(s.cond)}) throw 0;` : "throw 0;";
       const attempt = `try {\n  t = ${expr(s.value)};\n  ${thrown}\n} catch ${block(s.body, 0)}`;
       return `{\n${indent(`let t = ${expr(s.init)};`, 1)}\n${indent(attempt, 1)}\n}`;
     }
+    case "incr":
+      return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);
+    case "raw":
+      return s.text;
     default:
       throw new Error(`print: stmt ${s.kind}`);
   }
