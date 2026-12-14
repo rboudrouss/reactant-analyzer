@@ -241,10 +241,31 @@ function genStmt(r, p, env, where, depth) {
     [depth > 0 ? 2 : 0, "if"],
     [env.refs.length ? 1 : 0, "refset"],
     [env.fns.length ? 1 : 0, "call"],
+    // A name tested, given another value — by a closure the body calls, or
+    // directly — and tested again around a write: what the first test proved
+    // no longer holds at the second (S72b).
+    [env.writers.length ? 1 : 0, "retest"],
   ]);
   switch (choice) {
     case "write":
       return genWrite(r, p, env, where);
+    case "retest": {
+      p.retests = (p.retests ?? 0) + 1;
+      const lit = r.pick([
+        (x) => ({ kind: "str", v: ["a", "b", "c"][x] }),
+        (x) => ({ kind: "num", v: x + 1 }),
+      ]);
+      const holds = r.chance(0.7);
+      return {
+        kind: "retest",
+        name: `t${p.retests}`,
+        via: r.pick(["closure", "direct"]),
+        first: lit(0),
+        second: lit(1),
+        test: lit(holds ? 1 : 2),
+        then: [genWrite(r, p, env, where)],
+      };
+    }
     case "if":
       return {
         kind: "if",
