@@ -264,24 +264,23 @@ function genStmt(r, p, env, where, depth) {
       };
     case "shadow": {
       const { e, type } = r.pick(shadowable);
-      const mentions = (x) => x.e.kind === "var" ? x.e.name === e.name : x.e.obj?.kind === "var" && x.e.obj.name === e.name;
-      const outside = { ...env, reads: env.reads.filter((x) => !mentions(x)) };
+      const outside = binding(env, [[e.name, type]], false);
       return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
     }
     case "trylet":
     case "evallet": {
       const type = r.pick(["num", "bool"]);
-      const inner = { ...env, reads: [...env.reads, { e: v("t"), type }] };
+      const inner = binding(env, [["t", type]]);
       return {
         kind: choice,
-        init: genExpr(r, env, type, 1),
+        init: genExpr(r, binding(env, [["t", type]], false), type, 1),
         value: genExpr(r, inner, type, 1),
         cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
         body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
       };
     }
     case "incr": {
-      const inner = { ...env, reads: [...env.reads, { e: v("u"), type: "num" }, { e: v("w"), type: "num" }] };
+      const inner = binding(env, [["u", "num"], ["w", "num"]]);
       return {
         kind: "incr",
         init: r.pick([{ kind: "str", v: "" }, { kind: "str", v: "a" }, { kind: "str", v: "1" }, { kind: "str", v: "2" }, { kind: "null" }, { kind: "bool", v: true }, num(1)]),
@@ -298,6 +297,18 @@ function genStmt(r, p, env, where, depth) {
     default:
       return null;
   }
+}
+
+/**
+ * `env` in a block that declares `names` (each `[name, type]`): an outer read
+ * of one of them is no longer in scope; with `bound`, each is read as declared,
+ * without, the declaration is still in its dead zone.
+ */
+function binding(env, names, bound = true) {
+  const declared = new Set(names.map(([n]) => n));
+  const root = (e) => (e.kind === "var" ? e.name : e.obj?.kind === "var" ? e.obj.name : null);
+  const reads = env.reads.filter((x) => !declared.has(root(x.e)));
+  return { ...env, reads: bound ? [...reads, ...names.map(([n, type]) => ({ e: v(n), type }))] : reads };
 }
 
 function genWrite(r, p, env, where) {
