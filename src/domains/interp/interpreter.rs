@@ -360,6 +360,14 @@ fn solve<T: Transfer>(
             if ruled_out == Some(succ) {
                 continue;
             }
+            let mut out = out;
+            if cfg
+                .edges
+                .iter()
+                .any(|e| e.from == b && e.to == succ && e.kind == EdgeKind::Await)
+            {
+                resume_after_await(&mut out, declared, ctx);
+            }
             let next = match entries.get(&succ) {
                 None => out,
                 Some(existing) if back.contains(&(b, succ)) => {
@@ -381,6 +389,34 @@ fn solve<T: Transfer>(
         exits.insert(b, env);
     }
     Run { exits, ret }
+}
+
+/// The env a body resumes in after an `await` (ADR-035): while it is
+/// suspended, the code that called it runs on and may assign a name the body
+/// does not declare ([`QueryContext::may_assign`]), so such a name may hold
+/// anything besides what it held, at an object no site places, and no fact
+/// a test put on it before the `await` holds after.
+///
+/// [`QueryContext::may_assign`]: crate::domains::context::QueryContext::may_assign
+fn resume_after_await<D: AbstractDomain>(
+    env: &mut AbstractEnv<D>,
+    declared: &HashSet<Symbol>,
+    ctx: &AnalysisCtx<D>,
+) {
+    let moved: Vec<Symbol> = env
+        .names()
+        .filter(|v| !declared.contains(*v) && ctx.query.may_assign(v))
+        .cloned()
+        .collect();
+    for v in moved {
+        let sites = env
+            .lookup_env_val(&v)
+            .and_then(|e| e.sites().cloned())
+            .map(Sites::opened);
+        let value = env.lookup(&v).join(&D::top());
+        env.bind_locs(v.clone(), sites);
+        env.refine(v, value);
+    }
 }
 
 /// The side of a branch the tested value rules out where no name's

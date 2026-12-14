@@ -6,7 +6,6 @@ use crate::ir::{
     ComponentId,
     cfg::CFG,
     expr::Expr,
-    stmt::Stmt,
     types::{BlockId, HookLabel, Var},
 };
 
@@ -312,7 +311,7 @@ impl SetterInRender {
         );
         let members = crate::engine::guards::MemberWrites::of(comp_result);
         // The names some body of the component assigns, made once and only
-        // when a closure's settling proof needs them.
+        // when a settling proof needs them.
         let assigned = std::cell::OnceCell::new();
         // What a settling proof reads as held across the passes of the
         // render loop (#331): only the writes that may run in a render pass
@@ -386,6 +385,7 @@ impl SetterInRender {
                         &w.written.stored_value(|e| eval_in_exit_env(e, comp_result)),
                         w.written.stored_expr(),
                         &|e| between.holds(e, render, &|x| eval_in_exit_env(x, comp_result)),
+                        assigned.get_or_init(|| assigned_names(comp_result)),
                         &comp_result.exit_env(),
                         &mut |e| eval_in_exit_env(e, comp_result),
                     ),
@@ -1107,25 +1107,12 @@ pub(crate) fn render_rows(
     })
 }
 
-/// Every name some body of `comp` assigns (`x = …`): the render, its hook
-/// bodies, every function nested in either.
+/// Every name some body of `comp` may give a second value
+/// ([`crate::engine::guards::assigned_names`]).
 fn assigned_names(
     comp: &crate::engine::AnalysisResult<crate::domains::StateValue>,
 ) -> HashSet<Var> {
-    let mut out = HashSet::new();
-    let roots =
-        std::iter::once(&comp.render_cfg).chain(comp.hooks.iter().filter_map(HookEntry::body_cfg));
-    for root in roots {
-        let nested = crate::ir::bindings::nested_bodies(root);
-        for body in std::iter::once(root).chain(nested.into_iter().map(|(_, b)| b)) {
-            for stmt in body.blocks.values().flat_map(|b| &b.stmts) {
-                if let Stmt::Assign { var, .. } = stmt {
-                    out.insert(var.clone());
-                }
-            }
-        }
-    }
-    out
+    crate::engine::guards::assigned_names(&comp.render_cfg, &comp.hooks)
 }
 
 /// The write storing `written` into slot `label` at block `block` of the
@@ -1205,6 +1192,7 @@ fn settles_in_closure(
         &stored,
         written.stored_expr(),
         &|e| between.holds(e, body, &|x| value(x, &mut comp.heap.clone())),
+        assigned,
         &env,
         &mut |e| value(e, &mut heap),
     )

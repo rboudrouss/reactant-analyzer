@@ -500,6 +500,14 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A write under two tests of one name, with the name assigned between them
+  (`if (y === 1) { y = 2; if (y === 2) setN(…) }`, or through a closure, a
+  getter or a conversion the body runs there) was proven never to run, and
+  nothing was reported though React loops: the settling proof read every
+  test of a site as a fact about one value. A name some body of the
+  component assigns, or that it does not bind, now carries no fact from one
+  test to the next; and a body resumed after an `await` reads such a name
+  as anything, since its caller may have assigned it meanwhile (#475).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the
