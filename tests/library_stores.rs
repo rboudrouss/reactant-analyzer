@@ -937,7 +937,6 @@ fn a_store_writer_called_on_click_or_a_closure_calling_none_stays_silent() {
     }
 }
 
-
 /// The writers that move what a held value reads, besides the members of
 /// #499: SWR's `cache` and `useSWRMutation`'s `reset`, a client's default
 /// options, and a client reached outside `useQueryClient` (a module's)
