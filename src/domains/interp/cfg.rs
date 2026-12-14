@@ -108,11 +108,26 @@ pub(crate) fn exit_env_of<D: AbstractDomain>(
 pub(crate) fn narrowed_var(cond: &Expr) -> Option<&str> {
     match cond {
         Expr::Var(x) => Some(x),
+        Expr::BinOp { lhs, .. } if typeof_of(lhs).is_some() => typeof_of(lhs),
         Expr::BinOp { lhs, .. }
         | Expr::UnaryOp {
             op: UnaryOp::Not,
             arg: lhs,
         } => match lhs.as_ref() {
+            Expr::Var(x) => Some(x),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The name `e` takes the `typeof` of.
+fn typeof_of(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::UnaryOp {
+            op: UnaryOp::TypeOf,
+            arg,
+        } => match arg.as_ref() {
             Expr::Var(x) => Some(x),
             _ => None,
         },
@@ -147,10 +162,32 @@ pub(crate) fn narrow_env_for_branch<D: AbstractDomain>(
 
     match cond {
         Expr::BinOp { op, lhs, rhs } => {
+            // `typeof` always yields a string, so a loose test reads as the
+            // strict one.
+            if let (Some(x), Expr::Lit(Prim::String(name))) = (typeof_of(lhs), rhs.as_ref()) {
+                let holds = match op {
+                    BinOp::Eq | BinOp::LooseEq => taken,
+                    BinOp::Neq | BinOp::LooseNeq => !taken,
+                    _ => return env.clone(),
+                };
+                return with_refined(x, env.lookup(x).narrow_typeof(name, holds));
+            }
             let Expr::Var(x) = lhs.as_ref() else {
                 return env.clone();
             };
             match rhs.as_ref() {
+                // A strict test alone: `==` converts an object to compare it.
+                Expr::Lit(Prim::String(s)) => {
+                    let holds = match op {
+                        BinOp::Eq => taken,
+                        BinOp::Neq => !taken,
+                        _ => return env.clone(),
+                    };
+                    match holds {
+                        true => with_refined(x, env.lookup(x).narrow_eq_str(s)),
+                        false => env.clone(),
+                    }
+                }
                 Expr::Lit(Prim::Int(_) | Prim::Float(_)) => {
                     let v = match rhs.as_ref() {
                         Expr::Lit(Prim::Int(n)) => *n as f64,
@@ -366,6 +403,73 @@ mod tests {
                 assert_eq!(
                     !other.is_bottom_value(),
                     kept,
+                    "{src} on {name}: the side JavaScript does not take holds {other:?}"
+                );
+            }
+        }
+    }
+
+    /// `typeof` and strict string tests (#475), by their truth on one value
+    /// of each kind: the side JavaScript takes keeps the value, and the side
+    /// it does not take drops it, except where the test does not narrow
+    /// there (a failed `=== "a"`, `typeof` of a kind left alone).
+    #[test]
+    fn typeof_and_string_tests_narrow_by_their_truth_table() {
+        let values: [(&str, StateValue); 6] = [
+            ("\"a\"", StateValue::str_singleton("a".to_string())),
+            ("\"b\"", StateValue::str_singleton("b".to_string())),
+            ("1", StateValue::number(Interval::point(1.0))),
+            ("true", StateValue::boolean(BoolVal::True)),
+            ("undefined", StateValue::undefined()),
+            ("object", StateValue::reference(Stability::Stable)),
+        ];
+        let rows: [(&str, [bool; 6], &[&str]); 6] = [
+            (
+                "function f(x) { if (typeof x === \"string\") a(); else b(); }",
+                [true, true, false, false, false, false],
+                &[],
+            ),
+            (
+                "function f(x) { if (typeof x != \"string\") a(); else b(); }",
+                [false, false, true, true, true, true],
+                &[],
+            ),
+            (
+                "function f(x) { if (typeof x === \"number\") a(); else b(); }",
+                [false, false, true, false, false, false],
+                &[],
+            ),
+            (
+                "function f(x) { if (typeof x === \"boolean\") a(); else b(); }",
+                [false, false, false, true, false, false],
+                &[],
+            ),
+            (
+                "function f(x) { if (typeof x === \"undefined\") a(); else b(); }",
+                [false, false, false, false, true, false],
+                &["\"a\"", "\"b\"", "1", "true", "undefined", "object"],
+            ),
+            (
+                "function f(x) { if (x === \"a\") a(); else b(); }",
+                [true, false, false, false, false, false],
+                &["\"a\""],
+            ),
+        ];
+        for (src, truth, kept_off_truth) in rows {
+            let test = the_test(src);
+            let x = narrowed_var(&test).expect("the test narrows a name");
+            for ((name, value), holds) in values.iter().zip(truth) {
+                let mut env = AbstractEnv::<StateValue>::default();
+                env.extend(x.to_string(), value.clone());
+                let on = |taken: bool| narrow_env_for_branch(&env, &test, taken).lookup(x);
+                let (taken, other) = (on(holds), on(!holds));
+                assert!(
+                    *value <= taken,
+                    "{src} on {name}: the side JavaScript takes lost the value ({taken:?})"
+                );
+                assert_eq!(
+                    !other.is_bottom_value(),
+                    kept_off_truth.contains(name),
                     "{src} on {name}: the side JavaScript does not take holds {other:?}"
                 );
             }

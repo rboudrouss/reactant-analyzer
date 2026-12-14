@@ -10,7 +10,7 @@
 // semantics, not a second, hand-kept model of scoping.
 
 const EXPR = new Set(["num", "str", "bool", "null", "undefined", "var", "member", "bin", "not", "cond", "fcall", "obj", "arr", "arrow", "coalesce", "optcall", "or", "index"]);
-const STMT = new Set(["write", "helpercall", "call", "if", "refset", "shadow", "trylet", "evallet", "incr"]);
+const STMT = new Set(["write", "helpercall", "call", "if", "refset", "retest", "shadow", "trylet", "evallet", "incr"]);
 const NULLABLE = new Set(["cleanup", "key", "cond", "spread", "default"]);
 const PLAIN = { wrap: "plain", layout: false, lazy: false, file: "App.tsx", optional: false, wrapOptional: false, cast: false };
 

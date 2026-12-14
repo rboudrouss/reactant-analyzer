@@ -360,6 +360,14 @@ fn solve<T: Transfer>(
             if ruled_out == Some(succ) {
                 continue;
             }
+            let mut out = out;
+            if cfg
+                .edges
+                .iter()
+                .any(|e| e.from == b && e.to == succ && e.kind == EdgeKind::Await)
+            {
+                resume_after_await(&mut out, declared, ctx);
+            }
             let next = match entries.get(&succ) {
                 None => out,
                 Some(existing) if back.contains(&(b, succ)) => {
@@ -381,6 +389,34 @@ fn solve<T: Transfer>(
         exits.insert(b, env);
     }
     Run { exits, ret }
+}
+
+/// The env a body resumes in after an `await` (ADR-035): while it is
+/// suspended, the code that called it runs on and may assign a name the body
+/// does not declare ([`QueryContext::may_assign`]), so such a name may hold
+/// anything besides what it held, at an object no site places, and no fact
+/// a test put on it before the `await` holds after.
+///
+/// [`QueryContext::may_assign`]: crate::domains::context::QueryContext::may_assign
+fn resume_after_await<D: AbstractDomain>(
+    env: &mut AbstractEnv<D>,
+    declared: &HashSet<Symbol>,
+    ctx: &AnalysisCtx<D>,
+) {
+    let moved: Vec<Symbol> = env
+        .names()
+        .filter(|v| !declared.contains(*v) && ctx.query.may_assign(v))
+        .cloned()
+        .collect();
+    for v in moved {
+        let sites = env
+            .lookup_env_val(&v)
+            .and_then(|e| e.sites().cloned())
+            .map(Sites::opened);
+        let value = env.lookup(&v).join(&D::top());
+        env.bind_locs(v.clone(), sites);
+        env.refine(v, value);
+    }
 }
 
 /// The side of a branch the tested value rules out where no name's
@@ -2361,9 +2397,11 @@ fn spread_handlers<T: Transfer>(
 }
 
 /// The receiver `obj` of a method call is surely no DOM object, so its
-/// method is the language's and dispatches no event (#428): as spelled
-/// ([`crate::engine::listeners::language_receiver`]), or as a value surely a
-/// string, a number or a boolean.
+/// method is the language's and dispatches no event (#428, #475): as spelled
+/// ([`crate::engine::listeners::language_receiver`]), or as a value every
+/// kind of which is a primitive whose prototype is the language's, or
+/// `null` or `undefined`, off which the call throws before it runs anything
+/// ([`StateValue::primitive_kinds`]).
 fn receiver_not_dom<T: Transfer>(
     transfer: &T,
     obj: &Expr,
@@ -2371,12 +2409,13 @@ fn receiver_not_dom<T: Transfer>(
     ctx: &mut AnalysisCtx<T::Domain>,
 ) -> bool {
     use crate::engine::listeners::{language_receiver, primitive_receiver};
-    let kind = transfer
+    let kinds = transfer
         .eval_expr(obj, env, ctx)
         .as_state_value()
-        .and_then(|v| v.typeof_name());
+        .and_then(|v| v.primitive_kinds());
     let builtin = |g: &str| env.lookup_env_val(g).is_none() && ctx.query.builtin_global(g);
-    language_receiver(obj, &builtin) || kind.is_some_and(|t| primitive_receiver(t, &builtin))
+    language_receiver(obj, &builtin)
+        || kinds.is_some_and(|ts| ts.iter().all(|t| primitive_receiver(t, &builtin)))
 }
 
 /// The value of the event name a call registers a listener for or

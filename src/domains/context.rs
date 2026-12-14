@@ -129,6 +129,16 @@ pub trait QueryContext {
         false
     }
 
+    /// Some code may give `name` another value while a body that does not
+    /// declare it is suspended at an `await`: a body of the component
+    /// assigns it ([`crate::engine::guards::assigned_names`]), or a body of
+    /// the program writes it outside itself
+    /// ([`crate::engine::render_deps::written_names`]). `true` unless the
+    /// context knows.
+    fn may_assign(&self, _name: &str) -> bool {
+        true
+    }
+
     /// The function the value of the hook `label` the fixpoint did not
     /// inline calls, when it hands back one that runs its argument: React's
     /// `useEffectEvent` (#320). A call through the value runs that function.
@@ -664,6 +674,10 @@ pub struct FixpointCtx<'a> {
     pub consts: &'a std::collections::HashMap<crate::ir::types::Var, crate::ir::ModuleConstInit>,
     /// The cells of the program's closed contexts.
     pub cells: &'a crate::engine::contexts::ContextCells,
+    /// The names a body of the component may assign, and those a body of
+    /// the program writes outside itself (see `QueryContext::may_assign`).
+    pub assigned: &'a std::collections::HashSet<crate::ir::types::Var>,
+    pub written: &'a std::collections::HashSet<crate::ir::types::Var>,
 }
 
 impl QueryContext for FixpointCtx<'_> {
@@ -764,6 +778,10 @@ impl QueryContext for FixpointCtx<'_> {
 
     fn builtin_global(&self, name: &str) -> bool {
         self.modules.builtin_global(name)
+    }
+
+    fn may_assign(&self, name: &str) -> bool {
+        self.assigned.contains(name) || self.written.contains(name)
     }
 
     fn resolves_children(&self) -> bool {

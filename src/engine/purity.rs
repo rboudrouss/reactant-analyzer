@@ -171,11 +171,13 @@ pub fn inert_globals() -> Vec<&'static str> {
 
 /// The globals whose bindings and writes the program's files are scanned
 /// for ([`crate::engine::ModuleScope::builtin_global`]): those
-/// [`inert_globals`] names, and the language's a method call's receiver may
-/// be read as (`listeners::LANGUAGE_GLOBALS`, #428).
+/// [`inert_globals`] names, the language's a method call's receiver may
+/// be read as (`listeners::LANGUAGE_GLOBALS`, #428), and the constructors
+/// whose instances' members the value layer knows (`URL`, #475).
 pub fn tracked_globals() -> Vec<&'static str> {
     let mut out = inert_globals();
     out.extend(crate::engine::listeners::LANGUAGE_GLOBALS);
+    out.push("URL");
     out.sort();
     out.dedup();
     out

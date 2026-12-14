@@ -108,7 +108,7 @@ pub(crate) fn must_slot_paths(
 /// whether a part of `written_expr` denotes one value on every pass of the
 /// loop the caller judges (#331): `const x = n + 1; if (n !== x) setN(x)`
 /// stores a value the next pass recomputes from the slot, so the guard
-/// holds again.
+/// holds again. `assigned` is the component's [`assigned_names`].
 #[allow(clippy::too_many_arguments)]
 pub fn converges_once_written(
     cfg: &CFG,
@@ -119,6 +119,7 @@ pub fn converges_once_written(
     written: &StateValue,
     written_expr: Option<&Expr>,
     held: &dyn Fn(&Expr) -> bool,
+    assigned: &HashSet<Var>,
     exit_env: &AbstractEnv<StateValue>,
     eval: &mut dyn FnMut(&Expr) -> StateValue,
 ) -> bool {
@@ -134,7 +135,11 @@ pub fn converges_once_written(
         held,
     };
     // `exit_env` is this body's own env: nothing is shadowed.
-    dead_once_written(&guards, None, slots, members, &[own], exit_env, eval)
+    let moves = Moves {
+        assigned,
+        bound: exit_env,
+    };
+    dead_once_written(&guards, None, slots, members, &[own], moves, exit_env, eval)
 }
 
 /// A write site of a slot, as the multi-site proof reads it (#154, #160).
@@ -189,6 +194,7 @@ pub struct WriteSite<'a> {
 /// slot, not a name tied to it on one arm. `members` are the member writes
 /// of the slots' objects in any body of the component: a member a guard
 /// tests holds what they store there as well as what a setter wrote (#252).
+/// `assigned` is the component's [`assigned_names`].
 #[allow(clippy::too_many_arguments)]
 pub fn converges_under_all_writes(
     peers: &[WriteSite<'_>],
@@ -199,9 +205,14 @@ pub fn converges_under_all_writes(
     members: &MemberWrites<'_>,
     invariance: &Invariance<'_>,
     props_hold: bool,
+    assigned: &HashSet<Var>,
     exit_env: &AbstractEnv<StateValue>,
     eval: &mut dyn FnMut(&Expr) -> StateValue,
 ) -> bool {
+    let moves = Moves {
+        assigned,
+        bound: exit_env,
+    };
     let site = &peers[i];
     let Some(guard_block) = site.guard_block else {
         return false;
@@ -263,6 +274,7 @@ pub fn converges_under_all_writes(
         slots,
         members,
         &kill,
+        moves,
         exit_env,
         eval,
     ) {
@@ -331,6 +343,7 @@ pub fn converges_under_all_writes(
                 slots,
                 members,
                 &rewrites,
+                moves,
                 &env,
                 eval,
             ) {
@@ -1102,6 +1115,52 @@ fn nested_binders(cfg: &CFG) -> HashSet<Var> {
     nested
 }
 
+/// What tells [`dead_once_written`] a name may hold another value at one
+/// guard than at another: `assigned`, the component's [`assigned_names`],
+/// and `bound`, the env of the body the guards are read from, which binds
+/// every name the component binds there.
+#[derive(Clone, Copy)]
+struct Moves<'a> {
+    assigned: &'a HashSet<Var>,
+    bound: &'a AbstractEnv<StateValue>,
+}
+
+/// The names some body of a component may give a second value: the names
+/// an assignment targets in its render, in a hook body or in a function
+/// nested in either, and the names one body binds with more than one
+/// `let`. The settling proofs carry no guard's fact on them from one
+/// guard to the next ([`converges_under_all_writes`]).
+pub fn assigned_names(render: &CFG, hooks: &[HookEntry]) -> HashSet<Var> {
+    fn body(cfg: &CFG, out: &mut HashSet<Var>) {
+        let mut lets: HashSet<&Var> = HashSet::new();
+        for stmt in cfg.blocks.values().flat_map(|b| &b.stmts) {
+            match stmt {
+                Stmt::Assign { var, .. } => {
+                    out.insert(var.clone());
+                }
+                Stmt::Let { var, .. } if !lets.insert(var) => {
+                    out.insert(var.clone());
+                }
+                _ => {}
+            }
+        }
+        cfg.for_each_expr(&mut |e| nested(e, out));
+    }
+    fn nested(e: &Expr, out: &mut HashSet<Var>) {
+        if let Expr::FnLit { body_cfg, .. } = e {
+            body(body_cfg, out);
+            return;
+        }
+        e.for_each_child(&mut |c| nested(c, out));
+    }
+    let mut out = HashSet::new();
+    body(render, &mut out);
+    for cfg in hooks.iter().filter_map(HookEntry::body_cfg) {
+        body(cfg, &mut out);
+    }
+    out
+}
+
 /// The names a body binds: `Some(rhs)` for a name bound by exactly one `let`
 /// and never assigned, `None` for one bound any other way — its value at a
 /// site depends on where the site is.
@@ -1515,15 +1574,29 @@ impl Names<'_> {
 /// render may bind the same name to something else (a lowered short-circuit
 /// temp `__t0` most of all), and narrowing that value would pronounce a
 /// guard dead on a name it does not test (#162).
+///
+/// The guards sit at different points of the run, so what one proves of a
+/// name holds at another only while nothing assigns the name between them.
+/// A name some body of the component assigns (`assigned`), or that the
+/// component does not bind, which code it calls may assign, is read from ⊤
+/// at each guard that narrows it: no fact on it passes from one guard to
+/// the next, and its value at the end of the body says nothing of it there.
+#[allow(clippy::too_many_arguments)]
 fn dead_once_written(
     guards: &[(&Expr, bool)],
     shadowed: Option<&Shadow<'_>>,
     slots: &HashMap<Var, SlotPath>,
     members: &MemberWrites<'_>,
     rewrites: &[Rewrite<'_>],
+    moves: Moves<'_>,
     env: &AbstractEnv<StateValue>,
     eval: &mut dyn FnMut(&Expr) -> StateValue,
 ) -> bool {
+    let moved = |x: &str| {
+        !slots.contains_key(x)
+            && (moves.assigned.contains(x)
+                || !(moves.bound.contains(x) || shadowed.is_some_and(|s| s.lets.contains_key(x))))
+    };
     let mut env = env.clone();
     for name in shadowed.into_iter().flat_map(|s| s.lets.keys()) {
         env.extend((*name).to_string(), StateValue::top());
@@ -1586,6 +1659,11 @@ fn dead_once_written(
             {
                 return true;
             }
+        }
+        if let Some(x) = narrowed_var(cond)
+            && moved(x)
+        {
+            env.extend(x.to_string(), StateValue::top());
         }
         let narrowed = narrow_env_for_branch(&env, cond, taken);
         if let Some(x) = narrowed_var(cond)

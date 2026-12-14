@@ -155,6 +155,13 @@ export function stmt(s) {
         : `if (${expr(s.cond)}) ${block(s.then, 0)}`;
     case "refset":
       return `${s.ref}.current = ${expr(s.value)};`;
+    case "retest": {
+      const assign = `${s.name} = ${expr(s.second)};`;
+      const [decl, move] =
+        s.via === "closure" ? [` const ${s.name}f = () => { ${assign} };`, `${s.name}f();`] : ["", assign];
+      const second = `if (${s.name} === ${expr(s.test)}) ${block(s.then, 0)}`;
+      return `{ let ${s.name}: any = ${expr(s.first)};${decl} if (${s.name} === ${expr(s.first)}) { ${move} ${second} } }`;
+    }
     case "shadow":
       return block([{ kind: "raw", text: `const ${s.name} = ${expr(s.value)};` }, ...s.body], 0);
     case "trylet": {

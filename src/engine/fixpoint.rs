@@ -702,6 +702,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         }
         (names, packages, store_exports)
     };
+    let assigned = crate::engine::guards::assigned_names(&render_cfg, &hooks);
     let query = FixpointCtx {
         callbacks: &callback_bodies,
         hooks: &hooks,
@@ -722,6 +723,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         context_reads: &context_reads,
         consts: &module_consts,
         cells: &program.contexts,
+        assigned: &assigned,
+        written: &program.written,
     };
     // A `useCallback` value is placed where its recompute hands it back (a
     // literal's closure at the hook's site, or the argument's sites, #320),

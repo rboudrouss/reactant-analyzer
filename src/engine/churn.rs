@@ -1094,6 +1094,9 @@ fn build_edges(
         props_hold: bool,
         /// The render exit env: what the proofs narrow from.
         exit: AbstractEnv<StateValue>,
+        /// The names a body of the component may assign
+        /// ([`crate::engine::guards::assigned_names`]).
+        assigned: HashSet<Var>,
     }
     // Per-effect facts, gathered first so the write sites of every slot are
     // known program-wide before any convergence kill is attempted (see
@@ -1231,6 +1234,7 @@ fn build_edges(
                     && comp_result.effect_providers.is_empty()
                     && props_in[&comp].iter().all(|s| *s == STORE_SLOT),
                 exit: comp_result.exit_env(),
+                assigned: crate::engine::guards::assigned_names(cfg, &comp_result.hooks),
             },
         );
     }
@@ -1659,6 +1663,7 @@ fn build_edges(
                     &ctx.members,
                     &invariance,
                     ctx.props_hold,
+                    &ctx.assigned,
                     &ctx.exit,
                     &mut eval,
                 ) {
@@ -1794,6 +1799,7 @@ fn build_edges(
                     &ctx.members,
                     &invariance,
                     ctx.props_hold,
+                    &ctx.assigned,
                     &ctx.exit,
                     &mut eval,
                 );
