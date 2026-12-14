@@ -68,7 +68,7 @@ function helperName(p, base) {
 }
 
 function genComp(r, p, name, isApp) {
-  const comp = { kind: "comp", name, exported: isApp || r.chance(0.5), props: [], body: [], view: null };
+  const comp = { kind: "comp", name, exported: isApp || r.chance(0.5), props: [], body: [], declarations: [], view: null };
   // env.reads: [{ e: Expr, type }]; env.writers: [{ name, type, kind }]
   const env = { reads: [], writers: [], refs: [], fns: [], counter: 0 };
   if (!isApp) {
@@ -138,6 +138,17 @@ function genComp(r, p, name, isApp) {
     const name = `alias${comp.body.length}`;
     comp.body.push({ kind: "alias", name, of: target.name });
     env.writers.push({ ...target, name, kind: "setter" });
+  }
+  // A function declaration, used above where it is written, after the `return`
+  // or at the end of the body (#529): by the callbacks, effects, deps and child
+  // props below, and by the render itself.
+  if (r.chance(0.15) && env.writers.length) {
+    const name = `fd${comp.body.length}`;
+    const inner = { ...env, reads: [...env.reads, { e: v("x"), type: "num" }] };
+    const body = genStmts(r, p, inner, "callback", r.int(1, 2), 1);
+    comp.declarations.push({ kind: "fndecl", name, param: "x", body, after: r.chance(0.7) });
+    env.fns.push(name);
+    if (r.chance(0.15)) comp.body.push({ kind: "call", target: name, arg: genExpr(r, env, "num", 1) });
   }
   if (r.chance(0.15) && env.writers.length) {
     const name = `cb${comp.body.length}`;
@@ -251,6 +262,8 @@ function genStmt(r, p, env, where, depth) {
     [depth > 0 ? 1 : 0, "evallet"],
     // `++` / `--` on a string, a boolean or null, its value read (#523).
     [depth > 0 ? 1 : 0, "incr"],
+    // A block that calls a function it declares below the call (#529).
+    [depth > 0 && env.writers.length ? 1 : 0, "fnblock"],
   ]);
   switch (choice) {
     case "write":
@@ -287,6 +300,10 @@ function genStmt(r, p, env, where, depth) {
         op: r.pick(["u++", "++u", "u--", "--u"]),
         body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
       };
+    }
+    case "fnblock": {
+      const inner = binding(env, [["x", "num"]]);
+      return { kind: "fnblock", name: `fb${depth}`, arg: genExpr(r, env, "num", 1), body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1) };
     }
     case "refset": {
       const ref = r.pick(env.refs);
