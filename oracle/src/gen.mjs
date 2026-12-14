@@ -155,7 +155,7 @@ function genComp(r, p, name, isApp) {
   for (let i = 0; i < nEffects; i++) {
     const body = genStmts(r, p, env, "effect", r.int(1, 2), 2);
     const cleanup = r.chance(0.15) ? genStmts(r, p, env, "cleanup", 1, 1) : null;
-    comp.body.push({ kind: "effect", layout: r.chance(0.15), body, cleanup, deps: genDeps(r, env, true) });
+    comp.body.push({ kind: "effect", layout: r.chance(0.15), cast: r.chance(0.1), body, cleanup, deps: genDeps(r, env, true) });
   }
   comp.view = genView(r, p, comp, env);
   return comp;
@@ -367,6 +367,9 @@ function genWrite(r, p, env, where) {
   // nullish here, or a callback prop the parent may leave undefined.
   if (w.kind === "propfn") s.optional = w.optional || r.chance(0.15);
   if (wrap === "runNow" || wrap === "defer") s.wrapOptional = r.chance(0.2);
+  // A TypeScript wrapper on the callee or the argument (#520); none in the
+  // string `eval` runs, which is JavaScript.
+  if (wrap !== "eval") s.cast = r.weighted([[8, false], [1, "callee"], [1, "arg"]]);
   return s;
 }
 

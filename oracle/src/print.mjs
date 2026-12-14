@@ -87,7 +87,8 @@ function item(it) {
     case "local":
       return `const ${it.name} = ${expr(it.value)};`;
     case "effect": {
-      const hook = it.layout ? "useLayoutEffect" : "useEffect";
+      const name = it.layout ? "useLayoutEffect" : "useEffect";
+      const hook = it.cast ? `(${name} as any)` : name;
       const body = [...it.body.map(stmt)];
       if (it.cleanup) body.push(`return () => ${block(it.cleanup, 0)};`);
       const text = body.length ? `{\n${body.map((s) => indent(s, 1)).join("\n")}\n}` : "{}";
@@ -177,7 +178,11 @@ export function stmt(s) {
 
 // `f?.(x)` for an optional call, `f(x)` otherwise.
 const opt = (optional) => (optional ? "?." : "");
-const writeCall = (s) => `${s.target}${opt(s.optional)}(${arg(s.arg)})`;
+const writeCall = (s) => {
+  const target = s.cast === "callee" ? `(${s.target} as any)` : s.target;
+  const value = s.cast === "arg" ? `(${arg(s.arg)}) as any` : arg(s.arg);
+  return `${target}${opt(s.optional)}(${value})`;
+};
 const callCall = (s) => `${s.target}${opt(s.optional)}(${expr(s.arg)})`;
 
 // The context of a concise arrow body, where a leading `{` would open a block.

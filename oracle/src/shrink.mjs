@@ -12,7 +12,7 @@
 const EXPR = new Set(["num", "str", "bool", "null", "undefined", "var", "member", "bin", "not", "cond", "fcall", "obj", "arr", "arrow", "coalesce", "optcall", "or", "index"]);
 const STMT = new Set(["write", "helpercall", "call", "if", "refset", "shadow", "trylet", "evallet", "incr"]);
 const NULLABLE = new Set(["cleanup", "key", "cond", "spread", "default"]);
-const PLAIN = { wrap: "plain", layout: false, lazy: false, file: "App.tsx", optional: false, wrapOptional: false };
+const PLAIN = { wrap: "plain", layout: false, lazy: false, file: "App.tsx", optional: false, wrapOptional: false, cast: false };
 
 const sortOf = (n) => (EXPR.has(n.kind) ? "expr" : STMT.has(n.kind) ? "stmt" : n.kind);
 

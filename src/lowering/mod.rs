@@ -12,6 +12,7 @@ pub mod import_resolution;
 mod jsx_scope;
 pub mod module_facts;
 pub mod react_wrappers;
+mod type_wrappers;
 pub mod utility_detector;
 pub mod utility_lowerer;
 
@@ -50,7 +51,8 @@ use crate::{
     resolver::{DefaultImportResolver, ImportResolver},
 };
 
-/// `source` parsed into the program every reader of the analysis reads: its
+/// `source` parsed into the program every reader of the analysis reads: no
+/// wrapper without a meaning at run time ([`type_wrappers`], #520), and its
 /// block bindings named apart where a name would mean two things in one
 /// body ([`block_scopes`], #521).
 pub fn parse<'a>(
@@ -62,6 +64,7 @@ pub fn parse<'a>(
         .with_options(oxc_parser::ParseOptions::default())
         .parse();
     if !ret.panicked {
+        type_wrappers::erase_type_wrappers(&mut ret.program, alloc);
         block_scopes::name_block_bindings(&mut ret.program, alloc);
     }
     ret

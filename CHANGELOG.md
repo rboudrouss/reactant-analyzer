@@ -509,6 +509,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   string: the code it runs could call a setter or assign a local (`eval("y = 2")`) with nothing
   reported. Every binding of the function bodies around it is now handed over at the call, and
   each that is not a `const` may hold any value after it (#501).
+- A TypeScript wrapper hid what it wraps from some readers: a hook called through `as`
+  (`(useState as any)(0)`, `(React as any).useEffect(…)`, `(useContext as any)(Ctx)`), through
+  `<T>x` or as `(useH<T>)()` was no hook call, and a write through one (`(y as any) = 2`,
+  `(y as any)++`, `y! += 1`) wrote nothing, so their loops went unreported. Every wrapper with no
+  meaning at run time (`as`, `satisfies`, `!`, `<T>x`, type arguments, parentheses) is now
+  erased before the analysis reads the program (#520).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the
