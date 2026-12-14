@@ -519,6 +519,34 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   is now a value, a setter of the store slot: wherever the value goes, a call of it is a write
   of the store where the call runs, as a state setter's is, and one handed to code the analysis
   does not follow is that hand-over, at the setter's level. A loop through it is a Warning (#508).
+- A block-scoped declaration (`let`, `const`, `class`, a function in a block, a `catch`
+  parameter, a `for` head, a `switch` case) under the name of another binding overwrote it: after
+  `let y = 1; { let y = 5; }` the analysis read `y` as `5`, so a test of the outer value was dead
+  and a loop through it went unreported; a setter, a state value, a module constant or a
+  component shadowed in a block was lost the same way. Each such binding is now a binding of its
+  own scope, closures included; messages still print its source name (#521).
+- A `catch` block, a `finally` block and the code after a `try` read a local as it was before
+  the `try`, not as the `try` body left it when it threw: after `try { y = 2; throw e; } catch {}`
+  a test of `y === 2` was dead and a loop through it went unreported. The handler now reads
+  the local as any statement of the body may have left it, and a throw out of the handler
+  reaches the `finally` the same way (#522).
+- `x++` and `++x` were read as `x + 1`, a concatenation on a string (`"5"++` read as `"51"`,
+  not the number 6), and `x++` evaluated to the new value instead of the old: `const z = y++;
+  if (z === 0) …` was dead and a loop through it went unreported. An update now converts its
+  operand to a number first, and evaluates to the converted old value or the new one (#523).
+- A direct `eval` in a component, a hook or a closure of theirs was read as a call handed a
+  string: the code it runs could call a setter or assign a local (`eval("y = 2")`) with nothing
+  reported. Every binding of the function bodies around it is now handed over at the call, and
+  each that is not a `const` may hold any value after it (#501).
+- A TypeScript wrapper hid what it wraps from some readers: a hook called through `as`
+  (`(useState as any)(0)`, `(React as any).useEffect(…)`, `(useContext as any)(Ctx)`), through
+  `<T>x` or as `(useH<T>)()` was no hook call, and a write through one (`(y as any) = 2`,
+  `(y as any)++`, `y! += 1`) wrote nothing, so their loops went unreported. Every wrapper with no
+  meaning at run time (`as`, `satisfies`, `!`, `<T>x`, type arguments, parentheses) is now
+  erased before the analysis reads the program (#520).
+- A `break label` out of a labelled block or `if` (a label on no loop) went nowhere: the code
+  after the labelled statement was unreachable on that path and a loop through it went
+  unreported. It now leaves the labelled statement for the code after it (#524).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the

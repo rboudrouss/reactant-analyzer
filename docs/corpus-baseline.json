@@ -1,6 +1,6 @@
 {
   "total": 3273,
-  "digest": "1bed152c3b1cc3c18f6e3776819afcf8586f16391b55f326d30ee33668785974",
+  "digest": "84bc9d9be24c4c16aa23099c440d474b570fd7ca67b1123b658b6f3121244467",
   "by_rule": {
     "always-unstable-deps": 611,
     "conditional-hook": 11,
@@ -66,7 +66,7 @@
       "package_setters": 2
     },
     "dub": {
-      "infos": 4441,
+      "infos": 4440,
       "hand_overs": 436,
       "setters": 4654,
       "package_hand_overs": 272,
@@ -122,7 +122,7 @@
       "package_setters": 45
     },
     "twenty": {
-      "infos": 11448,
+      "infos": 11449,
       "hand_overs": 941,
       "setters": 13873,
       "package_hand_overs": 89,
