@@ -490,6 +490,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A function declaration was bound where its statement stands, not from the start of its scope: a
+  call, a deps entry or a handler naming it earlier found nothing, and one written after a `return`
+  was never bound at all (`bump(); return <i />; function bump() { setN(n + 1) }`), so their
+  loops went unreported. It is now bound before the first statement that can reach it, in a
+  function body or a block, the last declaration of a name winning; `var f;` no longer resets a
+  function of that name (#529).
 - A block-scoped declaration (`let`, `const`, `class`, a function in a block, a `catch`
   parameter, a `for` head, a `switch` case) under the name of another binding overwrote it: after
   `let y = 1; { let y = 5; }` the analysis read `y` as `5`, so a test of the outer value was dead
