@@ -589,17 +589,13 @@ pub(super) fn lower_expr(expr: &Expression, builder: &mut BlockBuilder) -> Expr 
                 on_this: false,
             }
         }
+        // The tag is called with the site's strings array, one object per
+        // call site, then each `${…}` value: each at its own position (#296).
         Expression::TaggedTemplateExpression(t) => Expr::Call {
             id: builder.next_call_id(),
-            // Pass the `${…}` interpolations as call args so their reads survive
-            // (the constant quasi strings carry none). The tag receives the
-            // cooked-strings array in reality; only the interpolations read vars.
             fn_: Box::new(lower_expr(&t.tag, builder)),
-            args: t
-                .quasi
-                .expressions
-                .iter()
-                .map(|e| lower_expr(e, builder))
+            args: std::iter::once(opaque())
+                .chain(t.quasi.expressions.iter().map(|e| lower_expr(e, builder)))
                 .collect(),
         },
 
@@ -2215,6 +2211,30 @@ mod tests {
             .collect();
         assert_eq!(temps.len(), 2, "{temps:?}");
         assert_ne!(temps[0], temps[1]);
+    }
+
+    /// A tag is called with the strings array first, then each `${…}`
+    /// value (#296).
+    #[test]
+    fn a_tagged_template_hands_its_tag_the_strings_first() {
+        let cfg = build("function f(a) { tag`x${a}y${1}`; }");
+        let args = cfg
+            .blocks
+            .values()
+            .flat_map(|b| &b.stmts)
+            .find_map(|s| match s {
+                Stmt::Let {
+                    rhs: Expr::Call { args, .. },
+                    ..
+                }
+                | Stmt::ExprStmt(Expr::Call { args, .. }, _) => Some(args.clone()),
+                _ => None,
+            })
+            .expect("the tag's call");
+        assert_eq!(args.len(), 3, "{args:?}");
+        assert!(matches!(args[0], Expr::SummaryVal(SummaryValue::Top)));
+        assert!(matches!(&args[1], Expr::Var(v) if v == "a"), "{args:?}");
+        assert!(matches!(args[2], Expr::Lit(Prim::Int(1))), "{args:?}");
     }
 
     #[test]

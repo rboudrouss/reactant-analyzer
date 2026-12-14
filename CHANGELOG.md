@@ -513,6 +513,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   default (`function useItems({ opts } = {})`) read as an assignment of a free name: a value
   computed from it read as one that may differ at any render. It is `undefined` now, which its
   default then replaces, as in JavaScript (#296).
+- A tagged template called its tag with the `${…}` values from the first position on, as if
+  there were no strings array: the array now comes first, each value at its own position
+  (#296).
 - A store writer reached otherwise than by its own name wrote nothing: `mutate` handed to a child
   as a prop, a closure `() => router.push(…)` a child's effect or mount runs, a writer a custom
   hook returns under another name, held by a ref, an object or a context value. A store writer
