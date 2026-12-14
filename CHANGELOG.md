@@ -518,6 +518,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 - A `break label` out of a labelled block or `if` (a label on no loop) went nowhere: the code
   after the labelled statement was unreachable on that path and a loop through it went
   unreported. It now leaves the labelled statement for the code after it (#524).
+- A closure created before a binding it reads, handed to a child inside an object or through a
+  context (`const load = () => setN(n + 1); const [n, setN] = useState(0);
+  return <Child api={{ load }} />`), reached the child without it, so the child's call of it
+  wrote nothing and a loop through it went unreported (#529).
 - A state write the render schedules on a microtask — a promise reaction, the
   rest of an `async` body after an `await`, `queueMicrotask` — was read as a
   later turn, like a timer's, and nothing was reported though React loops: the
