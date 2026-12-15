@@ -182,7 +182,11 @@ export const Section21_Child = ({ reset, active }) => {
 
 export const Section21_Parent = () => {
     const [count, setCount] = React.useState(0);
-    return <Section21_Child reset={setCount} active={count > 0} />;
+    return (
+        <div onClick={() => setCount(1)}>
+            <Section21_Child reset={setCount} active={count > 0} />
+        </div>
+    );
 };
 
 // ── SECTION 22: cross-component-infinite-loop — no fire (mount-only effect) ──

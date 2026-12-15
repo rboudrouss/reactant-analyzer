@@ -11,3 +11,21 @@ pub enum BoolVal {
 }
 
 flat_lattice!(BoolVal, bottom = Bottom, top = Top);
+
+impl From<bool> for BoolVal {
+    fn from(b: bool) -> Self {
+        if b { BoolVal::True } else { BoolVal::False }
+    }
+}
+
+impl std::ops::Not for BoolVal {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        match self {
+            BoolVal::True => BoolVal::False,
+            BoolVal::False => BoolVal::True,
+            other => other,
+        }
+    }
+}

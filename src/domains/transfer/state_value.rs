@@ -305,6 +305,14 @@ fn eval_state_value(
 
         Expr::UnaryOp { op, arg } => {
             let v = eval_state_value(arg, env, ctx);
+            if matches!(op, UnaryOp::TypeOf)
+                && let Some(placed) = ctx
+                    .resolve_locs(arg, env)
+                    .and_then(|sites| ctx.heap.typeof_name(&sites))
+                && let Some(name) = v.typeof_placed(placed)
+            {
+                return StateValue::str_singleton(name.to_string());
+            }
             eval_unary(op, v)
         }
 
@@ -1319,17 +1327,17 @@ fn eval_binop(op: &BinOp, lhs: StateValue, rhs: StateValue) -> StateValue {
         },
         BinOp::And | BinOp::Or => StateValue::top(),
         // Always a boolean, whatever the operands: that alone keeps `num` and
-        // `str` at ⊥ so a guard over the result still narrows.
-        BinOp::Eq
-        | BinOp::Neq
-        | BinOp::LooseEq
-        | BinOp::LooseNeq
-        | BinOp::Lt
-        | BinOp::Gt
-        | BinOp::Leq
-        | BinOp::Geq
-        | BinOp::In
-        | BinOp::InstanceOf => StateValue::boolean(BoolVal::Top),
+        // `str` at ⊥ so a guard over the result still narrows. Decided where
+        // the operands decide it (#544).
+        BinOp::Eq => StateValue::boolean(lhs.strict_eq(&rhs)),
+        BinOp::Neq => StateValue::boolean(!lhs.strict_eq(&rhs)),
+        BinOp::LooseEq => StateValue::boolean(lhs.loose_eq(&rhs)),
+        BinOp::LooseNeq => StateValue::boolean(!lhs.loose_eq(&rhs)),
+        BinOp::Lt => StateValue::boolean(lhs.less_than(&rhs, false)),
+        BinOp::Leq => StateValue::boolean(lhs.less_than(&rhs, true)),
+        BinOp::Gt => StateValue::boolean(rhs.less_than(&lhs, false)),
+        BinOp::Geq => StateValue::boolean(rhs.less_than(&lhs, true)),
+        BinOp::In | BinOp::InstanceOf => StateValue::boolean(BoolVal::Top),
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::UShr => {
             eval_bitwise(op, &lhs, &rhs)
         }
@@ -1455,25 +1463,15 @@ fn eval_unary(op: &UnaryOp, val: StateValue) -> StateValue {
             Some(i) => StateValue::number(i.neg()),
             None => StateValue::top(),
         },
-        UnaryOp::Not => {
-            // Boolean-only operand inverts precisely; anything else is Top.
-            if val.num.is_bottom()
-                && val.str == StrConst::Bottom
-                && val.reference == Stability::Bottom
-                && !val.null
-                && !val.undef
-                && val.setter == SetterVal::Bottom
-                && !val.other
-            {
-                match val.boolean {
-                    BoolVal::True => StateValue::boolean(BoolVal::False),
-                    BoolVal::False => StateValue::boolean(BoolVal::True),
-                    _ => StateValue::boolean(BoolVal::Top),
-                }
-            } else {
-                StateValue::top()
+        // An operand surely truthy or surely falsy inverts precisely (#544);
+        // anything else is Top.
+        UnaryOp::Not => match val.truthiness() {
+            Some(truthy) => StateValue::boolean(BoolVal::from(!truthy)),
+            None if val.is_bottom_value() || val.typeof_name() == Some("boolean") => {
+                StateValue::boolean(BoolVal::Top)
             }
-        }
+            None => StateValue::top(),
+        },
         // `typeof x` is *always* a string, and an exact one whenever the operand
         // has a single inhabited kind. That exactness is what makes
         // `typeof x === "string"` a narrowable guard instead of `BoolVal::Top`.
@@ -1802,6 +1800,77 @@ mod tests {
                 StateValue::boolean(BoolVal::Top)
             );
         }
+    }
+
+    /// A comparison is decided where JavaScript's answer is the same for
+    /// every value of the operands (#544), and nowhere else: not on ⊥, not
+    /// on `other` (where `NaN` lives), not on `==` across kinds.
+    #[test]
+    fn a_comparison_is_decided_only_where_every_value_agrees() {
+        use BoolVal::{False, Top, True};
+        let s = |v: &str| StateValue::str_singleton(v.to_string());
+        let (null, undef) = (StateValue::null(), StateValue::undefined());
+        let neg_zero = StateValue::number(Interval::point(-0.0));
+        let object = StateValue::reference(Stability::PerRender);
+        let setter = StateValue::component_setter(crate::test_support::C, 0);
+        let rows: [(BinOp, StateValue, StateValue, BoolVal); 30] = [
+            (BinOp::Eq, num(5.0, 5.0), num(6.0, 6.0), False),
+            (BinOp::Eq, num(5.0, 5.0), num(5.0, 5.0), True),
+            (BinOp::Eq, neg_zero.clone(), num(0.0, 0.0), True),
+            (BinOp::Eq, num(0.0, 3.0), num(2.0, 5.0), Top),
+            (BinOp::Eq, num(0.0, 3.0), num(4.0, 5.0), False),
+            (BinOp::Eq, num(5.0, 5.0), s("5"), False),
+            (BinOp::Eq, s("a"), s("b"), False),
+            (BinOp::Eq, s("a"), s("a"), True),
+            (BinOp::Eq, s("a").join(&s("b")), s("a"), Top),
+            (BinOp::Eq, null.clone(), undef.clone(), False),
+            (BinOp::Eq, null.clone(), null.clone(), True),
+            (BinOp::Eq, object.clone(), object.clone(), Top),
+            (BinOp::Eq, object.clone(), setter.clone(), Top),
+            (BinOp::Eq, object.clone(), num(1.0, 1.0), False),
+            (BinOp::Eq, StateValue::top(), num(1.0, 1.0), Top),
+            (BinOp::Eq, StateValue::bottom(), num(1.0, 1.0), Top),
+            (BinOp::Neq, s("a"), s("b"), True),
+            (BinOp::LooseEq, null.clone(), undef, True),
+            (BinOp::LooseEq, null.clone(), num(0.0, 0.0), False),
+            (BinOp::LooseEq, object.clone(), null.clone(), False),
+            (BinOp::LooseEq, StateValue::top(), null.clone(), Top),
+            (BinOp::LooseEq, num(5.0, 5.0), s("5"), Top),
+            (BinOp::LooseNeq, num(5.0, 5.0), num(5.0, 5.0), False),
+            (BinOp::Lt, num(0.0, 3.0), num(4.0, 5.0), True),
+            (BinOp::Lt, num(4.0, 5.0), num(0.0, 4.0), False),
+            (BinOp::Lt, num(0.0, 3.0), num(3.0, 5.0), Top),
+            (BinOp::Leq, num(0.0, 3.0), num(3.0, 5.0), True),
+            (BinOp::Gt, neg_zero, num(0.0, 0.0), False),
+            (BinOp::Lt, s("a"), s("b"), Top),
+            (BinOp::Geq, num(1.0, 1.0).join(&null), num(0.0, 0.0), Top),
+        ];
+        for (op, lhs, rhs, expected) in rows {
+            assert_eq!(
+                eval_binop(&op, lhs.clone(), rhs.clone()),
+                StateValue::boolean(expected),
+                "{lhs:?} {op:?} {rhs:?}"
+            );
+        }
+    }
+
+    /// `!x` is decided on an operand surely truthy or surely falsy.
+    #[test]
+    fn not_inverts_a_decided_truthiness() {
+        let not = |v: StateValue| eval_unary(&UnaryOp::Not, v);
+        let f = StateValue::boolean(BoolVal::False);
+        let t = StateValue::boolean(BoolVal::True);
+        assert_eq!(not(StateValue::reference(Stability::Stable)), f);
+        assert_eq!(not(num(1.0, 5.0)), f);
+        assert_eq!(not(StateValue::str_singleton("a".into())), f);
+        assert_eq!(not(StateValue::null().join(&num(0.0, 0.0))), t);
+        assert_eq!(not(StateValue::str_singleton(String::new())), t);
+        assert_eq!(not(num(0.0, 5.0)), StateValue::top());
+        assert_eq!(not(StateValue::top()), StateValue::top());
+        assert_eq!(
+            not(StateValue::boolean(BoolVal::Top)),
+            StateValue::boolean(BoolVal::Top)
+        );
     }
 
     #[test]
@@ -2248,7 +2317,7 @@ mod tests {
                 term: Terminator::Branch {
                     span: None,
                     chain_link: false,
-                    cond: Expr::Lit(Prim::Bool(true)),
+                    cond: Expr::SummaryVal(SummaryValue::Top),
                     then_: 1,
                     else_: 2,
                 },
@@ -2377,7 +2446,7 @@ mod tests {
                 term: Terminator::Branch {
                     span: None,
                     chain_link: false,
-                    cond: Expr::Lit(Prim::Bool(true)),
+                    cond: Expr::SummaryVal(SummaryValue::Top),
                     then_: 2,
                     else_: 3,
                 },
@@ -2621,7 +2690,7 @@ mod tests {
                 term: Terminator::Branch {
                     span: None,
                     chain_link: false,
-                    cond: Expr::Lit(Prim::Bool(true)),
+                    cond: Expr::SummaryVal(SummaryValue::Top),
                     then_: 2,
                     else_: 4,
                 },

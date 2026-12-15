@@ -42,7 +42,7 @@ mod tests {
         },
         ir::{
             cfg::{BasicBlock, CFG, Edge, EdgeKind, Terminator},
-            expr::{Expr, Prim},
+            expr::{Expr, Prim, SummaryValue},
             stmt::Stmt,
         },
     };
@@ -339,7 +339,7 @@ mod tests {
                 term: Terminator::Branch {
                     span: None,
                     chain_link: false,
-                    cond: Expr::Lit(Prim::Bool(true)),
+                    cond: Expr::SummaryVal(SummaryValue::Top),
                     then_: 1,
                     else_: 2,
                 },
@@ -806,10 +806,10 @@ mod tests {
     }
 
     /// `let x = null; if (x) setN(1)`: no value of `x` is truthy, so the
-    /// write never runs (#255). A literal test is no narrowing and keeps
-    /// both sides: the lowering puts `true` where a condition is unknown.
+    /// write never runs (#255), nor does it under `if (false)` (#544). A test
+    /// nothing knows keeps both sides.
     #[test]
-    fn a_side_no_value_takes_runs_nothing_a_literal_test_keeps_both() {
+    fn a_side_no_value_takes_runs_nothing_an_unknown_test_keeps_both() {
         let ret = || Terminator::Return(Expr::Lit(Prim::Unit), None);
         let program = |cond: Expr| {
             cfg_of(
@@ -839,6 +839,15 @@ mod tests {
 
         let (exits, state) = run(
             &program(Expr::Lit(Prim::Bool(false))),
+            AbstractEnv::bottom(),
+            &StateStore::bottom(),
+            &[],
+        );
+        assert!(!exits.contains_key(&1), "{exits:?}");
+        assert!(state.get(0).is_bottom(), "{:?}", state.get(0));
+
+        let (exits, state) = run(
+            &program(Expr::SummaryVal(SummaryValue::Top)),
             AbstractEnv::bottom(),
             &StateStore::bottom(),
             &[],

@@ -4558,7 +4558,7 @@ mod tests {
                 term: Terminator::Branch {
                     span: None,
                     chain_link: false,
-                    cond: Expr::Lit(Prim::Bool(true)),
+                    cond: Expr::SummaryVal(SummaryValue::Top),
                     then_: 2,
                     else_: 3,
                 },

@@ -710,6 +710,23 @@ impl Heap {
             })
     }
 
+    /// What `typeof` returns for every object `sites` may name, when it is
+    /// one answer (#544): `"function"` for a closure or a class value,
+    /// `"object"` for a literal, an array, or an object React builds.
+    /// Anything else the heap holds may be either.
+    pub fn typeof_name(&self, sites: &Sites) -> Option<&'static str> {
+        let name = |id: &ExprId| match self.get(*id)? {
+            HeapValue::Fn { .. } => Some("function"),
+            HeapValue::Obj(o) if o.named.contains_key(crate::ir::expr::CONSTRUCT_KEY) => {
+                Some("function")
+            }
+            HeapValue::Obj(o) => (o.literal || o.array || o.plain).then_some("object"),
+        };
+        let mut ids = sites.ids.iter();
+        let first = name(ids.next()?)?;
+        (!sites.open && ids.all(|id| name(id) == Some(first))).then_some(first)
+    }
+
     /// Is every object `sites` may name an array, and nothing else (#336,
     /// #312)?
     pub fn arrays(&self, sites: &Sites) -> bool {
@@ -1827,6 +1844,65 @@ mod tests {
             },
         );
         (h, f)
+    }
+
+    /// `typeof` of placed objects (#544): one answer only when every site
+    /// gives it and no unplaced object may be among them. An object the
+    /// heap holds without saying what built it may be a function.
+    #[test]
+    fn typeof_of_placed_objects_is_their_one_kind() {
+        use crate::test_support::cid;
+        let (mut h, f) = parent_closure(cid(0), EnvVal::Val(StateValue::top()));
+        let (literal, array, plain, class, bare) = (
+            ExprId::fresh(),
+            ExprId::fresh(),
+            ExprId::fresh(),
+            ExprId::fresh(),
+            ExprId::fresh(),
+        );
+        h.insert(
+            literal,
+            HeapValue::Obj(Members {
+                literal: true,
+                ..Members::default()
+            }),
+        );
+        h.insert(
+            array,
+            HeapValue::Obj(Members {
+                array: true,
+                ..Members::default()
+            }),
+        );
+        h.insert(
+            plain,
+            HeapValue::Obj(Members {
+                plain: true,
+                ..Members::default()
+            }),
+        );
+        let construct = (
+            crate::ir::expr::CONSTRUCT_KEY.to_string(),
+            EnvVal::Val(StateValue::top()),
+        );
+        h.insert(
+            class,
+            HeapValue::Obj(Members::exactly(HashMap::from([construct]))),
+        );
+        h.insert(bare, HeapValue::Obj(Members::default()));
+        let of = |ids: &[ExprId]| h.typeof_name(&Sites::closed(ids.iter().copied()));
+        assert_eq!(of(&[f]), Some("function"));
+        assert_eq!(of(&[class, f]), Some("function"));
+        assert_eq!(of(&[literal, array, plain]), Some("object"));
+        assert_eq!(of(&[literal, f]), None);
+        assert_eq!(of(&[bare]), None);
+        assert_eq!(of(&[ExprId::fresh()]), None);
+        assert_eq!(of(&[]), None);
+        let open = Sites {
+            ids: [literal].into_iter().collect(),
+            open: true,
+        };
+        assert_eq!(h.typeof_name(&open), None);
     }
 
     #[test]
