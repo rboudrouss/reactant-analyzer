@@ -5,7 +5,7 @@ use super::cfg_builder::ExprIds;
 use super::import_resolution::{HookOrigin, ReceiverOrigin};
 use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
-    expr::{Expr, MarkerVal, Prim},
+    expr::{Expr, MarkerVal, Prim, UnaryOp},
     hooks::{DepsArg, HookCallee, HookEntry, HookProvenance},
     source_range::SourceRange,
     stmt::{MemberKey, Stmt},
@@ -738,6 +738,12 @@ impl Extractor<'_, '_> {
                     // the call-site block stays recoverable from the CFG.
                     out.push(Stmt::ExprStmt(Expr::HookMarker(lbl, marker), stmt_span));
                 }
+                // The iteration of a `useState` pair, React's array, runs
+                // nothing of the program, and its temp is no longer bound.
+                Err(Expr::UnaryOp {
+                    op: UnaryOp::Iterate,
+                    arg,
+                }) if matches!(&*arg, Expr::Var(v) if self.state_temps.contains_key(v)) => {}
                 Err(expr) => {
                     let expr = self.stage_hooks(expr, stmt_span, out);
                     out.push(Stmt::ExprStmt(

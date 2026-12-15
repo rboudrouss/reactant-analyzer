@@ -1028,7 +1028,9 @@ fn lower_iter_loop(
     builder: &mut BlockBuilder,
 ) {
     // Preheader: the iterated expression is read once at loop entry, into
-    // the temp every iteration reads its element off.
+    // the temp every iteration reads its element off, and a `for…of`
+    // iterates it (#530): every step's calls run there, their effects shared
+    // with the loop as a call's are.
     let iterated = lower_expr(right, builder);
     let iter_span = builder.span_at(right.span().start);
     let element = if let Some(awaits) = of {
@@ -1038,6 +1040,7 @@ fn lower_iter_loop(
             rhs: iterated,
             span: iter_span,
         });
+        builder.push_stmt(iterate(&held, iter_span));
         let element = Expr::IndexAccess {
             arr: Box::new(Expr::Var(held)),
             idx: Box::new(Expr::SummaryVal(SummaryValue::Top)),
@@ -1209,6 +1212,15 @@ fn lower_var_declarator(vd: &VariableDeclarator, builder: &mut BlockBuilder) {
     };
     let span = builder.span_at(vd.span.start);
     lower_binding_pattern(&vd.id, rhs, span, builder);
+    // The disposal `using` schedules at the end of the block (#530).
+    if matches!(
+        vd.kind,
+        VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+    ) && let Some(id) = vd.id.get_binding_identifier()
+    {
+        let op = crate::ir::expr::UnaryOp::Dispose;
+        builder.push_stmt(implicit(op, id.name.as_str(), span));
+    }
 }
 
 /// Recursively lower a binding pattern into Let stmts.
@@ -1233,6 +1245,7 @@ fn lower_binding_pattern(
                 rhs,
                 span,
             });
+            builder.push_stmt(iterate(&temp, span));
             for (i, elem) in arr.elements.iter().enumerate() {
                 let Some(elem) = elem else { continue };
                 let elem_rhs = Expr::IndexAccess {
@@ -1530,6 +1543,17 @@ impl FnKind {
             (false, false) => FnKind::Plain,
         }
     }
+}
+
+/// The iteration of what `var` holds, where the language iterates it with
+/// no expression of its own: a `for…of`, an array pattern (#530).
+pub(super) fn iterate(var: &str, span: Option<crate::ir::SourceRange>) -> Stmt {
+    implicit(crate::ir::expr::UnaryOp::Iterate, var, span)
+}
+
+fn implicit(op: crate::ir::expr::UnaryOp, var: &str, span: Option<crate::ir::SourceRange>) -> Stmt {
+    let arg = Box::new(Expr::Var(var.to_string()));
+    Stmt::ExprStmt(Expr::UnaryOp { op, arg }, span)
 }
 
 /// `value` handed to code the analysis does not see, which hands back a

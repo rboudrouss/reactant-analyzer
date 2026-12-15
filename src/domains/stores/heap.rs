@@ -32,7 +32,7 @@ use crate::{
         cfg::CFG,
         expr::{Accessor, Expr, accessor_of},
         free_vars::compute_free_vars,
-        module::{AccessKey, AccessorNames},
+        module::{AccessKey, AccessorNames, spells_number},
         types::{ExprId, HookLabel, Symbol, Var},
     },
 };
@@ -170,6 +170,13 @@ pub struct Members {
     /// a DOM method. A property of the site, kept from either side as
     /// `array` is.
     pub registry: bool,
+    /// A member may sit under a key no constant spells — a computed key, a
+    /// write under an unknown key ([`Members::write_any`]) — so `others`
+    /// may hold a member under any name, a symbol included. Without it an
+    /// array's `others` are its entries at positions nothing fixes, which a
+    /// name no number spells never selects (#530). Kept from either side as
+    /// `array` is.
+    pub keyed: bool,
 }
 
 impl Members {
@@ -225,6 +232,7 @@ impl Members {
             *slot = slot.join(value);
         }
         self.hold_unplaced(value);
+        self.keyed = true;
     }
 
     /// An entry at a position nothing fixes (an array element past a spread
@@ -360,6 +368,7 @@ impl Members {
             plain: self.plain || other.plain,
             literal: self.literal || other.literal,
             registry: self.registry || other.registry,
+            keyed: self.keyed || other.keyed,
         }
     }
 
@@ -379,6 +388,7 @@ impl Members {
             && (!self.array || other.array)
             && (!self.plain || other.plain)
             && (!self.literal || other.literal)
+            && (!self.keyed || other.keyed)
     }
 }
 
@@ -478,19 +488,20 @@ impl Clone for Heap {
     }
 }
 
-/// What a conversion of objects to a primitive consults ([`Heap::conversion`]).
+/// What an implicit call of members of objects consults
+/// ([`Heap::holders`]).
 #[derive(Debug, Default)]
-pub struct Conversion {
-    /// The objects whose own conversion members it may read and call — each
-    /// converted object, and each prototype a `__proto__` member places — the
-    /// converted object `this` in every call.
+pub struct Holders {
+    /// The objects whose own members it may read and call — each object,
+    /// and each prototype a `__proto__` member places — the object `this`
+    /// in every call.
     pub holders: BTreeSet<ExprId>,
     /// What an array's entries may be: `Array.prototype.toString` joins
     /// them, converting each.
     pub entries: Option<EnvVal<StateValue>>,
-    /// Some object may inherit a conversion member from a prototype the heap
-    /// does not place: code the analysis does not see, called with that
-    /// object as `this`.
+    /// Some object may inherit a member from a prototype the heap does not
+    /// place: code the analysis does not see, called with that object as
+    /// `this`.
     pub handed: bool,
 }
 
@@ -538,11 +549,14 @@ impl Heap {
     /// nothing) run an accessor where the heap places nothing: on an object
     /// no site places, or past the members a placed one holds (#334)? A call
     /// the analysis cannot see, then. Off plain objects the library built
-    /// only, only an accessor such an object's chain may hold (#336).
+    /// only, only an accessor such an object's chain may hold (#336); off
+    /// arrays only, likewise, as no literal of the program defines an
+    /// accessor on an array (#530).
     pub fn unseen_accessor(&self, sites: Option<&Sites>, key: AccessKey<'_>) -> bool {
-        match sites.is_some_and(|s| self.plain(s)) {
-            true => self.defined.may_run_off_plain(key),
-            false => self.defined.may_run(key),
+        match sites {
+            Some(s) if self.plain(s) => self.defined.may_run_off_plain(key),
+            Some(s) if self.arrays(s) => self.defined.may_run_off_array(key),
+            _ => self.defined.may_run(key),
         }
     }
 
@@ -595,20 +609,23 @@ impl Heap {
                 .all(|id| matches!(self.get(*id), Some(HeapValue::Obj(m)) if m.array))
     }
 
-    /// What a conversion to a primitive of the objects at `sites` consults
-    /// (#360): the [`TO_PRIMITIVE`] members each holds, or inherits from a
-    /// prototype its `__proto__` places ([`Conversion::holders`]); an
-    /// array's, `Array.prototype`'s, which convert its entries; a plain
-    /// object's or a literal's, `Object.prototype`'s, which call nothing of
-    /// the program. Any other prototype — of an object a spread of something
-    /// unplaced or unseen code filled, of a class instance, a class, a
-    /// library's object — is one the heap does not place
-    /// ([`Conversion::handed`]). A function's members are
+    /// What an implicit call of `members` of the objects at `sites` consults
+    /// (#360, #530): the members each holds, or inherits from a prototype
+    /// its `__proto__` places ([`Holders::holders`]); an array's,
+    /// `Array.prototype`'s, which convert its entries
+    /// ([`TO_PRIMITIVE`]) or iterate them, and call nothing of the program; a
+    /// plain object's or a literal's, `Object.prototype`'s, which call
+    /// nothing of the program either; what a package's hook returns
+    /// ([`Members::registry`]), its package's, which holds it already. Any
+    /// other prototype — of an object a
+    /// spread of something unplaced or unseen code filled, of a class
+    /// instance, a class, a library's object — is one the heap does not
+    /// place ([`Holders::handed`]). A function's members are
     /// `Function.prototype`'s: the heap holds none of its own (#330).
     ///
     /// [`TO_PRIMITIVE`]: crate::ir::expr::TO_PRIMITIVE
-    pub fn conversion(&self, sites: &Sites) -> Conversion {
-        let mut out = Conversion::default();
+    pub fn holders(&self, sites: &Sites, members: &[&str]) -> Holders {
+        let mut out = Holders::default();
         let mut stack: Vec<ExprId> = sites.ids.iter().copied().collect();
         let mut seen = BTreeSet::new();
         while let Some(id) = stack.pop() {
@@ -627,10 +644,8 @@ impl Heap {
                     });
                 }
             }
-            let own = crate::ir::expr::TO_PRIMITIVE
-                .iter()
-                .all(|m| obj.named.contains_key(*m));
-            if own || obj.array || obj.plain {
+            let own = members.iter().all(|m| obj.named.contains_key(*m));
+            if own || obj.array || obj.plain || obj.registry {
                 continue;
             }
             match obj.named.get("__proto__") {
@@ -1113,10 +1128,14 @@ impl Heap {
                     entries.push(&obj.named[member]);
                     open |= obj.unseen || obj.persists;
                 }
+                // Entries at positions nothing fixes sit at indexes: a name
+                // no number spells reads one only off an object that may
+                // hold a member under a key no constant spells (#530).
                 Members {
                     others: Some(others),
+                    keyed,
                     ..
-                } => {
+                } if *keyed || spells_number(member) => {
                     entries.push(others);
                     open = true;
                 }
@@ -1810,7 +1829,7 @@ mod tests {
             }),
         );
         h.insert(ExprId(6), literal(vec![("a", to(&[9]))]));
-        let at = |id: u64| h.conversion(&Sites::closed([ExprId(id)]));
+        let at = |id: u64| h.holders(&Sites::closed([ExprId(id)]), &crate::ir::expr::TO_PRIMITIVE);
 
         let own = at(1);
         assert_eq!(own.holders, BTreeSet::from([ExprId(1)]));

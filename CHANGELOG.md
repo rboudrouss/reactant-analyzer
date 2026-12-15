@@ -490,6 +490,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
+  a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
+  an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's
+  `static {}` block and a parent given by an expression (`extends make()`). Each runs where the
+  operation stands, with its operand as `this` (#530).
 - A function declaration was bound where its statement stands, not from the start of its scope: a
   call, a deps entry or a handler naming it earlier found nothing, and one written after a `return`
   was never bound at all (`bump(); return <i />; function bump() { setN(n + 1) }`), so their

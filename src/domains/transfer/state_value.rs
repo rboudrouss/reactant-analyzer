@@ -1501,7 +1501,9 @@ fn eval_unary(op: &UnaryOp, val: StateValue) -> StateValue {
             None => coerce_to_number(&val).unwrap_or_else(StateValue::top),
         },
         // A string or a symbol, which the domain does not model.
-        UnaryOp::ToKey | UnaryOp::Unknown => StateValue::top(),
+        UnaryOp::ToKey | UnaryOp::Iterate | UnaryOp::Dispose | UnaryOp::Unknown => {
+            StateValue::top()
+        }
     }
 }
 

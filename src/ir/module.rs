@@ -265,7 +265,7 @@ impl<'a> AccessKey<'a> {
 
 /// May `name` be the key of a number? A superset of the canonical numeric
 /// strings `ToString(number)` gives: every one of them parses as a float.
-fn spells_number(name: &str) -> bool {
+pub(crate) fn spells_number(name: &str) -> bool {
     name.parse::<f64>().is_ok()
 }
 
@@ -398,8 +398,16 @@ impl AccessorNames {
     /// unless the run declares that none does (the one place
     /// [`Assumption::PlainObjectsRunNoAccessor`] is read).
     pub fn may_run_off_plain(&self, key: AccessKey<'_>) -> bool {
-        !self.plain_runs_none
-            && (self.installed.may_name(key) || (self.reprototyped && self.may_run(key)))
+        !self.plain_runs_none && self.may_run_off_array(key)
+    }
+
+    /// May a read or a write of `key` off an array — a literal's, or the new
+    /// one a builtin returns — run an accessor of the program (#530)? Its
+    /// chain is `Array.prototype`'s, and no literal defines an accessor on
+    /// it: only one a descriptor installed, or any when the program sets a
+    /// prototype it may hand an array to.
+    pub fn may_run_off_array(&self, key: AccessKey<'_>) -> bool {
+        self.installed.may_name(key) || (self.reprototyped && self.may_run(key))
     }
 
     /// May an object literal of the program that holds no member `key` as

@@ -246,12 +246,18 @@ impl SourceNames {
                     if !is_call_temp(var) {
                         continue;
                     }
-                    let callee = match rhs.peel_ts() {
-                        Expr::HookMarker(label, _) => provenance
+                    let hook = match rhs.peel_ts() {
+                        Expr::HookMarker(label, _)
+                        | Expr::MemoVal(label)
+                        | Expr::CallbackVal(label) => Some(*label),
+                        other => other.as_state_pair(),
+                    };
+                    let callee = match (hook, rhs.peel_ts()) {
+                        (Some(label), _) => provenance
                             .iter()
-                            .find(|p| p.label == *label)
+                            .find(|p| p.label == label)
                             .map(|p| Expr::Var(p.origin_hook.clone())),
-                        Expr::Call { fn_, .. } => Some((**fn_).clone()),
+                        (None, Expr::Call { fn_, .. }) => Some((**fn_).clone()),
                         _ => None,
                     };
                     if let Some(callee) = callee {

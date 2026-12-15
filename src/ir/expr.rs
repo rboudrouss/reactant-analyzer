@@ -96,6 +96,15 @@ pub enum UnaryOp {
     /// converts its expression to, where it is evaluated (#370): a string or
     /// a symbol.
     ToKey,
+    /// The iteration of its operand where the language iterates it with no
+    /// expression of its own — a `for…of`, an array pattern (#530): a
+    /// statement whose value is ⊤, the implicit calls of the iteration
+    /// protocol its only effect ([`Implicit::Iterate`]).
+    Iterate,
+    /// The disposal of its operand a `using` declaration schedules (#530):
+    /// a statement whose value is ⊤, the call of its `Symbol.dispose` (or
+    /// `Symbol.asyncDispose`) method its only effect.
+    Dispose,
     /// An operator whose concrete semantics are not modeled by the abstract
     /// domain. Evaluated as ⊤ — never as the identity, which would falsify the
     /// operand's value.
@@ -170,6 +179,41 @@ pub const NEW_INSTANCE: &str = "new.instance";
 /// either name may select ([`crate::domains::stores::Members::others`]).
 pub const TO_PRIMITIVE: [&str; 2] = ["valueOf", "toString"];
 
+/// The member a well-known symbol (`Symbol.iterator`, `Symbol.hasInstance`)
+/// names, as the heap selects it (#530): no constant spells a symbol, so
+/// only a member under a computed key, or an accessor of a computed name,
+/// may hold it. One name for every symbol, as the heap keeps no computed key
+/// apart from another.
+pub const SYMBOL_MEMBER: &str = "[symbol]";
+
+/// The members the iteration protocol calls on the iterator a
+/// `Symbol.iterator` method returns: `next` at each step, `return` when the
+/// iteration stops early, `throw` when a `yield*` forwards an exception.
+pub const ITERATOR_STEPS: [&str; 3] = ["next", "return", "throw"];
+
+/// The members the iteration protocol reads off what a step returns.
+pub const ITERATOR_RESULT: [&str; 2] = ["done", "value"];
+
+/// A call the language makes where an operation stands, of a member of the
+/// object an operand may be, that object as `this` ([`Expr::implicit_calls`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Implicit<'e> {
+    /// A conversion to a primitive (#360).
+    Convert(Converted<'e>),
+    /// The iteration of the operand (#530): its `Symbol.iterator` (or
+    /// `Symbol.asyncIterator`) method, the [`ITERATOR_STEPS`] of what that
+    /// returns, and the [`ITERATOR_RESULT`] of what a step returns.
+    Iterate(&'e Expr),
+    /// The disposal of the operand of [`UnaryOp::Dispose`] (#530).
+    Dispose(&'e Expr),
+    /// `object instanceof class` (#530): `class[Symbol.hasInstance](object)`.
+    HasInstance { object: &'e Expr, class: &'e Expr },
+    /// An object spread `{ ...source }` reads every own member of the
+    /// source (`CopyDataProperties`), through its getter where it has one
+    /// (#530).
+    Spread(&'e Expr),
+}
+
 /// An operand a converting position converts ([`Expr::conversions`]).
 #[derive(Debug, Clone, Copy)]
 pub enum Converted<'e> {
@@ -190,6 +234,19 @@ pub enum Converted<'e> {
     /// component's props gives the element the key the JSX runtime converts
     /// (#371).
     Key(&'e Expr),
+}
+
+impl<'e> Converted<'e> {
+    /// The operand the position converts, or reads what it converts off.
+    pub fn operand(self) -> &'e Expr {
+        match self {
+            Converted::Value(e)
+            | Converted::Entries(e)
+            | Converted::Prop(e)
+            | Converted::Props(e)
+            | Converted::Key(e) => e,
+        }
+    }
 }
 
 /// A JSX prop whose function value may be invoked: a native element's `on*`
@@ -1072,6 +1129,56 @@ impl Expr {
                     .filter_map(move |(name, value)| prop_conversion(host, name, value)),
             )
             .chain(children.iter().map(Converted::Prop))
+    }
+
+    /// The implicit calls this expression makes where it stands, besides
+    /// its [`Expr::conversions`] (#530): the iteration of a spread element
+    /// or argument (`[...it]`, `f(...it)`) and of the operand of
+    /// [`UnaryOp::Iterate`]; the disposal of the operand of
+    /// [`UnaryOp::Dispose`]; `Symbol.hasInstance` of the right operand of
+    /// `instanceof`; the getters an object spread reads. The iterations a
+    /// builtin makes of an argument (`Array.from(it)`, `new Map(it)`) are
+    /// that builtin's: it is handed the argument.
+    pub fn implicit_calls(&self) -> impl Iterator<Item = Implicit<'_>> {
+        let own: Vec<Implicit<'_>> = match self {
+            Expr::ArrayLit {
+                elems, spread_at, ..
+            } => spread_at
+                .iter()
+                .filter_map(|i| elems.get(*i))
+                .map(Implicit::Iterate)
+                .collect(),
+            Expr::Call { args, .. } | Expr::New { args, .. } => args
+                .iter()
+                .filter_map(|a| match a {
+                    Expr::Spread(it) => Some(Implicit::Iterate(it)),
+                    _ => None,
+                })
+                .collect(),
+            Expr::UnaryOp {
+                op: UnaryOp::Iterate,
+                arg,
+            } => vec![Implicit::Iterate(arg)],
+            Expr::UnaryOp {
+                op: UnaryOp::Dispose,
+                arg,
+            } => vec![Implicit::Dispose(arg)],
+            Expr::BinOp {
+                op: BinOp::InstanceOf,
+                lhs,
+                rhs,
+            } => vec![Implicit::HasInstance {
+                object: lhs,
+                class: rhs,
+            }],
+            Expr::ObjectLit { fields, .. } => fields
+                .iter()
+                .filter(|(k, _)| k.starts_with(SPREAD_KEY_PREFIX))
+                .map(|(_, v)| Implicit::Spread(v))
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.conversions().map(Implicit::Convert).chain(own)
     }
 
     /// The fields of an object literal, through TS annotations; none for any
