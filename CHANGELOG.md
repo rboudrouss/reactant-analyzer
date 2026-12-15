@@ -509,6 +509,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- `stale-closure` reported a local alias, in the effect, of a value the deps cover
+  (`const s = d;` under `[d]`). It reads the alias as the value it names, and names that value
+  in its message (#554).
 - Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
   a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
   an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's
