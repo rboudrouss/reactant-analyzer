@@ -1263,12 +1263,23 @@ fn render_pass_slots(
 /// stores what the slot holds (the eager bailout), settles: it stores the
 /// slot's own content, or one value known in advance while no other write
 /// that recurs at every render — in a render pass, or on a microtask a
-/// render or a memo body schedules — may move the slot away from it.
+/// render or a memo body schedules — may move the slot away from it. A
+/// reducer's dispatch has no eager bailout: React renders the component to
+/// run the reducer, and that render schedules the write again whatever the
+/// reducer returns (#526). In a parent, that render hands the component
+/// nothing new.
 fn microtask_settles(
     w: &SlotWriter,
     result: &crate::engine::ProgramAnalysisResult,
     component: crate::ir::ComponentId,
 ) -> bool {
+    let reduced = result.components[&component]
+        .hooks
+        .iter()
+        .any(|h| matches!(h, HookEntry::State { label, reducer: Some(_), .. } if *label == w.slot));
+    if w.owner.is_none() && reduced {
+        return false;
+    }
     let recurring = |o: &&SlotWriter| {
         o.slot == w.slot
             && (in_render_pass(o)
