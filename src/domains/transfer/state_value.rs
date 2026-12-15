@@ -365,13 +365,21 @@ fn summary_value(sv: &crate::ir::expr::SummaryValue) -> StateValue {
         // only promises per member.
         crate::ir::expr::SummaryValue::Shape { .. } => StateValue::top(),
         crate::ir::expr::SummaryValue::Held => StateValue::top(),
-        // What a store writer does when called is the store's business;
-        // value-wise it is a function, stable or not.
+        // A store writer is a setter of the store slot (ADR-046 §3): the
+        // heap carries it wherever the value goes, and a call of it is the
+        // store's write wherever it happens, as a state setter's is (#508).
+        // A stable one is that setter and nothing else, as React's setters
+        // are; one whose identity is not claimed may be anything besides.
         crate::ir::expr::SummaryValue::StoreWriter { stable } => {
+            let (owner, slot) = crate::engine::store::STORE_SLOT;
+            let store = StateValue::component_setter(owner, slot);
             if *stable {
-                StateValue::reference(Stability::Stable)
+                store
             } else {
-                StateValue::top()
+                StateValue {
+                    setter: store.setter,
+                    ..StateValue::top()
+                }
             }
         }
         crate::ir::expr::SummaryValue::Str => StateValue::str_top(),
@@ -856,8 +864,6 @@ fn eval_comp_app(
         .flatten()
         .copied()
         .collect();
-    ctx.heap
-        .capture_later_bindings(roots.iter().copied(), env, ctx.component);
     let props_heap = ctx.heap.reachable(roots);
     let cache_key = props_cache_key(&abstract_props, &props_heap);
     record_call_site(inter, child, abstract_props, span);
@@ -898,10 +904,6 @@ fn eval_provider(
         .map_or(&undefined, |(_, v)| v);
     let sites = alloc_literal(&StateValueTransfer, value, env, ctx);
     let val = eval_state_value(value, env, ctx);
-    if let Some(sites) = &sites {
-        ctx.heap
-            .capture_later_bindings(sites.ids.iter().copied(), env, ctx.component);
-    }
     let held = sites
         .as_ref()
         .map(|s| ctx.heap.reachable(s.ids.iter().copied()))
@@ -1501,7 +1503,9 @@ fn eval_unary(op: &UnaryOp, val: StateValue) -> StateValue {
             None => coerce_to_number(&val).unwrap_or_else(StateValue::top),
         },
         // A string or a symbol, which the domain does not model.
-        UnaryOp::ToKey | UnaryOp::Unknown => StateValue::top(),
+        UnaryOp::ToKey | UnaryOp::Iterate | UnaryOp::Dispose | UnaryOp::Unknown => {
+            StateValue::top()
+        }
     }
 }
 
@@ -2176,6 +2180,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
         let mut env = AbstractEnv::new();
         env.extend("r1".to_string(), StateValue::reference(Stability::Stable));
@@ -2275,6 +2280,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
 
         let mut heap = Heap::new();
@@ -2328,6 +2334,7 @@ mod tests {
                 to: 0,
                 kind: EdgeKind::Back,
             }],
+            constructs: true,
         };
 
         let mut entry_env = AbstractEnv::new();
@@ -2412,6 +2419,7 @@ mod tests {
                     kind: EdgeKind::Back,
                 },
             ],
+            constructs: true,
         }
     }
 
@@ -2568,6 +2576,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
 
         let mut heap = Heap::new();
@@ -2674,6 +2683,7 @@ mod tests {
                     kind: EdgeKind::Back,
                 },
             ],
+            constructs: true,
         };
 
         let mut heap = Heap::new();

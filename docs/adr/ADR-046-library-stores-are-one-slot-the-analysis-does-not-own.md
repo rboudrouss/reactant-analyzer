@@ -63,6 +63,21 @@ assumption above now covers every callee no summary names, jotai's and react-red
 among them: the one store slot would read an effect that reads one atom and writes another as a
 loop (+221 rows on twenty), so they wait for atoms to be cells (#512).
 
+Amended by #296: a `Shape`'s held member is read where the dep names it, as a whole held result
+is (§2 no longer keeps `Source::Hook` for it): SWR's and TanStack Query's `data` and `error`. A
+summary says which options of a call compute it anew at a render (SWR's `fallbackData`,
+`fallback`, `use`; TanStack's `select`, `placeholderData`) and which package export configures
+every call (SWR's `SWRConfig`): the member is held only at a call none of whose arguments may
+carry one, in a program that never reaches that export.
+
+Amended by #508: a store writer is a value, a setter of `STORE_SLOT` (`SetterVal` naming
+`(ComponentId::STORE, 0)`, the slot-writer rows of §3 its rows). The heap carries it as it
+carries a state setter — through names, closures, props, objects, refs, a custom hook's return —
+and the call relation names that slot at each call of it: the writer walk places the store's row
+where the call runs, in that phase, or the hand-over's when the writer is handed to code the
+analysis does not follow. No name is searched for: the syntactic forms of §3 stay for what no
+summary names (a router reached by name, `location`).
+
 ## Alternatives refused
 
 - **One node per library.** Stores are not independent: a navigation moves an SWR key computed

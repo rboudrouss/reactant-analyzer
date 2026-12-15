@@ -45,6 +45,7 @@ fn empty_cfg() -> CFG {
         entry: 0,
         blocks,
         edges: vec![],
+        constructs: true,
     }
 }
 
@@ -97,6 +98,7 @@ fn heuristic_detects_parent_not_child_as_root() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks: vec![],
             hook_provenance: vec![],
@@ -163,6 +165,7 @@ fn analyze_program_populates_call_graph_for_parent_child() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks: vec![],
             hook_provenance: vec![],
@@ -223,6 +226,7 @@ fn setter_prop_propagates_to_shared_state() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             }
         };
         // Render: let onChange = props.onChange (FieldAccess)
@@ -247,6 +251,7 @@ fn setter_prop_propagates_to_shared_state() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             }
         };
         ComponentIR {
@@ -311,6 +316,7 @@ fn setter_prop_propagates_to_shared_state() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             }
         };
         ComponentIR {
@@ -384,6 +390,7 @@ fn recursive_component_does_not_crash() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks: vec![],
             hook_provenance: vec![],
@@ -883,6 +890,7 @@ fn prop_drilling_direct_ir() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             }
         };
         ComponentIR {
@@ -942,6 +950,7 @@ fn prop_drilling_direct_ir() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks: vec![],
             hook_provenance: vec![],
@@ -993,6 +1002,7 @@ fn prop_drilling_direct_ir() {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hook_provenance: vec![],
             hooks: vec![HookEntry::State {

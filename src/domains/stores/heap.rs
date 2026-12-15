@@ -32,7 +32,7 @@ use crate::{
         cfg::CFG,
         expr::{Accessor, Expr, accessor_of},
         free_vars::compute_free_vars,
-        module::{AccessKey, AccessorNames},
+        module::{AccessKey, AccessorNames, spells_number},
         types::{ExprId, HookLabel, Symbol, Var},
     },
 };
@@ -46,9 +46,8 @@ pub type ReachedFn = (ExprId, Arc<CFG>);
 /// no source spells.
 const SLOT_KEY: &str = "[slot]";
 
-/// What a closure captures of its free names, read in one env: their values,
-/// their sites and their slot certificates ([`HeapValue::Fn`]).
-#[derive(Default)]
+/// What a closure captures of its free names: their values, their sites and
+/// their slot certificates ([`HeapValue::Fn`]).
 struct Captures {
     values: HashMap<Symbol, StateValue>,
     locs: HashMap<Symbol, Sites>,
@@ -56,44 +55,68 @@ struct Captures {
 }
 
 impl Captures {
-    fn of<D: AbstractDomain>(free: &HashSet<Symbol>, env: &AbstractEnv<D>) -> Self {
-        Self {
-            values: free
-                .iter()
-                .filter(|v| env.contains(v))
-                .filter_map(|v| env.lookup(v).as_state_value().map(|sv| (v.clone(), sv)))
-                .collect(),
-            locs: free
-                .iter()
-                .filter_map(|v| {
-                    let sites = env.lookup_env_val(v)?.sites()?.clone();
-                    Some((v.clone(), sites))
-                })
-                .collect(),
-            slots: free
-                .iter()
-                .filter_map(|v| env.slot_label(v).map(|l| (v.clone(), l)))
-                .collect(),
+    /// Each free name as `env` binds it where the closure is created, joined
+    /// with what its cell holds ([`Heap::hold`]): every value a later
+    /// statement may store in it. A name `env` does not bind yet is its cell
+    /// alone; a name whose cell adds to it is no slot's read value.
+    fn of<D: AbstractDomain>(
+        free: &HashSet<Symbol>,
+        env: &AbstractEnv<D>,
+        held: &AbstractEnv<StateValue>,
+    ) -> Self {
+        let mut captures = Self {
+            values: HashMap::new(),
+            locs: HashMap::new(),
+            slots: HashMap::new(),
+        };
+        for var in free {
+            let now = env
+                .contains(var)
+                .then(|| env.lookup_env_val(var))
+                .flatten()
+                .and_then(|ev| Some((ev.as_val().as_state_value()?, ev.sites().cloned())));
+            let later = held
+                .lookup_env_val(var)
+                .map(|ev| (ev.as_val(), ev.sites().cloned()));
+            let (value, sites) = match (now, later) {
+                (None, None) => continue,
+                (Some((value, sites)), None) => {
+                    if let Some(label) = env.slot_label(var) {
+                        captures.slots.insert(var.clone(), label);
+                    }
+                    (value, sites)
+                }
+                (None, Some(later)) => later,
+                (Some((value, sites)), Some((more, more_sites))) => {
+                    let joined = value.join(&more);
+                    if let Some(label) = env.slot_label(var).filter(|_| joined == value) {
+                        captures.slots.insert(var.clone(), label);
+                    }
+                    (joined, Sites::join_opt(sites.as_ref(), more_sites.as_ref()))
+                }
+            };
+            captures.values.insert(var.clone(), value);
+            if let Some(sites) = sites {
+                captures.locs.insert(var.clone(), sites);
+            }
         }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.locs.is_empty() && self.slots.is_empty()
+        captures
     }
 }
 
 /// Value stored at a heap location (indexed by `ExprId` allocation site).
 #[derive(Debug, Clone)]
 pub enum HeapValue {
-    /// A function literal: its params, body CFG, and captured environment at creation site.
+    /// A function literal: its params, body CFG, and the variables it captured.
     Fn {
         params: Vec<Var>,
         body_cfg: Arc<CFG>,
-        /// Free variables captured from the enclosing scope when this function was created.
+        /// Each free variable of the body: what it held at the creation, and
+        /// may hold later ([`Heap::alloc_fn`]).
         captured: HashMap<Symbol, StateValue>,
-        /// The allocation sites the captured names pointed to at creation: a
-        /// closure the body calls through one runs wherever the closure is
-        /// called, out of the body that created it too (#254).
+        /// The allocation sites the captured names may point to: a closure
+        /// the body calls through one runs wherever the closure is called,
+        /// out of the body that created it too (#254).
         captured_locs: HashMap<Symbol, Sites>,
         /// The component whose scope the closure was created in. A call in
         /// that same component reads a captured variable as it is at the
@@ -170,6 +193,13 @@ pub struct Members {
     /// a DOM method. A property of the site, kept from either side as
     /// `array` is.
     pub registry: bool,
+    /// A member may sit under a key no constant spells — a computed key, a
+    /// write under an unknown key ([`Members::write_any`]) — so `others`
+    /// may hold a member under any name, a symbol included. Without it an
+    /// array's `others` are its entries at positions nothing fixes, which a
+    /// name no number spells never selects (#530). Kept from either side as
+    /// `array` is.
+    pub keyed: bool,
 }
 
 impl Members {
@@ -225,6 +255,7 @@ impl Members {
             *slot = slot.join(value);
         }
         self.hold_unplaced(value);
+        self.keyed = true;
     }
 
     /// An entry at a position nothing fixes (an array element past a spread
@@ -360,6 +391,7 @@ impl Members {
             plain: self.plain || other.plain,
             literal: self.literal || other.literal,
             registry: self.registry || other.registry,
+            keyed: self.keyed || other.keyed,
         }
     }
 
@@ -379,6 +411,7 @@ impl Members {
             && (!self.array || other.array)
             && (!self.plain || other.plain)
             && (!self.literal || other.literal)
+            && (!self.keyed || other.keyed)
     }
 }
 
@@ -414,6 +447,15 @@ impl PartialEq for Cell {
 /// of another's statements, so each statement starts from the join
 /// ([`Heap::share_assigned`]). Kept across passes, like the cells.
 ///
+/// `held` is, per name, every value a statement stored in it that a closure
+/// created earlier may read: each reassignment, by whatever body, and each
+/// declaration a closure created before it may see ([`Heap::hold`]). A
+/// closure holds its variables, not their values: it captures each free
+/// name's binding at its creation joined with the name's cell, and a body
+/// resuming after an `await` or a `yield` reads its free names' cells again
+/// ([`Heap::resume`]). Kept across passes, so a write the order of a pass
+/// puts after a closure's run is read by the next pass (#531).
+///
 /// `written` is, per object site, every write made into one of its objects
 /// after the literal built it ([`Heap::write_after`]): a closure that ran
 /// after the read, a later effect. The next object the site allocates
@@ -434,6 +476,7 @@ pub struct Heap {
     cells: OrdMap<ExprId, Cell>,
     escaped: BTreeSet<ExprId>,
     assigned: AbstractEnv<StateValue>,
+    held: AbstractEnv<StateValue>,
     written: HashMap<ExprId, Members>,
     returned: HashMap<ExprId, EnvVal<StateValue>>,
     /// Some object of the heap may hold an accessor: when not, no read or
@@ -469,6 +512,7 @@ impl Clone for Heap {
             cells: self.cells.clone(),
             escaped: self.escaped.clone(),
             assigned: self.assigned.clone(),
+            held: self.held.clone(),
             written: self.written.clone(),
             returned: self.returned.clone(),
             accessors: self.accessors,
@@ -478,19 +522,20 @@ impl Clone for Heap {
     }
 }
 
-/// What a conversion of objects to a primitive consults ([`Heap::conversion`]).
+/// What an implicit call of members of objects consults
+/// ([`Heap::holders`]).
 #[derive(Debug, Default)]
-pub struct Conversion {
-    /// The objects whose own conversion members it may read and call — each
-    /// converted object, and each prototype a `__proto__` member places — the
-    /// converted object `this` in every call.
+pub struct Holders {
+    /// The objects whose own members it may read and call — each object,
+    /// and each prototype a `__proto__` member places — the object `this`
+    /// in every call.
     pub holders: BTreeSet<ExprId>,
     /// What an array's entries may be: `Array.prototype.toString` joins
     /// them, converting each.
     pub entries: Option<EnvVal<StateValue>>,
-    /// Some object may inherit a conversion member from a prototype the heap
-    /// does not place: code the analysis does not see, called with that
-    /// object as `this`.
+    /// Some object may inherit a member from a prototype the heap does not
+    /// place: code the analysis does not see, called with that object as
+    /// `this`.
     pub handed: bool,
 }
 
@@ -538,11 +583,14 @@ impl Heap {
     /// nothing) run an accessor where the heap places nothing: on an object
     /// no site places, or past the members a placed one holds (#334)? A call
     /// the analysis cannot see, then. Off plain objects the library built
-    /// only, only an accessor such an object's chain may hold (#336).
+    /// only, only an accessor such an object's chain may hold (#336); off
+    /// arrays only, likewise, as no literal of the program defines an
+    /// accessor on an array (#530).
     pub fn unseen_accessor(&self, sites: Option<&Sites>, key: AccessKey<'_>) -> bool {
-        match sites.is_some_and(|s| self.plain(s)) {
-            true => self.defined.may_run_off_plain(key),
-            false => self.defined.may_run(key),
+        match sites {
+            Some(s) if self.plain(s) => self.defined.may_run_off_plain(key),
+            Some(s) if self.arrays(s) => self.defined.may_run_off_array(key),
+            _ => self.defined.may_run(key),
         }
     }
 
@@ -595,20 +643,23 @@ impl Heap {
                 .all(|id| matches!(self.get(*id), Some(HeapValue::Obj(m)) if m.array))
     }
 
-    /// What a conversion to a primitive of the objects at `sites` consults
-    /// (#360): the [`TO_PRIMITIVE`] members each holds, or inherits from a
-    /// prototype its `__proto__` places ([`Conversion::holders`]); an
-    /// array's, `Array.prototype`'s, which convert its entries; a plain
-    /// object's or a literal's, `Object.prototype`'s, which call nothing of
-    /// the program. Any other prototype — of an object a spread of something
-    /// unplaced or unseen code filled, of a class instance, a class, a
-    /// library's object — is one the heap does not place
-    /// ([`Conversion::handed`]). A function's members are
+    /// What an implicit call of `members` of the objects at `sites` consults
+    /// (#360, #530): the members each holds, or inherits from a prototype
+    /// its `__proto__` places ([`Holders::holders`]); an array's,
+    /// `Array.prototype`'s, which convert its entries
+    /// ([`TO_PRIMITIVE`]) or iterate them, and call nothing of the program; a
+    /// plain object's or a literal's, `Object.prototype`'s, which call
+    /// nothing of the program either; what a package's hook returns
+    /// ([`Members::registry`]), its package's, which holds it already. Any
+    /// other prototype — of an object a
+    /// spread of something unplaced or unseen code filled, of a class
+    /// instance, a class, a library's object — is one the heap does not
+    /// place ([`Holders::handed`]). A function's members are
     /// `Function.prototype`'s: the heap holds none of its own (#330).
     ///
     /// [`TO_PRIMITIVE`]: crate::ir::expr::TO_PRIMITIVE
-    pub fn conversion(&self, sites: &Sites) -> Conversion {
-        let mut out = Conversion::default();
+    pub fn holders(&self, sites: &Sites, members: &[&str]) -> Holders {
+        let mut out = Holders::default();
         let mut stack: Vec<ExprId> = sites.ids.iter().copied().collect();
         let mut seen = BTreeSet::new();
         while let Some(id) = stack.pop() {
@@ -627,10 +678,8 @@ impl Heap {
                     });
                 }
             }
-            let own = crate::ir::expr::TO_PRIMITIVE
-                .iter()
-                .all(|m| obj.named.contains_key(*m));
-            if own || obj.array || obj.plain {
+            let own = members.iter().all(|m| obj.named.contains_key(*m));
+            if own || obj.array || obj.plain || obj.registry {
                 continue;
             }
             match obj.named.get("__proto__") {
@@ -693,6 +742,23 @@ impl Heap {
         for var in self.assigned.names() {
             if env.contains(var) {
                 env.join_binding_from(var, &self.assigned);
+            }
+        }
+    }
+
+    /// A statement stored in `var` what `env` binds it to, which a closure
+    /// created earlier may read (#531).
+    pub fn hold<D: AbstractDomain>(&mut self, var: &str, env: &AbstractEnv<D>) {
+        self.held.join_binding_from(var, env);
+    }
+
+    /// A body resumes after an `await` or a `yield`: any statement may have
+    /// run in between, so each name it binds and does not declare is also
+    /// what its cell holds (#531).
+    pub fn resume<D: AbstractDomain>(&self, env: &mut AbstractEnv<D>, declared: &HashSet<Symbol>) {
+        for var in self.held.names() {
+            if env.contains(var) && !declared.contains(var) {
+                env.join_binding_from(var, &self.held);
             }
         }
     }
@@ -913,10 +979,11 @@ impl Heap {
         matches!(self.get(id), Some(HeapValue::Fn { owner, .. }) if *owner == ComponentId::MODULE_FUNCTIONS)
     }
 
-    /// Allocate a `HeapValue::Fn` at site `id`, snapshotting the closure's
-    /// captured `StateValue`s: the body's free vars `env` binds. A free name
-    /// it does not bind (a global, `Object`, `window`) is no capture: the
-    /// body reads it free, as the code around the closure does (#428).
+    /// Allocate a `HeapValue::Fn` at site `id`, capturing the body's free
+    /// vars: what `env` binds each to, joined with the name's cell
+    /// ([`Heap::hold`]); a name `env` does not bind yet is its cell alone. A
+    /// free name neither binds (a global, `Object`, `window`) is no capture:
+    /// the body reads it free, as the code around the closure does (#428).
     ///
     /// The single place a FnLit becomes a heap closure — shared by every
     /// statement arm (`Let`/`Assign`/`MemberWrite`) and by prop evaluation.
@@ -932,7 +999,7 @@ impl Heap {
             values,
             locs,
             slots,
-        } = Captures::of(&compute_free_vars(body_cfg), env);
+        } = Captures::of(&compute_free_vars(body_cfg), env, &self.held);
         self.insert(
             id,
             HeapValue::Fn {
@@ -945,60 +1012,6 @@ impl Heap {
                 event: false,
             },
         );
-    }
-
-    /// Another component is about to receive what `roots` reach. A closure of
-    /// `owner` among it captures variables, and a name bound after it was
-    /// created is one it holds nothing of: it takes what `env`, `owner`'s at
-    /// the hand-over, binds it to.
-    pub fn capture_later_bindings<D: AbstractDomain>(
-        &mut self,
-        roots: impl IntoIterator<Item = ExprId>,
-        env: &AbstractEnv<D>,
-        owner: ComponentId,
-    ) {
-        let mut stack: Vec<ExprId> = roots.into_iter().collect();
-        let mut seen = BTreeSet::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let later = match self.get(id) {
-                Some(HeapValue::Fn {
-                    body_cfg,
-                    captured,
-                    captured_locs,
-                    owner: of,
-                    ..
-                }) if *of == owner => {
-                    let mut free = compute_free_vars(body_cfg);
-                    free.retain(|v| !captured.contains_key(v) && !captured_locs.contains_key(v));
-                    Captures::of(&free, env)
-                }
-                _ => Captures::default(),
-            };
-            if !later.is_empty()
-                && let Some(HeapValue::Fn {
-                    captured,
-                    captured_locs,
-                    captured_slots,
-                    ..
-                }) = self.get_mut(id)
-            {
-                captured.extend(later.values);
-                captured_locs.extend(later.locs);
-                captured_slots.extend(later.slots);
-            }
-            match self.get(id) {
-                Some(HeapValue::Obj(obj)) => {
-                    stack.extend(obj.values().filter_map(EnvVal::locs).flatten().copied());
-                }
-                Some(HeapValue::Fn { captured_locs, .. }) => {
-                    stack.extend(captured_locs.values().flat_map(|s| s.ids.iter().copied()));
-                }
-                None => {}
-            }
-        }
     }
 
     /// At `id`, the function React's `useEffectEvent` hands back for the
@@ -1113,10 +1126,14 @@ impl Heap {
                     entries.push(&obj.named[member]);
                     open |= obj.unseen || obj.persists;
                 }
+                // Entries at positions nothing fixes sit at indexes: a name
+                // no number spells reads one only off an object that may
+                // hold a member under a key no constant spells (#530).
                 Members {
                     others: Some(others),
+                    keyed,
                     ..
-                } => {
+                } if *keyed || spells_number(member) => {
                     entries.push(others);
                     open = true;
                 }
@@ -1343,13 +1360,6 @@ impl Heap {
                 DiffItem::Remove(..) => {}
             }
         }
-        let mut assigned = self.assigned.clone();
-        for var in other.assigned.names() {
-            match widen {
-                true => assigned.widen_binding_from(var, &other.assigned),
-                false => assigned.join_binding_from(var, &other.assigned),
-            };
-        }
         let mut written = self.written.clone();
         for (id, theirs) in &other.written {
             let merged = match (written.get(id), widen) {
@@ -1371,7 +1381,8 @@ impl Heap {
         Heap {
             cells: result,
             escaped: self.escaped.union(&other.escaped).copied().collect(),
-            assigned,
+            assigned: merge_names(&self.assigned, &other.assigned, widen),
+            held: merge_names(&self.held, &other.held, widen),
             written,
             returned,
             accessors: self.accessors || other.accessors,
@@ -1412,13 +1423,31 @@ impl Heap {
                 .returned
                 .iter()
                 .all(|(id, r)| other.returned.get(id).is_some_and(|o| r.leq(o)))
-            && {
-                let mut theirs = other.assigned.clone();
-                self.assigned
-                    .names()
-                    .all(|var| !theirs.join_binding_from(var, &self.assigned))
-            }
+            && names_leq(&self.assigned, &other.assigned)
+            && names_leq(&self.held, &other.held)
     }
+}
+
+/// Per name, `mine` merged with `theirs` ([`Heap::merge`]).
+fn merge_names(
+    mine: &AbstractEnv<StateValue>,
+    theirs: &AbstractEnv<StateValue>,
+    widen: bool,
+) -> AbstractEnv<StateValue> {
+    let mut merged = mine.clone();
+    for var in theirs.names() {
+        match widen {
+            true => merged.widen_binding_from(var, theirs),
+            false => merged.join_binding_from(var, theirs),
+        };
+    }
+    merged
+}
+
+/// Every binding of `a` below `b`'s.
+fn names_leq(a: &AbstractEnv<StateValue>, b: &AbstractEnv<StateValue>) -> bool {
+    let mut theirs = b.clone();
+    a.names().all(|var| !theirs.join_binding_from(var, a))
 }
 
 fn is_spread_key(key: &str) -> bool {
@@ -1810,7 +1839,7 @@ mod tests {
             }),
         );
         h.insert(ExprId(6), literal(vec![("a", to(&[9]))]));
-        let at = |id: u64| h.conversion(&Sites::closed([ExprId(id)]));
+        let at = |id: u64| h.holders(&Sites::closed([ExprId(id)]), &crate::ir::expr::TO_PRIMITIVE);
 
         let own = at(1);
         assert_eq!(own.holders, BTreeSet::from([ExprId(1)]));

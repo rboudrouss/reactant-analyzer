@@ -97,7 +97,15 @@ that writes it (see *Cross-file limits*).
   class, an object a spread of something unplaced filled, a library's object — may inherit one it
   does not see, which is handed the object, as a method call's receiver is (a Warning React may
   not confirm: `` `${{ ...props.a, onClick }}` `` reports what `onClick` writes). A value the
-  analysis does not place came from code that holds it already. React converts an element's props
+  analysis does not place came from code that holds it already. The other calls the language
+  makes where an operation stands run the same way
+  [#530](https://github.com/rboudrouss/reactant-analyzer/issues/530): the iteration of a spread
+  element or argument, a `for…of` and an array pattern (`Symbol.iterator`, the `next`, `return`
+  and `throw` of what it returns, the `done` and `value` of what a step returns), the
+  `Symbol.hasInstance` of the right operand of `instanceof`, the `Symbol.dispose` of a `using`
+  declaration's value, and the own getters an object spread reads. `Symbol.species`, which an
+  array method reads off its receiver's class, is not run: an instance does not reach its class
+  [#538](https://github.com/rboudrouss/reactant-analyzer/issues/538). React converts an element's props
   too [#371](https://github.com/rboudrouss/reactant-analyzer/issues/371): the JSX runtime an
   element's `key` (a component's included, and a key a spread brings), React DOM every prop of a
   host element it writes to the DOM — all but the `on*` handlers, the `ref` and the children,
@@ -212,8 +220,8 @@ that writes it (see *Cross-file limits*).
   hand-on to code it does not follow is a hand-over at that inner call
   [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485); an argument a rest parameter
   takes, or one past the parameters, is the body's `arguments`, at a spliced call too
-  [#435](https://github.com/rboudrouss/reactant-analyzer/issues/435). A spread argument still hands
-  its source over at the call, its iterator being code the analysis does not run, and so does any
+  [#435](https://github.com/rboudrouss/reactant-analyzer/issues/435). A spread argument runs its
+  source's iterator at the call (#530, above) and still hands the source over there, and so does any
   argument of a body that calls `eval` directly, which reads its parameters by a name the analysis
   does not see [#500](https://github.com/rboudrouss/reactant-analyzer/issues/500). A setter
   or a closure called through a call that returns it (`get()(x)`, `makeSetter()(x)`,
@@ -282,7 +290,9 @@ that writes it (see *Cross-file limits*).
   per use), as an element's type (`<Ctx.Provider>`, `<Ctx>`) or by a `displayName` write, every
   provider element of which a component's bodies write, its own or a custom hook's: its value is
   then the one an analysis of that component under any input sees. The run's files are the
-  program, as for module bindings: a provider or a consumer in a file outside the run is not seen.
+  program, as for module bindings: a provider or a consumer in a file outside the run is not seen,
+  and an argument every call of the run omits is `undefined` (#296), even for a hook a library
+  exports to programs outside the run ([#535](https://github.com/rboudrouss/reactant-analyzer/issues/535)).
   A consumer reads a reference a provider allocates as moving with what it is computed from, and
   an object of the value as one other consumers may write into. Any other context keeps the
   reading ⊤ at `useContext`, and its provider hands `value` over as an unknown component does: a
@@ -325,14 +335,32 @@ that writes it (see *Cross-file limits*).
   [#224](https://github.com/rboudrouss/reactant-analyzer/issues/224).
 - **Library stores are one slot the analysis does not own** (ADR-046). A held router hook result
   (`useSearchParams`, `useParams`, `usePathname`, `useLocation`, `useMatch`) is a read of that
-  slot, and a visible mover is a write of it, in every phase but a handler: a call through what a
+  slot, and so is a cache library's held value [#296](https://github.com/rboudrouss/reactant-analyzer/issues/296):
+  SWR's `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`),
+  TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`), each
+  with its hook's arguments' sources. Not held, read as possibly new at any render: the result
+  object itself, SWR's `isLoading` and `isValidating` and TanStack's status flags (not claimed
+  stable), a value at a call whose options may carry `fallbackData`, `fallback` or `use` (SWR) or
+  `select` or `placeholderData` (TanStack) — an option the analysis cannot read counts as one: a
+  prop, a call of code it does not follow, a name of a module or an import that is no function of
+  the program; a program helper's return, `queryOptions(…)` (its argument), a spread or a member
+  of a literal (a parameter's default) are read — and
+  every SWR value in a program that imports or re-exports `SWRConfig` or the package's namespace.
+  Assumed: a response from the network is an event from outside, which no loop of the program's
+  own needs; a TanStack client's default options hold the same functions across renders (a client
+  built in a render writes the store); SWR's devtools middleware (`window.__SWR_DEVTOOLS_USE__`)
+  hands back the hook's value. A visible mover is a write of the
+  slot, in every phase but a handler: a call through what a
   summary names a store writer, under any name the bindings reach — a navigator
   (`useNavigate()`'s result, `router.push`/`replace`, the setter of react-router's
   `useSearchParams` tuple) or a library's mutator (SWR's `mutate` off `useSWR`,
   `useSWRImmutable`, `useSWRInfinite` and `useSWRConfig`, its `setSize` and `trigger`, and the
-  package's own `mutate` export, read off the file's named imports;
-  TanStack Query's `QueryClient` cache writes, a query's `refetch` and page fetches, a mutation's
-  `mutate`, `mutateAsync` and `reset`) — `history.*`, `location.assign`, a write to
+  package's own `mutate` export, read off the file's named imports, `useSWRConfig()`'s `cache`,
+  `useSWRMutation`'s `reset`;
+  TanStack Query's `QueryClient` cache writes, its caches and default options, a query's `refetch`
+  and page fetches, a mutation's `mutate`, `mutateAsync` and `reset`, a client's cache writes by
+  method name off any receiver and `clear()` off a client no scope of the component binds, and
+  `new QueryClient()`) — `history.*`, `location.assign`, a write to
   `location`, a bare `navigate()`/`redirect()`, a `<Navigate/>`. A component whose render reads a
   held value, or calls a library hook that reads the store (`useSWR` and its variants, TanStack's
   queries, `useMutation`, `useIsFetching`, `useIsMutating`), re-renders on a write of it and hands
@@ -355,11 +383,14 @@ that writes it (see *Cross-file limits*).
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
   the store and a render alone (`navigate(…)` in a render body, no effect), outside the churn graph
-  like `setter-in-render`'s; a store write's effect on a child's props in the convergence and
-  mount proofs, which read the props as holding across it; and a writer spelled through another
-  component's names inside a closure it hands down (`const flip = () => mutate(…)` called by a
-  child's effect): a name resolves only in the bodies on the calling component's walk
-  [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508).
+  like `setter-in-render`'s; and a store write's effect on a child's props in the convergence and
+  mount proofs, which read the props as holding across it. A store writer is a value, a setter of
+  the store slot: a call of it wherever the value goes (a prop, a closure a child runs, a ref, an
+  object, a context value, a custom hook's return) is the store's write there, and one handed to
+  code the analysis does not follow is that hand-over, as a state setter's is
+  [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508). Like a setter's, a writer
+  stored in state by a lazy initializer (`useState(() => mutate)`) and called through the
+  slot is not followed [#519](https://github.com/rboudrouss/reactant-analyzer/issues/519).
 - It also assumes a `useMemo` or `useCallback` with an exact deps list over held values hands back
   its cached value. React documents the cache as a performance hint, not a guarantee: a React that
   dropped it would recompute a fresh value the proof reads as held
@@ -423,7 +454,11 @@ that writes it (see *Cross-file limits*).
   argument's. A setter held in a container handed to such a callee (`foo(arr)`, `foo([setN])`)
   is a possible write there, as the store already had it
   [#322](https://github.com/rboudrouss/reactant-analyzer/issues/322). A parameter's default is its value when the argument is omitted or
-  `undefined`, as JavaScript stores it.
+  `undefined`, as JavaScript stores it. An omitted argument is `undefined` in a hook's inlining
+  only when every read of the hook in the run's files is a call the analysis inlines, in a
+  component or in a hook itself so called, on no recursion (a direct `eval` reads every binding
+  it can see, #501); any other parameter a call omits is
+  unknown (#296).
 - A getter or a setter of an object literal runs at every read or write of its member
   [#321](https://github.com/rboudrouss/reactant-analyzer/issues/321): where the heap places the
   object (a literal of the render, a memo's or a call's returned literal, a prop literal), the read
@@ -480,7 +515,13 @@ that writes it (see *Cross-file limits*).
   `new` whose methods, accessors and field initializers are the class's bodies, `this` bound to the
   instance; a parent the program defines constructs the same instance through `super(…)`, and a
   constructor's `return` of an object is what the `new` evaluates to
-  [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). What stays as before:
+  [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). A `new` of a `function`
+  the heap places runs its body, `this` unbound (a `new` of an arrow, a method, an `async` function
+  or a generator throws and runs nothing,
+  [#540](https://github.com/rboudrouss/reactant-analyzer/issues/540)); a callee no
+  name places (`new (make())()`) and a parent given by an expression (`extends make()`) are
+  constructed as what they evaluate to; a `static {}` block runs where the class is defined
+  [#530](https://github.com/rboudrouss/reactant-analyzer/issues/530). What stays as before:
   a `new` of a class the analysis does not see (a library's, a global's) is a new reference whose
   members are ⊤, handed its arguments [#311](https://github.com/rboudrouss/reactant-analyzer/issues/311);
   a class that extends one is open (any member) and that parent holds the instance; a static
@@ -711,6 +752,13 @@ carries an Error.
   value after it [#501](https://github.com/rboudrouss/reactant-analyzer/issues/501). A
   binding of the module scope is not handed over: what the code it runs does with a module
   function or an import goes unseen.
+- **A closure reads a reassigned variable as any value the component gives that name.** What a
+  closure reads through a captured name is its value at the closure's creation joined with every
+  value a later statement stores in the name, by whatever body ([#531](https://github.com/rboudrouss/reactant-analyzer/issues/531)).
+  That cell is kept per name, not per binding, so an assignment to another binding of the same
+  name in another body counts too; and a function literal handed to a callee that calls it at
+  once (`items.map(x => …)`, an updater React runs eagerly) reads it the same way, as a closure
+  called later would [#542](https://github.com/rboudrouss/reactant-analyzer/issues/542).
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error

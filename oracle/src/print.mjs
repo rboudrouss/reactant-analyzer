@@ -56,6 +56,10 @@ function printHelper(h, exported) {
       return `${ex}function* ${h.name}(f) {\n  yield f;\n}`;
     case "subscribe":
       return `${ex}const ${h.name} = () => () => {};`;
+    case "kick": {
+      const next = h.capped ? "Math.min(c + 1, 3)" : "c + 1";
+      return `${ex}function ${h.name}(on?) {\n  const [k, setK] = useState(0);\n  useEffect(() => {\n    if (on) setK((c) => ${next});\n  });\n  return k;\n}`;
+    }
     default:
       throw new Error(`print: helper ${h.kind}`);
   }
@@ -105,6 +109,18 @@ function item(it) {
       return `const ${it.name} = useCallback((${it.param}) => ${block(it.body, 0)}, ${deps(it.deps)});`;
     case "alias":
       return `const ${it.name} = ${it.of};`;
+    case "kick": {
+      const [h, on] = [it.hook, expr(it.on)];
+      const routed = {
+        alias: `const ${h}Alias = ${h};\n${h}Alias(${on});`,
+        call: `${h}.call(null, ${on});`,
+        apply: `${h}.apply(null, [${on}]);`,
+        bind: `const ${h}Bound = ${h}.bind(null, ${on});\n${h}Bound();`,
+        table: `const ${h}Table = { k: ${h} };\n${h}Table.k(${on});`,
+        local: `const ${h}Local = (on) => ${h}(on);\n${h}Local(${on});`,
+      }[it.route];
+      return `${h}();\n${routed}`;
+    }
     case "local":
       return `const ${it.name} = ${expr(it.value)};`;
     case "effect": {
@@ -160,6 +176,8 @@ export function stmt(s) {
           return `for (const f of ${s.via}(${s.target})) ${writeCall({ ...s, target: "f" })};`;
         case "eval":
           return `eval(${JSON.stringify(call)});`;
+        case "implicit":
+          return implicitly(s.via, `${call};`);
         default:
           throw new Error(`print: wrap ${s.wrap}`);
       }
@@ -192,12 +210,68 @@ export function stmt(s) {
       const run = s.cond ? `if (${expr(s.cond)}) eval(${write});` : `eval(${write});`;
       return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
     }
+    case "implicitlet": {
+      const write = `t = ${expr(s.value)};`;
+      const run = implicitly(s.via, s.cond ? `if (${expr(s.cond)}) ${write}` : write);
+      return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
+    }
+    case "laterlet": {
+      const run = s.cond ? `{\n  if (${expr(s.cond)}) ${block(s.body, 1)}\n}` : block(s.body, 0);
+      return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: later(s.via, run, `t = ${expr(s.value)};`) }], 0);
+    }
     case "incr":
       return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);
     case "raw":
       return s.text;
     default:
       throw new Error(`print: stmt ${s.kind}`);
+  }
+}
+
+/** A closure running the block `run`, created before `write` and run after it (#531). */
+function later(via, run, write) {
+  switch (via) {
+    case "then":
+      return `Promise.resolve().then(() => ${run});\n${write}`;
+    case "microtask":
+      return `queueMicrotask(() => ${run});\n${write}`;
+    case "await":
+      return `(async () => {\n  await 0;\n  ${run}\n})();\n${write}`;
+    case "generator":
+      return `const g = (function* () {\n  ${run}\n  yield 0;\n})();\n${write}\ng.next();`;
+    case "call":
+      return `const k = () => ${run};\n${write}\nk();`;
+    default:
+      throw new Error(`print: later ${via}`);
+  }
+}
+
+/** A statement that runs `code` in a call the language makes (#530). */
+function implicitly(via, code) {
+  const iterable = (ret) => `({ [Symbol.iterator]() { ${code} return [${ret}][Symbol.iterator](); } } as any)`;
+  switch (via) {
+    case "forof":
+      return `for (const _ of ${iterable("")}) void _;`;
+    case "next":
+      return `for (const _ of ({ [Symbol.iterator]: () => ({ next: () => { ${code} return { done: true, value: 0 }; } }) } as any)) void _;`;
+    case "spread":
+      return `void [...${iterable("")}];`;
+    case "pattern":
+      return `{ const [_] = ${iterable("0")}; void _; }`;
+    case "instanceof":
+      return `void ({} instanceof ({ [Symbol.hasInstance]: () => { ${code} return false; } } as any));`;
+    case "new":
+      return `new (function () { ${code} } as any)();`;
+    case "static":
+      return `void class { static { ${code} } };`;
+    case "getter":
+      return `void { ...{ get g() { ${code} return 0; } } };`;
+    case "extends":
+      return `new (class extends (() => class { constructor() { ${code} } })() {})();`;
+    case "using":
+      return `{ using _d = { [Symbol.dispose]() { ${code} } } as any; void _d; }`;
+    default:
+      throw new Error(`print: implicit ${via}`);
   }
 }
 

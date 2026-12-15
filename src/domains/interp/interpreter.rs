@@ -18,8 +18,9 @@ use crate::{
         bindings::binding_of,
         cfg::{CFG, EdgeKind, Terminator},
         expr::{
-            Accessor, CONSTRUCT_KEY, Converted, Expr, MarkerVal, NEW_INSTANCE, RECEIVER,
-            SPREAD_KEY_PREFIX, SummaryValue, THIS, TO_PRIMITIVE, accessor_of, is_synthetic_key,
+            Accessor, CONSTRUCT_KEY, Converted, Expr, ITERATOR_RESULT, ITERATOR_STEPS, Implicit,
+            MarkerVal, NEW_INSTANCE, RECEIVER, SPREAD_KEY_PREFIX, SYMBOL_MEMBER, SummaryValue,
+            THIS, TO_PRIMITIVE, accessor_of, is_synthetic_key,
         },
         module::AccessKey,
         stmt::{MemberKey, Stmt},
@@ -65,7 +66,9 @@ pub(crate) fn exec_body<T: Transfer>(
 /// What the solver reads off a body's CFG, whatever env it runs in: the
 /// blocks' order ([`CFG::loop_nested_order`]), the back edges, the branches
 /// whose condition selects what a block assigns or returns (and the
-/// inverse), and the names the body declares. A function of the CFG alone.
+/// inverse), the names the body declares, those of them a closure created
+/// before a declaration may read, and the edges the body resumes on. A
+/// function of the CFG alone.
 pub(crate) struct Plan {
     order: HashMap<BlockId, usize>,
     back: HashSet<(BlockId, BlockId)>,
@@ -73,6 +76,8 @@ pub(crate) struct Plan {
     returning: HashMap<BlockId, Vec<BlockId>>,
     selected: HashMap<BlockId, Vec<BlockId>>,
     declared: HashSet<Symbol>,
+    late: HashSet<Symbol>,
+    resumes: HashSet<(BlockId, BlockId)>,
 }
 
 impl Plan {
@@ -111,6 +116,12 @@ impl Plan {
                 _ => None,
             })
             .collect();
+        let resumes = cfg
+            .edges
+            .iter()
+            .filter(|e| matches!(e.kind, EdgeKind::Await | EdgeKind::Resume))
+            .map(|e| (e.from, e.to))
+            .collect();
         Plan {
             order,
             back,
@@ -118,6 +129,8 @@ impl Plan {
             returning,
             selected,
             declared,
+            late: crate::ir::free_vars::late_declared(cfg),
+            resumes,
         }
     }
 
@@ -304,6 +317,11 @@ fn solve<T: Transfer>(
                 {
                     ctx.heap.record_assign(var, &env);
                 }
+                match stmt {
+                    Stmt::Assign { var, .. } => ctx.heap.hold(var, &env),
+                    Stmt::Let { var, .. } if plan.late.contains(var) => ctx.heap.hold(var, &env),
+                    _ => {}
+                }
                 ctx.heap.share_assigned(&mut env);
             }
             match &block.term {
@@ -356,9 +374,12 @@ fn solve<T: Transfer>(
             }
         }
 
-        for (succ, out) in outgoing(cfg, b, &env) {
+        for (succ, mut out) in outgoing(cfg, b, &env) {
             if ruled_out == Some(succ) {
                 continue;
+            }
+            if plan.resumes.contains(&(b, succ)) {
+                ctx.heap.resume(&mut out, declared);
             }
             let next = match entries.get(&succ) {
                 None => out,
@@ -524,7 +545,8 @@ fn exec_full_stmt<T: Transfer>(
             // The key converts to a property key once the value is
             // evaluated (#360).
             if let MemberKey::Index(idx) = key {
-                run_conversion(transfer, Converted::Value(idx), env, ctx, depth);
+                let key = Implicit::Convert(Converted::Value(idx));
+                run_implicit_call(transfer, key, env, ctx, depth);
             }
             if let Some(root) = module_root(obj) {
                 hold_in_module(transfer, root, rhs, env, ctx);
@@ -543,8 +565,8 @@ fn exec_full_stmt<T: Transfer>(
     }
 }
 
-/// Run the getters the member reads of `expr` run, and what its converting
-/// positions run (#360), and nothing else (#321): what a hook's entry keeps
+/// Run the getters the member reads of `expr` run, and what its implicit
+/// calls run (#360, #530), and nothing else (#321): what a hook's entry keeps
 /// as written, whose calls run in render statements of their own
 /// ([`QueryContext::hook_reads`]). A function literal is not entered: its
 /// reads run when it is called.
@@ -566,16 +588,16 @@ fn run_member_reads<T: Transfer>(
         Expr::IndexAccess { arr, idx } => {
             run_member_reads(transfer, arr, env, ctx, depth);
             run_member_reads(transfer, idx, env, ctx, depth);
-            run_conversions(transfer, expr, env, ctx, depth);
+            run_implicit_calls(transfer, expr, env, ctx, depth);
             run_accessors(transfer, arr, Key::Index(idx), None, env, ctx, depth);
         }
-        // A call runs in a statement of its own, its conversions with it.
+        // A call runs in a statement of its own, its implicit calls with it.
         Expr::Call { .. } => {
             expr.for_each_child(&mut |c| run_member_reads(transfer, c, env, ctx, depth));
         }
         other => {
             other.for_each_child(&mut |c| run_member_reads(transfer, c, env, ctx, depth));
-            run_conversions(transfer, other, env, ctx, depth);
+            run_implicit_calls(transfer, other, env, ctx, depth);
         }
     }
 }
@@ -809,56 +831,306 @@ fn run_accessor<T: Transfer>(
     ran.this
 }
 
-/// Run what the converting positions of `expr` run ([`Expr::conversions`]).
-fn run_conversions<T: Transfer>(
+/// Run what the implicit calls of `expr` run ([`Expr::implicit_calls`]).
+fn run_implicit_calls<T: Transfer>(
     transfer: &T,
     expr: &Expr,
     env: &AbstractEnv<T::Domain>,
     ctx: &mut AnalysisCtx<T::Domain>,
     depth: usize,
 ) {
-    let mut conversions = expr.conversions().peekable();
-    if conversions.peek().is_none() {
+    let mut calls = expr.implicit_calls().peekable();
+    if calls.peek().is_none() {
         return;
     }
-    let _profile = crate::profile::pass("conversions");
-    for converted in conversions {
-        crate::profile::count("conversions", 1);
-        run_conversion(transfer, converted, env, ctx, depth);
+    let _profile = crate::profile::pass("implicit calls");
+    for call in calls {
+        crate::profile::count("implicit calls", 1);
+        run_implicit_call(transfer, call, env, ctx, depth);
     }
 }
 
-/// A conversion to a primitive of what `converted` denotes (#360) reads the
-/// [`TO_PRIMITIVE`] members of each object the heap places it at, own or
-/// inherited ([`Heap::conversion`]), and calls what they hold with the object
-/// as `this` (#338): the getters it reads and the methods it calls run here,
-/// a call of them anchored at this statement, as a member read's getters
-/// are (#337); an array's entries convert in turn. A getter the program
-/// defines and the heap does not place (#334), or a prototype the heap does
-/// not place, is code the analysis does not see, handed the object as a
-/// method call's receiver is (#330). Where the heap places nothing, the
-/// operand came from code that holds it already, and nothing runs.
+/// What the implicit calls of one position ran: the bodies of the program,
+/// and whether code the analysis does not see ran there (`open`), which may
+/// be module code (`module`).
+#[derive(Default)]
+struct Implicitly {
+    bodies: BTreeSet<ExprId>,
+    open: bool,
+    module: bool,
+}
+
+/// An implicit call (#360, #530) reads and calls members of each object the
+/// heap places its operand at, the object as `this` ([`call_members`]): a
+/// conversion its [`TO_PRIMITIVE`] members, an iteration its
+/// `Symbol.iterator` method, the [`ITERATOR_STEPS`] of what that returns and
+/// the [`ITERATOR_RESULT`] of what a step returns, `instanceof` the
+/// `Symbol.hasInstance` method of its right operand, handed the left one, a
+/// spread the getters of its source's own members
+/// ([`run_spread_getters`]). What runs runs here, a call anchored at this
+/// statement, as a member read's getters are (#337). Where the heap places
+/// nothing, the operand came from code that holds it already, and nothing
+/// runs.
 ///
 /// [`TO_PRIMITIVE`]: crate::ir::expr::TO_PRIMITIVE
-/// [`Heap::conversion`]: crate::domains::stores::Heap::conversion
-fn run_conversion<T: Transfer>(
+/// [`ITERATOR_STEPS`]: crate::ir::expr::ITERATOR_STEPS
+/// [`ITERATOR_RESULT`]: crate::ir::expr::ITERATOR_RESULT
+fn run_implicit_call<T: Transfer>(
     transfer: &T,
-    converted: Converted<'_>,
+    call: Implicit<'_>,
     env: &AbstractEnv<T::Domain>,
     ctx: &mut AnalysisCtx<T::Domain>,
     depth: usize,
 ) {
-    let (Converted::Value(operand)
-    | Converted::Entries(operand)
-    | Converted::Prop(operand)
-    | Converted::Props(operand)
-    | Converted::Key(operand)) = converted;
+    let operand = match call {
+        Implicit::Convert(converted) => converted.operand(),
+        Implicit::Iterate(operand) | Implicit::Dispose(operand) | Implicit::Spread(operand) => {
+            operand
+        }
+        Implicit::HasInstance { class, .. } => class,
+    };
     if matches!(operand.peel_ts(), Expr::Lit(_)) {
         return;
     }
     let Some(sites) = alloc_literal(transfer, operand, env, ctx) else {
         return;
     };
+    let mut out = Implicitly::default();
+    match call {
+        Implicit::Convert(converted) => {
+            run_conversion(transfer, converted, sites, env, ctx, depth, &mut out);
+        }
+        Implicit::Iterate(_) | Implicit::Dispose(_) => {
+            let mut receiver = EnvVal::located(Some(sites), transfer.eval_expr(operand, env, ctx));
+            let steps: [(&[&str], bool); 3] = [
+                (&[SYMBOL_MEMBER], true),
+                (&ITERATOR_STEPS, true),
+                (&ITERATOR_RESULT, false),
+            ];
+            let steps = match call {
+                Implicit::Dispose(_) => &steps[..1],
+                _ => &steps[..],
+            };
+            for &(members, calls) in steps {
+                let args = calls.then(Args::unknown);
+                let (returned, _) = call_members(
+                    transfer, &receiver, members, args, operand, env, ctx, depth, &mut out,
+                );
+                match returned {
+                    Some(next) if calls => receiver = next,
+                    _ => break,
+                }
+            }
+            // Past the inlining budget a step's methods run later, and what
+            // they return with them: the operand is code's that runs it then.
+            if depth >= MAX_INLINE_DEPTH && !out.bodies.is_empty() {
+                escape_at_access(transfer, operand, env, ctx);
+            }
+        }
+        Implicit::HasInstance { object, .. } => {
+            let class = EnvVal::located(Some(sites), transfer.eval_expr(operand, env, ctx));
+            let given = [EnvVal::located(
+                alloc_literal(transfer, object, env, ctx),
+                transfer.eval_expr(object, env, ctx),
+            )];
+            let args = Some(Args::exactly(&given));
+            let members = [SYMBOL_MEMBER];
+            call_members(
+                transfer, &class, &members, args, operand, env, ctx, depth, &mut out,
+            );
+            // The method is handed the object: code the analysis does not
+            // see holds it, as does a body past the inlining budget, which
+            // runs later (#340).
+            if out.open || (depth >= MAX_INLINE_DEPTH && !out.bodies.is_empty()) {
+                escape_at_access(transfer, object, env, ctx);
+            }
+        }
+        Implicit::Spread(_) => {
+            run_spread_getters(transfer, operand, sites, env, ctx, depth, &mut out)
+        }
+    }
+    if out.open || !out.bodies.is_empty() {
+        // That code may be module code, which may call what a module binding
+        // holds (#372), as may a body the operand read off a module binding
+        // is handed to.
+        let eval = crate::engine::calls::Evaluation {
+            bodies: out.bodies,
+            open: out.open,
+            module: out.module || (out.open && reads_module(operand, ctx)),
+            escaped: ctx.escaped,
+            ..Default::default()
+        };
+        let at = ctx.stmt;
+        ctx.record(|r| r.record_access(at, eval));
+    }
+}
+
+/// Read `members` of each object `receiver` may be, own or inherited from a
+/// prototype the heap places ([`Heap::holders`]), the object as `this`
+/// (#338), and, `args` given, call what they hold with them: what an
+/// implicit call of the language reads and calls (#360, #530). The getters
+/// and the methods run here. A getter the program defines and the heap does
+/// not place (#334), a prototype the heap does not place, or a body past the
+/// inlining budget that reads its receiver (#373) is code that runs unseen,
+/// handed the object as a method call's receiver is (#330). Returns what the
+/// calls returned, and what the entries of the arrays among the objects may
+/// be.
+///
+/// [`Heap::holders`]: crate::domains::stores::Heap::holders
+#[allow(clippy::too_many_arguments)]
+fn call_members<T: Transfer>(
+    transfer: &T,
+    receiver: &EnvVal<T::Domain>,
+    members: &[&str],
+    args: Option<Args<'_, T::Domain>>,
+    operand: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+    depth: usize,
+    out: &mut Implicitly,
+) -> (Option<EnvVal<T::Domain>>, Option<EnvVal<StateValue>>) {
+    let Some(sites) = receiver.sites().cloned() else {
+        return (None, None);
+    };
+    let found = ctx.heap.holders(&sites, members);
+    let holders = Sites::closed(found.holders.iter().copied());
+    // Code the heap does not place may run: a prototype's member, an
+    // accessor of the program it does not see (#334).
+    let mut unplaced = found.handed;
+    // A getter past the inlining budget that reads its receiver (#373).
+    let mut reads_this = false;
+    if ctx.heap.has_accessors() {
+        for &member in members {
+            let mut getters: Vec<ExprId> = ctx
+                .heap
+                .accessors(&holders, Accessor::Get, Some(member))
+                .ids
+                .into_iter()
+                .collect();
+            getters.sort();
+            for site in getters {
+                ctx.record(|r| r.record_accessor(site, Accessor::Get, Some(member)));
+                out.bodies.insert(site);
+                reads_this |= run_accessor(transfer, site, &[], receiver, env, ctx, depth);
+            }
+            unplaced |= ctx.heap.members(&sites, Some(member)).1
+                && ctx
+                    .heap
+                    .unseen_accessor(Some(&sites), AccessKey::Named(member));
+        }
+    }
+    let mut handed = unplaced || reads_this;
+    let mut returned = None;
+    if let Some(args) = args {
+        let mut methods: Vec<ExprId> = members
+            .iter()
+            .flat_map(|member| ctx.heap.member_sites(&holders, Some(*member)))
+            .flat_map(|s| s.ids)
+            .filter(|id| matches!(ctx.heap.get(*id), Some(HeapValue::Fn { .. })))
+            .collect();
+        methods.sort();
+        methods.dedup();
+        if !methods.is_empty() {
+            // Past the inlining budget the methods are listed, not run, and
+            // one that reads its receiver runs later with `this` unknown.
+            let mut ran = match depth >= MAX_INLINE_DEPTH {
+                true => {
+                    note_capped(ctx);
+                    Ran::listing()
+                }
+                false => Ran::default(),
+            };
+            returned = exec_heap_fns(
+                transfer,
+                Sites::closed(methods),
+                args.on(Some(receiver)),
+                env,
+                ctx,
+                depth,
+                &mut ran,
+            );
+            handed |= ran.this;
+            out.bodies.extend(ran.bodies);
+        }
+    }
+    if handed {
+        let module = reads_module(operand, ctx);
+        hand_at_access(Some(&sites), Vec::new(), module, ctx);
+    }
+    out.open |= handed;
+    out.module |= unplaced;
+    (returned, found.entries)
+}
+
+/// A spread reads every own member of the objects the heap places its
+/// `source` at (`CopyDataProperties`, #530): each getter they hold runs, the
+/// object as `this`, as a read of its member does (#321). An object that may
+/// hold a member no entry says may hold an accessor the program defines and
+/// the heap does not place (#334): code the analysis does not see, handed the
+/// object. A spread reads no prototype.
+fn run_spread_getters<T: Transfer>(
+    transfer: &T,
+    source: &Expr,
+    sites: Sites,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+    depth: usize,
+    out: &mut Implicitly,
+) {
+    if !ctx.heap.has_accessors() {
+        return;
+    }
+    let mut getters: Vec<(ExprId, Option<String>)> = Vec::new();
+    let mut unknown = sites.open;
+    for id in &sites.ids {
+        let Some(HeapValue::Obj(obj)) = ctx.heap.get(*id) else {
+            unknown = true;
+            continue;
+        };
+        unknown |= obj.is_open();
+        for (key, held) in &obj.named {
+            if let Some((Accessor::Get, member)) = accessor_of(key) {
+                let member = member.map(str::to_string);
+                let at = held.locs().into_iter().flatten();
+                getters.extend(at.map(|site| (*site, member.clone())));
+            }
+        }
+    }
+    getters.sort();
+    getters.dedup();
+    let unplaced = unknown && ctx.heap.unseen_accessor(Some(&sites), AccessKey::Any);
+    let receiver = EnvVal::located(Some(sites.clone()), transfer.eval_expr(source, env, ctx));
+    let mut reads_this = false;
+    for (site, member) in getters {
+        ctx.record(|r| r.record_accessor(site, Accessor::Get, member.as_deref()));
+        out.bodies.insert(site);
+        reads_this |= run_accessor(transfer, site, &[], &receiver, env, ctx, depth);
+    }
+    if unplaced || reads_this {
+        let module = reads_module(source, ctx);
+        hand_at_access(Some(&sites), Vec::new(), module, ctx);
+    }
+    out.open |= unplaced || reads_this;
+    out.module |= unplaced;
+}
+
+/// A conversion to a primitive of what `converted` denotes, placed at
+/// `sites` (#360), reads and calls the [`TO_PRIMITIVE`] members of each
+/// object it converts ([`call_members`]); an array's entries convert in
+/// turn.
+///
+/// [`TO_PRIMITIVE`]: crate::ir::expr::TO_PRIMITIVE
+#[allow(clippy::too_many_arguments)]
+fn run_conversion<T: Transfer>(
+    transfer: &T,
+    converted: Converted<'_>,
+    sites: Sites,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+    depth: usize,
+    out: &mut Implicitly,
+) {
+    let operand = converted.operand();
     let mut work: Vec<EnvVal<T::Domain>> = Vec::new();
     match converted {
         Converted::Value(_) => {
@@ -890,104 +1162,36 @@ fn run_conversion<T: Transfer>(
                 .iter()
                 .copied()
                 .filter(|id| matches!(ctx.heap.get(*id), Some(HeapValue::Obj(m)) if m.array));
-            if let Some(entries) = ctx.heap.conversion(&Sites::closed(arrays)).entries {
+            let arrays = Sites::closed(arrays);
+            if let Some(entries) = ctx.heap.holders(&arrays, &TO_PRIMITIVE).entries {
                 work.push(lift(entries));
             }
         }
     }
     let mut seen: HashSet<ExprId> = HashSet::new();
-    let mut bodies: BTreeSet<ExprId> = BTreeSet::new();
-    let mut open = false;
-    let mut module = false;
     while let Some(receiver) = work.pop() {
-        let Some(sites) = receiver.sites().cloned() else {
+        let Some(sites) = receiver.sites() else {
             continue;
         };
         if sites.ids.iter().all(|id| seen.contains(id)) {
             continue;
         }
         seen.extend(sites.ids.iter().copied());
-        let found = ctx.heap.conversion(&sites);
-        let holders = Sites::closed(found.holders.iter().copied());
-        // Code the heap does not place may run: a prototype's member, an
-        // accessor of the program it does not see (#334).
-        let mut unplaced = found.handed;
-        // A getter past the inlining budget that reads its receiver (#373).
-        let mut reads_this = false;
-        for member in TO_PRIMITIVE {
-            if ctx.heap.has_accessors() {
-                let mut getters: Vec<ExprId> = ctx
-                    .heap
-                    .accessors(&holders, Accessor::Get, Some(member))
-                    .ids
-                    .into_iter()
-                    .collect();
-                getters.sort();
-                for site in getters {
-                    ctx.record(|r| r.record_accessor(site, Accessor::Get, Some(member)));
-                    bodies.insert(site);
-                    reads_this |= run_accessor(transfer, site, &[], &receiver, env, ctx, depth);
-                }
-                unplaced |= ctx.heap.members(&sites, Some(member)).1
-                    && ctx
-                        .heap
-                        .unseen_accessor(Some(&sites), AccessKey::Named(member));
-            }
-        }
-        let mut methods: Vec<ExprId> = TO_PRIMITIVE
-            .iter()
-            .flat_map(|member| ctx.heap.member_sites(&holders, Some(*member)))
-            .flat_map(|s| s.ids)
-            .filter(|id| matches!(ctx.heap.get(*id), Some(HeapValue::Fn { .. })))
-            .collect();
-        methods.sort();
-        methods.dedup();
-        let mut handed = unplaced || reads_this;
-        if !methods.is_empty() {
-            // Past the inlining budget the methods are listed, not run, and
-            // one that reads its receiver runs later with `this` unknown.
-            let mut ran = match depth >= MAX_INLINE_DEPTH {
-                true => {
-                    note_capped(ctx);
-                    Ran::listing()
-                }
-                false => Ran::default(),
-            };
-            exec_heap_fns(
-                transfer,
-                Sites::closed(methods),
-                Args::unknown().on(Some(&receiver)),
-                env,
-                ctx,
-                depth,
-                &mut ran,
-            );
-            handed |= ran.this;
-            bodies.extend(ran.bodies);
-        }
-        if handed {
-            let module = reads_module(operand, ctx);
-            hand_at_access(Some(&sites), Vec::new(), module, ctx);
-        }
-        open |= handed;
-        module |= unplaced;
-        if let Some(entries) = found.entries {
+        let args = Some(Args::unknown());
+        let (_, entries) = call_members(
+            transfer,
+            &receiver,
+            &TO_PRIMITIVE,
+            args,
+            operand,
+            env,
+            ctx,
+            depth,
+            out,
+        );
+        if let Some(entries) = entries {
             work.push(lift(entries));
         }
-    }
-    if open || !bodies.is_empty() {
-        // That code may be module code, which may call what a module binding
-        // holds (#372), as may a body the operand read off a module binding
-        // is handed to.
-        let eval = crate::engine::calls::Evaluation {
-            bodies,
-            open,
-            module: module || (open && reads_module(operand, ctx)),
-            escaped: ctx.escaped,
-            ..Default::default()
-        };
-        let at = ctx.stmt;
-        ctx.record(|r| r.record_access(at, eval));
     }
 }
 
@@ -1282,9 +1486,15 @@ fn bind_rhs<T: Transfer>(
                 (k.clone(), EnvVal::Val(val))
             })
             .collect();
+        // A contract by position is an array's (`[value, setValue]`).
+        let tuple = !members.is_empty()
+            && members
+                .iter()
+                .all(|(k, _)| crate::ir::module::spells_number(k));
         // The contract names some members; the object holds others.
         let mut members = Members::at_least(fields);
         members.registry = true;
+        members.array = tuple;
         ctx.heap.insert(*id, HeapValue::Obj(members));
         env.bind_locs(var.to_string(), Some(Sites::closed([*id])));
     }
@@ -1426,8 +1636,19 @@ pub(crate) fn alloc_literal<T: Transfer>(
             }
             (*id, members)
         }
-        // A new array of the running call's arguments (#324).
-        Expr::Arguments { id, from } => (*id, arguments_members(transfer, *from, env, ctx)),
+        // A new array of the running call's arguments (#324). A rest
+        // parameter is an `Array`, and `arguments` iterates through
+        // `Array.prototype.values` too: nothing of the program runs (#530).
+        Expr::Arguments { id, from } => {
+            let members = arguments_members(transfer, *from, env, ctx);
+            (
+                *id,
+                Members {
+                    array: true,
+                    ..members
+                },
+            )
+        }
         // A memo, or a callback, points where its recompute's value does. A
         // callback read before its first recompute (in the first render
         // pass) points where one recompute at the read hands it back, as a
@@ -1836,12 +2057,14 @@ fn write_one_slot<T: Transfer>(
         Some(Reducer::Opaque) => (T::Domain::top(), None),
         None => match args.first() {
             // React calls an updater plainly, with the slot's value.
-            Some(Expr::FnLit {
-                id,
-                params,
-                body_cfg,
-            }) => {
-                let mut sub_env = env.clone();
+            Some(
+                updater @ Expr::FnLit {
+                    id,
+                    params,
+                    body_cfg,
+                },
+            ) => {
+                let mut sub_env = handed_env(updater, env, ctx).into_owned();
                 let given = [current];
                 bind_params(&mut sub_env, params, Args::exactly(&given));
                 let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
@@ -2013,7 +2236,7 @@ fn exec_callbacks_depth<T: Transfer>(
                         transfer,
                         arg,
                         Args::at_least(&given),
-                        env,
+                        &handed_env(arg, env, ctx),
                         ctx,
                         depth,
                         &mut ran,
@@ -2087,8 +2310,9 @@ fn exec_callbacks_depth<T: Transfer>(
                     }
                 }
             }
-            // `xs.join(sep)` converts the entries and the separator (#360).
-            run_conversions(transfer, expr, env, ctx, depth);
+            // `xs.join(sep)` converts the entries and the separator (#360),
+            // and a spread argument is iterated (#530).
+            run_implicit_calls(transfer, expr, env, ctx, depth);
             if let Some(receiver) = crate::ir::expr::mutation_receiver(expr) {
                 havoc_members(transfer, receiver, args, env, ctx);
             }
@@ -2218,7 +2442,7 @@ fn exec_callbacks_depth<T: Transfer>(
             // The JSX runtime converts the element's key where it creates
             // it, before the child renders (#371); a host element's props
             // too, which one whose type a scope binds may be.
-            run_conversions(transfer, expr, env, ctx, depth);
+            run_implicit_calls(transfer, expr, env, ctx, depth);
             // Fire inter-component inlining for CompApp inside children/fields,
             // past the budget too (#460): the child's analysis is its own.
             transfer.eval_expr(expr, env, ctx);
@@ -2243,14 +2467,15 @@ fn exec_callbacks_depth<T: Transfer>(
         Expr::IndexAccess { arr, idx } => {
             exec_callbacks_depth(transfer, arr, env, ctx, depth);
             exec_callbacks_depth(transfer, idx, env, ctx, depth);
-            run_conversions(transfer, expr, env, ctx, depth);
+            run_implicit_calls(transfer, expr, env, ctx, depth);
             run_accessors(transfer, arr, Key::Index(idx), None, env, ctx, depth);
             None
         }
         // `new K(…)` of a class the program defines runs its construction
         // body (#335) as a call of it, the object it builds bound: a new one
         // at the `new`'s site, or for `super(…)` the instance `this` holds.
-        // What the call returns is what the `new` evaluates to.
+        // A `new` of a function runs its body as a call (#530). What the
+        // calls return is what the `new` evaluates to.
         Expr::New {
             id,
             fn_,
@@ -2258,9 +2483,31 @@ fn exec_callbacks_depth<T: Transfer>(
             ctor,
             on_this,
         } => {
-            let Some(body) = construction(fn_, ctor.as_deref(), env, ctx) else {
-                return exec_unseen_new(transfer, *id, args, *on_this, expr, env, ctx, depth);
+            // A callee no name places is constructed as what it evaluates to:
+            // `new (make())()` (#530).
+            let mut scope = env.clone();
+            let placed = ctx.resolve_locs(fn_, env).is_some()
+                || matches!(
+                    fn_.peel_ts(),
+                    Expr::ObjectLit { .. } | Expr::FnLit { .. } | Expr::SummaryVal(_)
+                );
+            let callee = match placed {
+                true => fn_.as_ref().clone(),
+                false => {
+                    let value = exec_callbacks_depth(transfer, fn_, env, ctx, depth);
+                    scope.bind_locs(
+                        NEW_CALLEE.to_string(),
+                        value.and_then(|v| v.sites().cloned()),
+                    );
+                    Expr::Var(NEW_CALLEE.to_string())
+                }
             };
+            let bodies = construction(&callee, ctor.as_deref(), &scope, ctx);
+            if bodies.is_empty() {
+                return exec_unseen_new(
+                    transfer, *id, args, *on_this, !placed, expr, env, ctx, depth,
+                );
+            }
             let instance = match on_this {
                 true => env
                     .lookup_env_val(THIS)
@@ -2272,15 +2519,24 @@ fn exec_callbacks_depth<T: Transfer>(
                     EnvVal::located(Some(Sites::closed([*id])), fresh)
                 }
             };
-            let mut scope = env.clone();
             scope.bind_locs(NEW_INSTANCE.to_string(), instance.sites().cloned());
             scope.extend(NEW_INSTANCE.to_string(), instance.as_val());
-            let call = Expr::Call {
-                id: *id,
-                fn_: Box::new(body),
-                args: args.clone(),
-            };
-            exec_callbacks_depth(transfer, &call, &scope, ctx, depth)
+            // One body whose value the evaluator answers makes it answer.
+            let mut returned: Option<Option<EnvVal<T::Domain>>> = None;
+            for body in bodies {
+                let call = Expr::Call {
+                    id: *id,
+                    fn_: Box::new(body),
+                    args: args.clone(),
+                };
+                let ran = exec_callbacks_depth(transfer, &call, &scope, ctx, depth);
+                returned = Some(match (returned, ran) {
+                    (None, ran) => ran,
+                    (Some(Some(a)), Some(b)) => Some(a.join(&b)),
+                    (Some(_), _) => None,
+                });
+            }
+            returned.flatten()
         }
         // A hook the fixpoint did not inline receives its arguments at its
         // call (#254).
@@ -2315,7 +2571,7 @@ fn exec_callbacks_depth<T: Transfer>(
             expr.for_each_child(&mut |c| {
                 exec_callbacks_depth(transfer, c, env, ctx, depth);
             });
-            run_conversions(transfer, expr, env, ctx, depth);
+            run_implicit_calls(transfer, expr, env, ctx, depth);
             if let Expr::ObjectLit { id, fields, .. } = props.peel_ts() {
                 for (i, (name, val)) in fields.iter().enumerate() {
                     if !crate::lowering::hook_extractor::invoked_prop(true, name) {
@@ -2349,13 +2605,13 @@ fn exec_callbacks_depth<T: Transfer>(
             None
         }
         // Bare FnLit outside a call: never runs by itself — not descended.
-        // Everything else: generic child descent, then what an operator
-        // converting its operands runs (#360).
+        // Everything else: generic child descent, then what its implicit
+        // calls run (#360, #530).
         other => {
             other.for_each_child(&mut |c| {
                 exec_callbacks_depth(transfer, c, env, ctx, depth);
             });
-            run_conversions(transfer, other, env, ctx, depth);
+            run_implicit_calls(transfer, other, env, ctx, depth);
             None
         }
     }
@@ -2474,32 +2730,49 @@ fn call_root<D: AbstractDomain>(
     }
 }
 
-/// The construction body a `new` of `class` runs (#335), as a callee: the
-/// body the engine resolved for a class of the program's modules (`ctor`),
-/// or the [`CONSTRUCT_KEY`] member of a class value the heap places — a
-/// class written in a body, or inline. `None` for a class the analysis does
-/// not see.
+/// The value a `new` constructs, bound where its callee is no name.
+const NEW_CALLEE: &str = "new.callee";
+
+/// The bodies a `new` of `class` runs, as callees: the construction body
+/// the engine resolved for a class of the program's modules (`ctor`, #335);
+/// the [`CONSTRUCT_KEY`] member of a class value the heap places — a class
+/// written in a body, or inline; and the callee itself where it may be a
+/// constructor the heap places ([`CFG::constructs`](crate::ir::cfg::CFG)),
+/// whose body a `new` runs as a call (#530). Empty for a callee the analysis
+/// does not see.
 fn construction<D: AbstractDomain>(
     class: &Expr,
     ctor: Option<&Expr>,
     env: &AbstractEnv<D>,
     ctx: &AnalysisCtx<D>,
-) -> Option<Expr> {
+) -> Vec<Expr> {
     if let Some(body) = ctor {
-        return Some(body.clone());
+        return vec![body.clone()];
     }
-    let defines = match class.peel_ts() {
-        Expr::ObjectLit { fields, .. } => fields.iter().any(|(k, _)| k == CONSTRUCT_KEY),
-        other => ctx.resolve_locs(other, env).is_some_and(|sites| {
-            sites.ids.iter().any(|id| {
+    let (classes, functions) = match class.peel_ts() {
+        Expr::ObjectLit { fields, .. } => (fields.iter().any(|(k, _)| k == CONSTRUCT_KEY), false),
+        Expr::FnLit { body_cfg, .. } => (false, body_cfg.constructs),
+        other => ctx.resolve_locs(other, env).map_or((false, false), |sites| {
+            let class = |id: &ExprId| {
                 matches!(ctx.heap.get(*id), Some(HeapValue::Obj(o)) if o.named.contains_key(CONSTRUCT_KEY))
-            })
+            };
+            let function = |id: &ExprId| {
+                matches!(ctx.heap.get(*id), Some(HeapValue::Fn { body_cfg, .. }) if body_cfg.constructs)
+            };
+            (sites.ids.iter().any(class), sites.ids.iter().any(function))
         }),
     };
-    defines.then(|| Expr::FieldAccess {
-        obj: Box::new(class.clone()),
-        field: CONSTRUCT_KEY.to_string(),
-    })
+    let mut bodies = Vec::new();
+    if classes {
+        bodies.push(Expr::FieldAccess {
+            obj: Box::new(class.clone()),
+            field: CONSTRUCT_KEY.to_string(),
+        });
+    }
+    if functions {
+        bodies.push(class.clone());
+    }
+    bodies
 }
 
 /// `new X(…)` of a class the analysis does not see hands its arguments to a
@@ -2513,14 +2786,22 @@ fn exec_unseen_new<T: Transfer>(
     id: ExprId,
     args: &[Expr],
     on_this: bool,
+    callee_ran: bool,
     expr: &Expr,
     env: &AbstractEnv<T::Domain>,
     ctx: &mut AnalysisCtx<T::Domain>,
     depth: usize,
 ) -> Option<EnvVal<T::Domain>> {
+    let callee = match expr {
+        Expr::New { fn_, .. } if callee_ran => Some(fn_.as_ref()),
+        _ => None,
+    };
     expr.for_each_child(&mut |c| {
-        exec_callbacks_depth(transfer, c, env, ctx, depth);
+        if !callee.is_some_and(|f| std::ptr::eq(f, c)) {
+            exec_callbacks_depth(transfer, c, env, ctx, depth);
+        }
     });
+    run_implicit_calls(transfer, expr, env, ctx, depth);
     for (i, arg) in args.iter().enumerate() {
         escape_at(transfer, arg, env, ctx, Some((id, i)));
     }
@@ -3534,6 +3815,25 @@ pub(crate) fn callback_args<T: Transfer>(
     }
 }
 
+/// The env a function value handed to a callee runs in from `env`, the
+/// caller's. A literal is a closure the callee calls when it likes, after any
+/// later statement: it reads each name as a body resuming does
+/// ([`Heap::resume`], #531). A closure of the heap reads its captures.
+fn handed_env<'e, D: AbstractDomain>(
+    handed: &Expr,
+    env: &'e AbstractEnv<D>,
+    ctx: &AnalysisCtx<D>,
+) -> Cow<'e, AbstractEnv<D>> {
+    match handed.peel_ts() {
+        Expr::FnLit { .. } => {
+            let mut later = env.clone();
+            ctx.heap.resume(&mut later, &HashSet::new());
+            Cow::Owned(later)
+        }
+        _ => Cow::Borrowed(env),
+    }
+}
+
 /// Run a function value for its effects, as calling it does: a literal's body
 /// directly (an IIFE, `(() => setN(1))()`, #186), a name or a member chain
 /// (`api.tick()`, `t[1]()`, #216) through the heap closures it resolves to
@@ -3822,16 +4122,15 @@ fn exec_heap_fns<T: Transfer>(
 
 /// The parameters and body of `closure`, a heap `Fn`, and the env its body
 /// runs in when called from `env` in `component`, parameters not yet bound:
-/// each name the closure captured bound to what it captured — its value, its
-/// sites, its slot certificate. `None` when `closure` is no function.
+/// each name the closure captured bound to what it captured — every value
+/// the variable may hold while the closure lives ([`Heap::alloc_fn`], #531),
+/// its sites, its slot certificate. `None` when `closure` is no function.
 ///
 /// The scope is the closure's own (#326). Every free name of the body
 /// (nested functions' too) is a capture. The caller's env is the rest of the
 /// scope only for a closure of the calling component, whose every body is
-/// lexically inside the component's function: it holds the live bindings
-/// (#215) a closure called from this body reads, through its own captures,
-/// at the call, and its `useCallback` labels name this component's
-/// callbacks. A closure of another component starts from its captures
+/// lexically inside the component's function: its `useCallback` labels name
+/// this component's callbacks. A closure of another component starts from its captures
 /// alone: the caller's labels, mapped to the *calling* component, would
 /// resolve a parent's `setK` to a child's `setK`. What tells the two apart
 /// is the body's owner, not a name lookup. Either way a captured name is a
@@ -3855,44 +4154,22 @@ pub(crate) fn closure_env<D: AbstractDomain>(
     else {
         return None;
     };
-    // A closure captures variables (#215): called in the component that
-    // created it, a captured name is also what it holds at the call — the
-    // render's exit env, for a call in an effect or a handler, holds every
-    // assignment made after the creation.
-    let live: HashSet<&Symbol> = if *owner == component {
-        captured.keys().filter(|v| env.contains(v)).collect()
-    } else {
-        HashSet::new()
-    };
-    let mut sub_env = match *owner == component {
+    let own = *owner == component;
+    let mut sub_env = match own {
         true => env.clone(),
         false => AbstractEnv::new(),
     };
     for (var, val) in captured {
-        let mut val = D::from_state_value(val.clone());
-        let mut sites = captured_locs.get(var).cloned();
-        if live.contains(var) {
-            val = val.join(&env.lookup(var));
-            let at_call = env.lookup_env_val(var);
-            sites = Sites::join_opt(sites.as_ref(), at_call.as_ref().and_then(EnvVal::sites));
-        }
-        sub_env.bind_locs(var.clone(), sites);
-        sub_env.extend(var.clone(), val);
+        sub_env.bind_locs(var.clone(), captured_locs.get(var).cloned());
+        sub_env.extend(var.clone(), D::from_state_value(val.clone()));
         // The binding the body reads at the call is the caller's: its
         // `useCallback` labels are that binding's (#327).
-        if live.contains(var)
-            && let Some(labels) = env.callback_labels(var)
-        {
+        if own && let Some(labels) = env.callback_labels(var) {
             sub_env.bind_callbacks(var.clone(), labels.clone());
         }
     }
-    // The creation-time certificates, not the call site's: the body's `a` is
-    // the one it closed over — and, for a name the call also reads, only
-    // where both agree.
     for (var, &label) in captured_slots {
-        if !live.contains(var) || env.slot_label(var) == Some(label) {
-            sub_env.bind_slot(var.clone(), label);
-        }
+        sub_env.bind_slot(var.clone(), label);
     }
     Some((params.clone(), Arc::clone(body_cfg), sub_env))
 }

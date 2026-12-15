@@ -39,6 +39,12 @@ export function rng(seed) {
   return r;
 }
 
+/** The calls the language makes that a write may run in ([`implicitly`](./print.mjs)). */
+export const IMPLICIT = ["forof", "next", "spread", "pattern", "instanceof", "new", "static", "getter", "extends", "using"];
+
+/** The ways a closure created before a write runs after it ([`later`](./print.mjs)). */
+export const LATER = ["then", "microtask", "await", "generator", "call"];
+
 const num = (v) => ({ kind: "num", v });
 const v = (name) => ({ kind: "var", name });
 
@@ -132,6 +138,19 @@ function genComp(r, p, name, isApp) {
     const name = `el${comp.body.length}`;
     comp.body.push({ kind: "local", name, value: { kind: "index", obj: v(holder), idx } });
     env.reads.push({ e: v(name), type });
+  }
+  // A hook called here without its last argument, and with it through a
+  // route the analysis does not inline: an alias, `call`, `apply`, `bind`, a
+  // member of a table, a hook the component defines (#296).
+  if (r.chance(0.1)) {
+    let h = p.helpers.find((x) => x.kind === "kick");
+    if (!h) p.helpers.push((h = { kind: "kick", name: helperName(p, "useKick"), capped: r.chance(0.5) }));
+    comp.body.push({
+      kind: "kick",
+      hook: h.name,
+      on: genExpr(r, env, "bool", 1),
+      route: r.pick(["alias", "call", "apply", "bind", "table", "local"]),
+    });
   }
   if (r.chance(0.15) && env.writers.some((w) => w.kind === "setter")) {
     const target = r.pick(env.writers.filter((w) => w.kind === "setter"));
@@ -324,6 +343,11 @@ function genStmt(r, p, env, where, depth) {
     // A block that calls a function it declares below the call (#529).
     [depth > 0 && env.writers.length ? 1 : 0, "fnblock"],
     [depth > 0 && env.starts ? 3 : 0, "transition"],
+    // A local written by a call the language makes, read after it (#530).
+    [depth > 0 ? 1 : 0, "implicitlet"],
+    // A local a closure reads, written after the closure is created and
+    // before it runs (#531).
+    [depth > 0 ? 1 : 0, "laterlet"],
   ]);
   switch (choice) {
     case "write":
@@ -343,14 +367,24 @@ function genStmt(r, p, env, where, depth) {
       return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
     }
     case "trylet":
-    case "evallet": {
+    case "evallet":
+    case "implicitlet":
+    case "laterlet": {
       const type = r.pick(["num", "bool"]);
       const inner = binding(env, [["t", type]]);
       return {
         kind: choice,
+        ...(choice === "implicitlet" && { via: r.pick(IMPLICIT) }),
+        ...(choice === "laterlet" && { via: r.pick(LATER) }),
         init: genExpr(r, binding(env, [["t", type]], false), type, 1),
         value: genExpr(r, { ...inner, evaluated: choice === "evallet" }, type, 1),
-        cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
+        // The closure of a `laterlet` decides on `t`.
+        cond:
+          choice === "laterlet"
+            ? genExpr(r, { ...inner, reads: [{ e: v("t"), type }] }, "bool", 1)
+            : r.chance(0.3)
+              ? genExpr(r, inner, "bool", 1)
+              : null,
         body: genStmts(r, p, inner, where, r.int(1, 2), depth - 1),
       };
     }
@@ -425,6 +459,9 @@ function genWrite(r, p, env, where) {
     // Run by a direct `eval`, which may call any name of its scope (#501);
     // not an argument reading an import, which the compiler renames.
     [/"(name|fn)":"(absent|runNow|format)"/.test(JSON.stringify(arg)) ? 0 : 1, "eval"],
+    // Run by a call the language makes: an iteration, a `new`, a getter
+    // a spread reads... (#530).
+    [1, "implicit"],
   ]);
   if (wrap === "helper") {
     let h = p.helpers.find((x) => x.kind === "bump" && r.chance(0.5));
@@ -442,7 +479,8 @@ function genWrite(r, p, env, where) {
     s.via = h.name;
   }
   if (wrap === "and" || wrap === "ternary") s.cond = genExpr(r, env, "bool", 1);
-  if (wrap === "optarg") s.via = r.weighted([[4, "absent"], [2, "format"], ...maybeAbsent.map((x) => [2, x.name])]);
+  if (wrap === "implicit") s.via = r.pick(IMPLICIT);
+  if (wrap === "optarg") s.via =r.weighted([[4, "absent"], [2, "format"], ...maybeAbsent.map((x) => [2, x.name])]);
   // `on0?.(…)`, `runNow?.(() => …)`: an optional call whose callee is never
   // nullish here, or a callback prop the parent may leave undefined.
   if (w.kind === "propfn") s.optional = w.optional || r.chance(0.15);

@@ -348,6 +348,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         };
 
         let mut env = AbstractEnv::<StateValue>::new();

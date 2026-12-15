@@ -1509,6 +1509,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         };
 
         let setters = HashSet::from(["setX".to_string()]);
@@ -1564,6 +1565,7 @@ mod tests {
                 edge(2, 3, EdgeKind::IfTrue),
                 edge(2, 4, EdgeKind::IfFalse),
             ],
+            constructs: true,
         };
         let chosen = ExitDominance::of(&cfg(EdgeKind::RunChoice));
         assert!(!chosen.may_be_skipped(0));

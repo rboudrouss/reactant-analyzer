@@ -179,6 +179,7 @@ mod tests {
                     kind: EdgeKind::Back,
                 },
             ],
+            constructs: true,
         }
     }
 
@@ -313,6 +314,7 @@ mod tests {
                 to: 1,
                 kind: EdgeKind::Unconditional,
             }],
+            constructs: true,
         };
 
         let (exit_envs, _) = run(&cfg, AbstractEnv::bottom(), &StateStore::bottom(), &[]);
@@ -403,6 +405,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         };
 
         let (exit_envs, _) = run(&cfg, AbstractEnv::bottom(), &StateStore::bottom(), &[]);
@@ -502,6 +505,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         };
         let mut env = AbstractEnv::new();
         env.extend("r1".to_string(), StateValue::reference(Stability::Stable));
@@ -601,6 +605,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
         let mut env = AbstractEnv::new();
         env.extend("r1".to_string(), StateValue::reference(Stability::Stable));
@@ -717,6 +722,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
 
         let mut entry_env = AbstractEnv::bottom();
@@ -766,6 +772,7 @@ mod tests {
             entry: 0,
             blocks: map,
             edges,
+            constructs: true,
         }
     }
 
@@ -910,6 +917,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         };
 
         let mut entry_env = AbstractEnv::bottom();
@@ -944,6 +952,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         };
 
         let (_, state_out) = run(&cfg, AbstractEnv::bottom(), &StateStore::bottom(), &[]);
@@ -981,6 +990,7 @@ mod tests {
             entry: 0,
             blocks: updater_blocks,
             edges: vec![],
+            constructs: true,
         });
 
         let mut blocks = std::collections::BTreeMap::new();
@@ -1007,6 +1017,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         };
 
         let mut entry_env = AbstractEnv::bottom();

@@ -1554,6 +1554,7 @@ mod tests {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks,
             hook_provenance: vec![],

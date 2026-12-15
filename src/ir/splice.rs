@@ -62,6 +62,11 @@ pub struct Splice<'a> {
     pub args: &'a [Expr],
     pub bound_var: Option<&'a Var>,
     pub rename: &'a HashMap<Var, Var>,
+    /// Every call of the callee in the program is one the analysis splices
+    /// ([`crate::engine::HookRegistry::spliced_only`]): an argument this
+    /// call omits is `undefined` here, and no call it does not see binds the
+    /// formal to anything else (#296).
+    pub every_call_spliced: bool,
 }
 
 /// The first allocation site of an [`Expr::Arguments`] a body binds (a rest
@@ -171,12 +176,14 @@ pub fn splice_callee_into_cfg(
         args,
         bound_var,
         rename,
+        every_call_spliced,
     } = splice;
     // 1. Alpha-rename callee-bound variables (params + locals) to fresh names.
     let CFG {
         entry: callee_entry_orig,
         blocks: callee_block_map,
         edges: callee_edges,
+        constructs: _,
     } = rename_vars_cfg(callee, rename);
     let renamed_params: Vec<Var> = params.iter().map(|p| rename_one(rename, p)).collect();
 
@@ -236,6 +243,16 @@ pub fn splice_callee_into_cfg(
         })
         .collect();
     let bound = positional.len().min(renamed_params.len());
+    // A parameter no argument of this call reaches is `undefined`, which its
+    // default, if any, then replaces (#296); a call the analysis does not
+    // splice may bind it to anything, which leaves it unknown.
+    if every_call_spliced && !args.iter().any(|a| matches!(a.peel_ts(), Expr::Spread(_))) {
+        param_lets.extend(renamed_params[bound..].iter().map(|p| Stmt::Let {
+            var: p.clone(),
+            rhs: Expr::Lit(crate::ir::expr::Prim::Unit),
+            span: call_span,
+        }));
+    }
     let mut callee_block_map = callee_block_map;
     // A spliced call is a plain one (a utility, a hook, by name): it binds
     // no receiver, so the `this` the callee's preamble binds is ⊤ (#338),
@@ -723,6 +740,7 @@ pub fn rename_vars_cfg(cfg: CFG, ren: &HashMap<Var, Var>) -> CFG {
         entry: cfg.entry,
         blocks,
         edges: cfg.edges,
+        constructs: cfg.constructs,
     }
 }
 
@@ -1221,6 +1239,7 @@ fn subst_vars_cfg(cfg: CFG, subst: &HashMap<Var, Expr>) -> CFG {
         entry: cfg.entry,
         blocks,
         edges: cfg.edges,
+        constructs: cfg.constructs,
     }
 }
 
@@ -1256,6 +1275,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         }
     }
 
@@ -1297,6 +1317,48 @@ mod tests {
         assert!(!rename.contains_key("other"), "{rename:?}");
     }
 
+    /// A parameter no argument reaches is bound to `undefined`, a local of
+    /// the splice its default then replaces, not a free name (#296), when
+    /// every call of the callee is spliced; past a spread no position is
+    /// known, and a call no splice sees may pass it: it stays unbound.
+    #[test]
+    fn a_parameter_no_argument_reaches_is_undefined_when_every_call_is_spliced() {
+        let x = "x".to_string();
+        let params = ["a".to_string(), "b".to_string()];
+        let lets_of = |args: &[Expr], every_call_spliced: bool| {
+            let mut caller = caller(vec![let_("x", Expr::HookMarker(0, MarkerVal::Unknown))]);
+            splice_callee_into_cfg(
+                &mut caller,
+                0,
+                0,
+                Splice {
+                    callee: super::tests::caller(vec![]),
+                    params: &params,
+                    args,
+                    bound_var: Some(&x),
+                    rename: &HashMap::new(),
+                    every_call_spliced,
+                },
+            );
+            all_stmts(&caller)
+                .into_iter()
+                .filter_map(|s| match s {
+                    Stmt::Let { var, rhs, .. } if params.contains(var) => {
+                        Some(format!("{var} = {rhs:?}"))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let one = format!("a = {:?}", Expr::Lit(Prim::Int(1)));
+        assert_eq!(
+            lets_of(&[Expr::Lit(Prim::Int(1))], true),
+            vec![one.clone(), format!("b = {:?}", Expr::Lit(Prim::Unit))]
+        );
+        assert_eq!(lets_of(&[Expr::Lit(Prim::Int(1))], false), vec![one]);
+        assert!(lets_of(&[Expr::Spread(Box::new(Expr::Var("xs".into())))], true).is_empty());
+    }
+
     /// A callee whose entry block is missing is not spliceable — and bailing
     /// out used to happen *after* the caller had been split and its terminator
     /// replaced with `Unreachable`, dropping the post-call statements and the
@@ -1307,6 +1369,7 @@ mod tests {
             entry: 3, // no such block
             blocks: std::collections::BTreeMap::new(),
             edges: vec![],
+            constructs: true,
         };
         let x = "x".to_string();
         let mut caller = caller(vec![
@@ -1325,6 +1388,7 @@ mod tests {
                 args: &[],
                 bound_var: Some(&x),
                 rename: &HashMap::new(),
+                every_call_spliced: true,
             },
         );
 
@@ -1347,6 +1411,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let mut caller = caller(vec![let_("x", Expr::HookMarker(0, MarkerVal::Unknown))]);
         let before = format!("{caller:?}");
@@ -1361,6 +1426,7 @@ mod tests {
                 args: &[],
                 bound_var: None,
                 rename: &HashMap::new(),
+                every_call_spliced: true,
             },
         );
 
@@ -1381,6 +1447,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 7, &HashSet::new());
         let x = "x".to_string();
@@ -1395,6 +1462,7 @@ mod tests {
                 args: &[],
                 bound_var: Some(&x),
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         let stmts = all_stmts(&caller);
@@ -1430,6 +1498,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 3, &HashSet::new());
         assert_eq!(rename.get("x").map(String::as_str), Some("x#3"));
@@ -1460,6 +1529,7 @@ mod tests {
                 to: 1,
                 kind: EdgeKind::Unconditional,
             }],
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 1, &HashSet::new());
         let mut caller = caller(vec![Stmt::ExprStmt(
@@ -1477,6 +1547,7 @@ mod tests {
                 args: &[],
                 bound_var: None,
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         // 1 original block + 2 callee blocks + 1 join = original + 3.
@@ -1505,6 +1576,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let params = vec!["p".to_string()];
         let rename = callee_rename_map(&callee, &[], &params, 2, &HashSet::new());
@@ -1521,6 +1593,7 @@ mod tests {
                 args: &args,
                 bound_var: Some(&out),
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         let stmts = all_stmts(&caller);
@@ -1634,6 +1707,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges,
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 4, &HashSet::new());
         let temp = temp.to_string();
@@ -1650,6 +1724,7 @@ mod tests {
                 args: &[],
                 bound_var: Some(&temp),
                 rename: &rename,
+                every_call_spliced: true,
             },
         );
         assert!(caller.validate().is_ok(), "{:?}", caller.validate());
@@ -1861,6 +1936,7 @@ mod tests {
                 entry: 0,
                 blocks: inner_blocks,
                 edges: vec![],
+                constructs: true,
             }),
         };
         let renamed = rename_vars_expr(lambda, &ren);

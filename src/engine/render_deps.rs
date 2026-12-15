@@ -46,7 +46,7 @@ use crate::engine::{
 use crate::ir::{
     cfg::{CFG, Terminator},
     expr::{
-        Accessor, ElementOrigin, Expr, MarkerVal, Prim, SPREAD_KEY_PREFIX, SummaryValue,
+        Accessor, ElementOrigin, Expr, MarkerVal, Prim, SPREAD_KEY_PREFIX, SummaryValue, UnaryOp,
         accessor_of, mutation_receiver,
     },
     free_vars::{collect_used_vars, compute_free_vars},
@@ -91,8 +91,9 @@ pub enum Source {
     /// every component, which is what lets it be carried down the element
     /// tree untranslated.
     Module(Var),
-    /// A whole held hook result (`SummaryValue::Held`): a read of the store
-    /// slot, which moves only when a body writes it (ADR-046). Frame-free like
+    /// A held hook result, or a held member of a shaped one
+    /// (`SummaryValue::Held`): a read of the store slot, which moves only
+    /// when a body writes it (ADR-046, #296). Frame-free like
     /// `Module`; every reader but the trigger relation reads it as a source
     /// outside the model, as it reads `Hook`.
     Store,
@@ -543,6 +544,7 @@ pub fn render_deps(
         written: Default::default(),
         inline_hook: Default::default(),
         accessors: result.heap.defined(),
+        identities: &result.identity_exports,
     };
     let mut entry = Env::new();
     entry.insert(
@@ -642,6 +644,9 @@ struct Analyzer<'a> {
     inline_hook: std::cell::Cell<bool>,
     /// The member names some accessor of the program defines (#334).
     accessors: &'a AccessorNames,
+    /// The free names bound to a package's identity helper
+    /// ([`AnalysisResult::identity_exports`]).
+    identities: &'a HashSet<Var>,
 }
 
 struct Run {
@@ -889,7 +894,7 @@ impl<'a> Analyzer<'a> {
                     }
                     Stmt::ExprStmt(e, _) => {
                         self.collect(e, &env, &ctx);
-                        if root {
+                        if root && !destructures(e) {
                             let mut used = self.eval(e, &env).deps;
                             used.union_with(&p);
                             self.out.genuine.union_with(&used);
@@ -1023,39 +1028,75 @@ impl<'a> Analyzer<'a> {
                 // An opaque hook's result may be computed from its arguments,
                 // like any call's (`useContext(Ctx)` reads `Ctx`'s value).
                 Some(HookKind::Custom) | None => {
-                    // A held result reads the store, and moves with its
-                    // arguments too: an argument computed through an unknown
-                    // call may move it at every render (ADR-046).
                     let held = matches!(marker, MarkerVal::Summary(SummaryValue::Held));
                     // A closed context's read is its value, which its
                     // argument names (#28): no result of code unseen.
                     let read = matches!(marker, MarkerVal::Unknown) && self.seen.contains(l);
-                    let mut d = match (held, read) {
-                        (true, _) => Deps::one(Source::Store),
-                        (false, true) => Deps::default(),
-                        (false, false) => Deps::one(Source::Hook(*l)),
-                    };
+                    let mut args = Deps::default();
                     let mut kind = Kind::Unknown;
                     if let Some(HookEntry::Custom {
-                        args,
+                        args: values,
                         name,
                         import_source,
                         ..
                     }) = self.hooks.get(l)
                     {
-                        for a in args {
-                            d.union_with(&self.eval(a, env).deps.ungated());
+                        for a in values {
+                            args.union_with(&self.eval(a, env).deps.ungated());
                         }
                         kind = purity::hook_result(import_source.as_deref(), name);
                     }
+                    // A held value reads the store, and moves with the
+                    // hook's arguments too (ADR-046): with what a function
+                    // argument reads, which the hook may call as it renders
+                    // (SWR's key getter), and at every render when one is
+                    // computed through an unknown call.
+                    let store = || {
+                        let mut d = Deps::one(Source::Store);
+                        let mut a = args.clone();
+                        a.captured.clear();
+                        d.union_with(&a);
+                        d
+                    };
+                    if held {
+                        return DVal::of_kind(store(), kind);
+                    }
+                    let mut d = match read {
+                        true => Deps::default(),
+                        false => Deps::one(Source::Hook(*l)),
+                    };
+                    d.union_with(&args);
                     // The result moves through its own `Source::Hook` (#294);
                     // an argument computed through an unknown call adds
                     // nothing to that, and nothing to a function that only
                     // captures the result (#161).
-                    if !held {
-                        d.impure = false;
+                    d.impure = false;
+                    // A shaped result's held members are read where the dep
+                    // names them, as a whole held result is (#296); a member
+                    // promised the same at every render is computed from
+                    // nothing, as a setter is.
+                    let members: BTreeMap<Symbol, DVal> = match marker {
+                        MarkerVal::Summary(SummaryValue::Shape { members, .. }) => members
+                            .iter()
+                            .filter_map(|(k, v)| match v {
+                                SummaryValue::Held => Some((k.clone(), DVal::of(store()))),
+                                SummaryValue::StableRef
+                                | SummaryValue::StoreWriter { stable: true }
+                                | SummaryValue::Wrapper { stable: true } => {
+                                    Some((k.clone(), DVal::empty()))
+                                }
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => BTreeMap::new(),
+                    };
+                    DVal {
+                        shape: match members.is_empty() {
+                            true => Shape::None,
+                            false => Shape::Members(Arc::new(members)),
+                        },
+                        ..DVal::of_kind(d, kind)
                     }
-                    DVal::of_kind(d, kind)
                 }
                 _ => DVal::empty(),
             },
@@ -1105,6 +1146,13 @@ impl<'a> Analyzer<'a> {
                 let (a, i) = (self.eval(arr, env), self.eval(idx, env));
                 let kind = purity::element(a.kind, idx);
                 let constant = purity::constant_key(idx);
+                // A position a shaped value names, as a member is
+                // (`const [sp] = useSearchParams()`, #296).
+                if let (Shape::Members(m), Some(k)) = (&a.shape, constant.as_deref())
+                    && let Some(v) = m.get(k)
+                {
+                    return DVal { kind, ..v.clone() };
+                }
                 let key = purity::access(a.kind, constant.as_deref(), i.kind);
                 let mut d = self.computed(&a, key).deps;
                 d.union_with(&i.deps);
@@ -1123,6 +1171,16 @@ impl<'a> Analyzer<'a> {
             }
             // Entries of its operand, of no known kind.
             Expr::Spread(arg) => DVal::of(self.eval(arg, env).deps),
+            // A package's identity helper (`queryOptions(o)`) is its
+            // argument (#296).
+            Expr::Call { fn_, args, .. }
+                if matches!(fn_.peel_ts(), Expr::Var(v)
+                    if self.identities.contains(v) && !env.contains_key(v))
+                    && args.len() == 1
+                    && !matches!(args[0].peel_ts(), Expr::Spread(_)) =>
+            {
+                self.eval(&args[0], env)
+            }
             Expr::Call { fn_, args, .. } | Expr::New { fn_, args, .. } => {
                 let name = match fn_.peel_ts() {
                     Expr::Var(v) => Some(v.as_str()),
@@ -1442,6 +1500,20 @@ pub(crate) fn written_roots(params: &[Var], body: &CFG) -> HashSet<Var> {
     body.for_each_expr(&mut |e| exprs(e, &mut roots));
     roots.retain(|r| !bound.contains(r));
     roots
+}
+
+/// The iteration of an array pattern's source (#530), which is used where the
+/// names the pattern binds are. A `for…of` uses what it iterates: its body
+/// runs as many times as that has entries.
+fn destructures(e: &Expr) -> bool {
+    let Expr::UnaryOp {
+        op: UnaryOp::Iterate,
+        arg,
+    } = e
+    else {
+        return false;
+    };
+    !matches!(arg.as_ref(), Expr::Var(v) if v.starts_with(crate::ir::names::ITERATED))
 }
 
 /// The free variables a function body reaches only behind a test of its own

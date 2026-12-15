@@ -743,6 +743,12 @@ impl Extractor<'_, '_> {
                     // the call-site block stays recoverable from the CFG.
                     out.push(Stmt::ExprStmt(Expr::HookMarker(lbl, marker), stmt_span));
                 }
+                // The iteration of a `useState` pair, React's array, runs
+                // nothing of the program, and its temp is no longer bound.
+                Err(Expr::UnaryOp {
+                    op: UnaryOp::Iterate,
+                    arg,
+                }) if matches!(&*arg, Expr::Var(v) if self.state_temps.contains_key(v)) => {}
                 Err(expr) => {
                     let expr = self.stage_hooks(expr, stmt_span, out);
                     out.push(Stmt::ExprStmt(
@@ -1658,6 +1664,7 @@ fn blocks_cfg(blocks: Vec<(Vec<Stmt>, Terminator)>) -> CFG {
         entry: 0,
         blocks,
         edges,
+        constructs: true,
     }
 }
 

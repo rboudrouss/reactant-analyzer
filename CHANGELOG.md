@@ -118,6 +118,25 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   returns a new object, `useImperativeHandle` with no deps. A component whose only limit was one
   of them gets its passing checks back; `useSyncExternalStore` keeps an `analysis-limit` Info,
   since the program's writes of its store are not followed.
+- **A cache library's value moves when its store is written, not at any render** (#296): SWR's
+  `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`) and
+  TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`) are one
+  reference between two writes of the library store, as each library's source shows. An effect
+  that copies them into state (`useEffect(() => setSelected(data?.date), [data])`) is no longer
+  "may differ at any render", and its Warning goes; an effect that writes the store, or a key
+  computed from the state the effect writes, keeps it, through the store. Not held where the
+  value is computed anew at a render: an option the call may pass (`fallbackData`, `fallback`, a
+  `use` middleware; `select`, `placeholderData`), options the analysis cannot read (a spread, a
+  call, a prop), the whole result object, or any SWR value in a program that imports
+  `SWRConfig`. A held member of a summary read through a destructuring is read as held too
+  (react-router's `const [searchParams] = useSearchParams()`). Writers added so the store's
+  writes stay seen: SWR's `cache` and `useSWRMutation`'s `reset`; a TanStack client's caches and
+  default options, its cache writes under their method names off any receiver (a module's client),
+  `clear()` off a client no scope binds, and `new QueryClient()` itself. The options are read
+  through what the program says of them: a fetcher imported through barrels is a function of the
+  program, options a program helper builds are what it returns, TanStack's `queryOptions` and
+  `infiniteQueryOptions` return their argument, and a spread of a parameter's default or of a
+  literal holds what that literal holds.
 - **A call of a function the analysis runs hands it its arguments, and no other
   code** (#485): `1 + make(setN)`, `useMemo(() => merge(inProps), …)`, a
   closure's call, `new K(setN)`, a call of a `useCallback`'s value. Every
@@ -504,6 +523,36 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   handler (#496).
 - A setter called at the inlining depth cap was reported as a limit (`callback inlining reached
   the depth cap`), though nothing is left out there (#496).
+- A closure read the variables it captures as they were when it was created: an assignment made
+  after that (`.then(() => { if (go) setN(…) }); go = true;`) was lost to a callback, the rest of
+  an `async` function after an `await`, a generator's body and its code after a `yield`, a
+  closure handed to a child, and a closure reading a local its function declares after it, so
+  their loops went unreported. A closure now holds its variables: it reads each as it was at its
+  creation or as any later assignment, by whatever body, left it, and a test made before an
+  `await` or a `yield` no longer holds after it (#531).
+- Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
+  a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
+  an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's
+  `static {}` block and a parent given by an expression (`extends make()`). Each runs where the
+  operation stands, with its operand as `this`: a `for…of` steps its iterator before each
+  iteration, and a `using` disposes of its value where control leaves the block, by its end, a
+  `break`, a `continue`, a `return` or a throw (#530).
+- A parameter of an inlined hook that no argument reaches was left unbound, so its default
+  (`function useItems({ opts } = {})`) read as an assignment of a free name: a value computed
+  from it read as one that may differ at any render. It is `undefined` now, which its default
+  then replaces, as in JavaScript, when every read of the hook in the program is a call the
+  analysis inlines; a hook read otherwise (an alias, `call`, `apply`, `bind`, a member, an
+  argument, a call in a body no inlining runs, a recursion) keeps the parameter unknown, since a
+  call the analysis does not see may pass it (#296).
+- A tagged template called its tag with the `${…}` values from the first position on, as if
+  there were no strings array: the array now comes first, each value at its own position
+  (#296).
+- A store writer reached otherwise than by its own name wrote nothing: `mutate` handed to a child
+  as a prop, a closure `() => router.push(…)` a child's effect or mount runs, a writer a custom
+  hook returns under another name, held by a ref, an object or a context value. A store writer
+  is now a value, a setter of the store slot: wherever the value goes, a call of it is a write
+  of the store where the call runs, as a state setter's is, and one handed to code the analysis
+  does not follow is that hand-over, at the setter's level. A loop through it is a Warning (#508).
 - A function declaration was bound where its statement stands, not from the start of its scope: a
   call, a deps entry or a handler naming it earlier found nothing, and one written after a `return`
   was never bound at all (`bump(); return <i />; function bump() { setN(n + 1) }`), so their
@@ -529,6 +578,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   string: the code it runs could call a setter or assign a local (`eval("y = 2")`) with nothing
   reported. Every binding of the function bodies around it is now handed over at the call, and
   each that is not a `const` may hold any value after it (#501).
+- A direct `eval` read none of its module's top-level names or imports: a component it may reach
+  was read as mounted only by the elements the analysis places, and a hook it may reach as called
+  only where its name is. It now reads every one of them, as any other read of a definition does
+  (#501, #296).
 - A TypeScript wrapper hid what it wraps from some readers: a hook called through `as`
   (`(useState as any)(0)`, `(React as any).useEffect(…)`, `(useContext as any)(Ctx)`), through
   `<T>x` or as `(useH<T>)()` was no hook call, and a write through one (`(y as any) = 2`,

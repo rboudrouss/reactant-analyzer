@@ -1102,10 +1102,12 @@ pub fn analyze_lowered(
     config.class_registry =
         FunctionRegistry::from_functions_and_imports(lowered.classes, lowered.class_imports);
     let re_exports = lowered.module_table.re_export_graph();
-    let registry = ComponentRegistry::from_components(lowered.components)
+    let hook_registry = HookRegistry::from_hooks(lowered.hooks)
         .with_re_exports(re_exports.clone())
+        .with_spliced_calls(&lowered.module_table, &lowered.components);
+    let registry = ComponentRegistry::from_components(lowered.components)
+        .with_re_exports(re_exports)
         .with_package_aliases(lowered.module_table.package_aliases());
-    let hook_registry = HookRegistry::from_hooks(lowered.hooks).with_re_exports(re_exports);
     let foreign = &config.assumptions.foreign_realm_files;
     let accessors = lowered.module_table.accessor_names(&|file| {
         crate::project::glob::path_matches_any(foreign, &config.project_root, file)

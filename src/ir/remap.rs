@@ -392,6 +392,7 @@ pub fn remap_cfg(cfg: CFG, off: Offsets) -> CFG {
         entry: cfg.entry,
         blocks,
         edges: cfg.edges,
+        constructs: cfg.constructs,
     }
 }
 
