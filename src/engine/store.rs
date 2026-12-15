@@ -1,16 +1,19 @@
-//! The store (#298, ADR-046): every library store and the URL together are
-//! one program-wide pseudo-slot, [`STORE_SLOT`], owned by
-//! [`ComponentId::STORE`] — a slot no component of the program owns. A
+//! The store (#298, ADR-046, ADR-051): the library stores and the URL are
+//! program-wide pseudo-slots, one cell per store the registry names
+//! ([`StoreCells`]: the URL, SWR's cache, TanStack Query's client), owned by
+//! [`ComponentId::STORE`] — slots no component of the program owns. A
 //! [`SummaryValue::Held`] hook result, or such a member of a shaped one,
-//! reads it (`render_deps::Source::Store`, a versioned trigger row); a call
-//! that writes it is a may-write row of the slot-writer relation with
-//! `owner: Some(ComponentId::STORE)` (`setters::collect_slot_writers`), a
-//! foreign write the graph never kills.
+//! reads its cells (`render_deps::Source::Store`, a versioned trigger row
+//! each); a call that writes one is a may-write row of the slot-writer
+//! relation with `owner: Some(ComponentId::STORE)`
+//! (`setters::collect_slot_writers`), a foreign write the graph never kills.
+//! A write of a cell moves the others the library's code may reach through
+//! code of the program the analysis does not place ([`moved_by`]).
 //!
 //! A store writer is first a value: a [`SummaryValue::StoreWriter`] is a
-//! setter of `STORE_SLOT` in the domain, which the heap carries wherever it
+//! setter of its cells in the domain, which the heap carries wherever it
 //! goes, so a call of it is the store's write where the call runs, as a
-//! state setter's is (#508); the writer walk turns a site on that slot into
+//! state setter's is (#508); the writer walk turns a site on a cell into
 //! the store's row. The forms decided here are the spellings no summary
 //! names, and what the convergence proof's veto reads: a writer read off a
 //! shaped hook result or a method off one, through the bindings and the
@@ -18,7 +21,7 @@
 //! history, navigation or location method that changes the URL, under
 //! `window` or `document` too; a TanStack Query client's writing method
 //! under its name; a write of a `location` member; a `<Navigate/>` /
-//! `<Redirect/>` element. A call the analysis cannot see into is assumed not
+//! `<Redirect/>` element; such a form writes every cell. A call the analysis cannot see into is assumed not
 //! to write the store, the assumption the convergence proof already made of
 //! it (#161, `docs/limitations.md`).
 //!
@@ -34,13 +37,61 @@ use crate::ir::{
     ComponentId, QualifiedSlot,
     bindings::local_bindings,
     cfg::CFG,
-    expr::{Expr, MarkerVal, Prim, SummaryValue, members_after_last_spread},
+    expr::{Expr, MarkerVal, Prim, StoreCells, SummaryValue, members_after_last_spread},
     stmt::{MemberKey, Stmt},
     types::Var,
 };
 
-/// The store: one slot for every library store and the URL.
-pub const STORE_SLOT: QualifiedSlot = (ComponentId::STORE, 0);
+/// Is `slot` a cell of the store (#539)?
+pub fn is_cell(slot: QualifiedSlot) -> bool {
+    slot.0 == ComponentId::STORE
+}
+
+/// The slots of the cells `cells`.
+pub fn cell_slots(cells: StoreCells) -> impl Iterator<Item = QualifiedSlot> {
+    cells.labels().map(|l| (ComponentId::STORE, l))
+}
+
+/// What a write of `cells` may move, in a program whose module scope is
+/// `modules` (#539): its own cells, and every cell when the library runs
+/// program code the analysis does not place on that write.
+///
+/// - A navigation remounts what the router renders under another route
+///   (next 15.5.8 `client/components/layout-router.js:410-524`, a segment's
+///   subtree keyed by its state key) and runs the program's instrumentation
+///   hook (`app-router-instance.js:211-214`); the pages router runs the
+///   page's `getInitialProps` (`shared/lib/router/router.js:1320`);
+///   react-router runs the route's loader or action (7.15.0
+///   `dist/development/chunk-AM3XM4LS.js:1998`, `:4997`).
+/// - A TanStack client runs its caches' callbacks on every fetch and
+///   mutation (query-core 5.99.0 `build/modern/query.js:290-316`,
+///   `mutation.js:116-169`), handed to its constructor with its default
+///   options (`queryClient.js:26-29`), which the program may build at module
+///   scope.
+/// - SWR runs the callbacks of the configuration `SWRConfig` provides
+///   (2.4.2 `dist/_internal/config-context-12s-fLme8m6q.mjs:535-571`, merged
+///   into each hook's at `dist/_internal/index.mjs:82`, `onSuccess` called at
+///   `dist/index/index.mjs:467`). A hook's own options are walked where the
+///   hook is called, as the arguments of a left hook are.
+pub fn moved_by(cells: StoreCells, modules: &crate::engine::ModuleScope) -> StoreCells {
+    let unplaced = cells.intersects(StoreCells::URL.union(StoreCells::QUERY))
+        || (cells.intersects(StoreCells::SWR) && modules.reaches_export("swr", "SWRConfig"));
+    match unplaced {
+        true => StoreCells::ALL,
+        false => cells,
+    }
+}
+
+/// `v` with the cells of every writer it holds read through [`moved_by`].
+pub fn linked(v: &SummaryValue, modules: &crate::engine::ModuleScope) -> SummaryValue {
+    match v {
+        SummaryValue::StoreWriter { stable, cells } => SummaryValue::StoreWriter {
+            stable: *stable,
+            cells: moved_by(*cells, modules),
+        },
+        other => other.clone(),
+    }
+}
 
 /// How wide the syntactic forms are read (module doc).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,11 +182,17 @@ fn first_member(e: &Expr) -> Option<&str> {
     }
 }
 
-/// Does calling `fn_` write the store?
-pub(crate) fn call_writes<'e>(fn_: &'e Expr, bound: Bound<'e, '_>, forms: Forms) -> bool {
-    if mover(fn_, bound, 8) {
-        return true;
+/// The cells calling `fn_` writes: those of the summaries' writers it may
+/// be, and every cell when it is a form no summary places (#539).
+pub(crate) fn call_writes<'e>(fn_: &'e Expr, bound: Bound<'e, '_>, forms: Forms) -> StoreCells {
+    match form_writes(fn_, bound, forms) {
+        true => StoreCells::ALL,
+        false => mover(fn_, bound, 8),
     }
+}
+
+/// Is `fn_` one of the spellings of a store write no summary places?
+fn form_writes<'e>(fn_: &'e Expr, bound: Bound<'e, '_>, forms: Forms) -> bool {
     match fn_.peel_ts() {
         Expr::Var(v) => BARE.contains(&v.as_str()),
         Expr::FieldAccess { obj, field } => {
@@ -176,36 +233,52 @@ pub(crate) fn member_write_writes(obj: &Expr, key: &MemberKey, forms: Forms) -> 
 /// too: a method called off a writer writes what it does (SWR's
 /// `cache.set`), and so is a member an object literal holds one under (a
 /// custom hook's `return { data, mutate }`).
-pub(crate) fn mover<'e>(e: &'e Expr, bound: Bound<'e, '_>, depth: usize) -> bool {
+pub(crate) fn mover<'e>(e: &'e Expr, bound: Bound<'e, '_>, depth: usize) -> StoreCells {
     if depth == 0 {
-        return false;
+        return StoreCells::NONE;
     }
-    resolved(e, bound).into_iter().any(|t| match t {
-        Expr::HookMarker(_, MarkerVal::Summary(sv)) | Expr::SummaryVal(sv) => {
-            matches!(sv, SummaryValue::StoreWriter { .. })
-        }
-        Expr::FieldAccess { obj, field } => member_moves(obj, field, bound, depth - 1),
-        Expr::IndexAccess { arr, idx } => matches!(idx.peel_ts(), Expr::Lit(Prim::Int(i))
-            if member_moves(arr, &i.to_string(), bound, depth - 1)),
-        _ => false,
-    })
+    resolved(e, bound)
+        .into_iter()
+        .map(|t| match t {
+            Expr::HookMarker(_, MarkerVal::Summary(sv)) | Expr::SummaryVal(sv) => writes(sv),
+            Expr::FieldAccess { obj, field } => member_moves(obj, field, bound, depth - 1),
+            Expr::IndexAccess { arr, idx } => match idx.peel_ts() {
+                Expr::Lit(Prim::Int(i)) => member_moves(arr, &i.to_string(), bound, depth - 1),
+                _ => StoreCells::NONE,
+            },
+            _ => StoreCells::NONE,
+        })
+        .fold(StoreCells::NONE, StoreCells::union)
 }
 
-/// Is member `field` of `obj` a mover: a writer member of a shaped hook
-/// result, a method of a writer, a writer an object literal holds there
-/// after the last entry that may write any member?
-fn member_moves<'e>(obj: &'e Expr, field: &str, bound: Bound<'e, '_>, depth: usize) -> bool {
-    resolved(obj, bound).into_iter().any(|t| match t {
-        Expr::HookMarker(_, MarkerVal::Summary(SummaryValue::Shape { members, .. })) => members
-            .iter()
-            .any(|(k, v)| k == field && matches!(v, SummaryValue::StoreWriter { .. })),
-        Expr::ObjectLit { fields, .. } => members_after_last_spread(fields)
-            .iter()
-            .rev()
-            .find(|(k, _)| k == field)
-            .is_some_and(|(_, v)| mover(v, bound, depth)),
-        other => mover(other, bound, depth),
-    })
+/// The cells a call of the summary value `sv` writes.
+fn writes(sv: &SummaryValue) -> StoreCells {
+    match sv {
+        SummaryValue::StoreWriter { cells, .. } => *cells,
+        _ => StoreCells::NONE,
+    }
+}
+
+/// The cells member `field` of `obj` writes as a mover: a writer member of
+/// a shaped hook result, a method of a writer, a writer an object literal
+/// holds there after the last entry that may write any member.
+fn member_moves<'e>(obj: &'e Expr, field: &str, bound: Bound<'e, '_>, depth: usize) -> StoreCells {
+    resolved(obj, bound)
+        .into_iter()
+        .map(|t| match t {
+            Expr::HookMarker(_, MarkerVal::Summary(SummaryValue::Shape { members, .. })) => members
+                .iter()
+                .filter(|(k, _)| k == field)
+                .map(|(_, v)| writes(v))
+                .fold(StoreCells::NONE, StoreCells::union),
+            Expr::ObjectLit { fields, .. } => members_after_last_spread(fields)
+                .iter()
+                .rev()
+                .find(|(k, _)| k == field)
+                .map_or(StoreCells::NONE, |(_, v)| mover(v, bound, depth)),
+            other => mover(other, bound, depth),
+        })
+        .fold(StoreCells::NONE, StoreCells::union)
 }
 
 /// What `e` may be once its names are followed through the bindings, as far
@@ -284,7 +357,7 @@ pub(crate) fn body_writes<'e>(body: &'e CFG, render: &HashMap<&'e str, Vec<&'e E
     ) -> bool {
         match e {
             Expr::Call { fn_, .. } | Expr::New { fn_, .. }
-                if call_writes(fn_, bound, Forms::Veto) =>
+                if !call_writes(fn_, bound, Forms::Veto).is_empty() =>
             {
                 return true;
             }

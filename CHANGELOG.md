@@ -109,6 +109,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **The library store is a cell per library** (#539, ADR-051): the URL, SWR's cache and
+  TanStack Query's client. A write of SWR's cache no longer moves a router's or TanStack's
+  values unless code the write runs reaches them (a callback of the hook, a render of a
+  component that reads the cache); a navigation and a TanStack client's writes still move every
+  cell, since they run program code the analysis does not place.
 - **A ref holds what the program writes into it** (#551). A member read through `useRef`'s object
   was also read as possibly anything, so `ref.current.look()` was reported as a possible call of
   every other function the object holds, a handle's `open()` included. A ref the program alone

@@ -240,10 +240,11 @@ pub struct AnalysisResult<D: AbstractDomain> {
     /// rule can tell a direct `useLayoutEffect` call from one reached through
     /// a wrapper. Empty for hand-built IR.
     pub hook_provenance: Vec<crate::ir::hooks::HookProvenance>,
-    /// The render calls a library hook that subscribes the component to the
-    /// store (ADR-046, [`crate::registry::HookSummary::reads_store`]): a
-    /// write of the store re-renders it.
-    pub reads_store: bool,
+    /// The cells of the store a library hook the render calls subscribes the
+    /// component to (ADR-046, #539,
+    /// [`crate::registry::HookSummary::reads_store`]): a write of one
+    /// re-renders it.
+    pub reads_store: crate::ir::expr::StoreCells,
     /// The package imports the component's code reads that a summary names
     /// a store writer (`import { mutate } from "swr"`), each bound to that
     /// summary: the outermost scope a mover's name is resolved in.

@@ -40,9 +40,9 @@ impl ComponentId {
     /// to the name the IR carries.
     pub const SYNTHETIC: ComponentId = ComponentId(u32::MAX);
 
-    /// The owner of the store slot (`engine::store::STORE_SLOT`, ADR-046):
-    /// every library store and the URL, which no component of the program
-    /// owns. A table never interns it, so it names no component, and a row
+    /// The owner of the store's cells (`engine::store::cell_slots`, ADR-046,
+    /// ADR-051): the library stores and the URL, which no component of the
+    /// program owns. A table never interns it, so it names no component, and a row
     /// it owns is a foreign write wherever it sits.
     pub const STORE: ComponentId = ComponentId(u32::MAX - 1);
 

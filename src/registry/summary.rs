@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::domains::{AbstractDomain, StateValue};
-use crate::ir::expr::SummaryValue;
+use crate::ir::expr::{StoreCells, SummaryValue};
 
 // ── HookSummary trait ─────────────────────────────────────────────────────────
 
@@ -32,26 +32,27 @@ pub trait HookSummary: Send + Sync {
 
     /// The result is ⊤ and moves only on an event the automatic re-render
     /// loop cannot raise — navigation, for a router hook — so a guard over
-    /// it holds still across that loop (#161). Read before
+    /// it holds still across that loop (#161): a write of these cells of
+    /// the store (#539), none when the result is not held. Read before
     /// [`Self::members`] and [`Self::summarize`].
-    fn held_across_updates(&self) -> bool {
-        false
+    fn held_across_updates(&self) -> StoreCells {
+        StoreCells::NONE
     }
 
     /// The result is a function whose call writes the store (ADR-046), a
     /// navigation (`useNavigate()`): a call through it inside a body the loop
     /// can run moves everything the URL decides (#161). `Some` holds the
-    /// result's identity claim ([`SummaryValue::StoreWriter`]). Read before
-    /// [`Self::members`] and [`Self::summarize`].
-    fn writer(&self) -> Option<bool> {
+    /// result's [`SummaryValue::StoreWriter`]. Read before [`Self::members`]
+    /// and [`Self::summarize`].
+    fn writer(&self) -> Option<SummaryValue> {
         None
     }
 
-    /// The hook subscribes its component to the store (ADR-046): a write of
-    /// the store re-renders the component, which hands its children new
-    /// props, whatever its result reads as.
-    fn reads_store(&self) -> bool {
-        false
+    /// The cells of the store the hook subscribes its component to
+    /// (ADR-046, #539): a write of one re-renders the component, which hands
+    /// its children new props, whatever its result reads as.
+    fn reads_store(&self) -> StoreCells {
+        StoreCells::NONE
     }
 
     /// The options a call may pass that make a held member of the result
@@ -153,11 +154,14 @@ impl SummaryRegistry {
             "usePathname",
             "useSelectedLayoutSegment",
         ] {
-            r.register_for_package("next/navigation", Box::new(HeldSummary(name)));
+            r.register_for_package(
+                "next/navigation",
+                Box::new(HeldSummary(name, StoreCells::URL)),
+            );
         }
         for pkg in ["react-router-dom", "react-router"] {
             for name in ["useParams", "useLocation", "useMatch"] {
-                r.register_for_package(pkg, Box::new(HeldSummary(name)));
+                r.register_for_package(pkg, Box::new(HeldSummary(name, StoreCells::URL)));
             }
             // `[searchParams, setSearchParams]`: the value moves on navigation
             // only, and the setter is how a body navigates.
@@ -167,7 +171,7 @@ impl SummaryRegistry {
             );
             // Identity unpromised: react-router's `navigate` changes with the
             // location outside a data router.
-            r.register_for_package(pkg, Box::new(WriterSummary("useNavigate", false)));
+            r.register_for_package(pkg, Box::new(WriterSummary("useNavigate", URL_WRITER)));
         }
 
         // Per-member contracts (#94). Registering the *shape* is what lets a
@@ -224,15 +228,11 @@ impl SummaryRegistry {
         // The package's own `mutate` is the default cache's
         // `internalMutate` bound to it (`config-context…mjs:398`, `:488`,
         // exported from `dist/index/index.mjs:4`).
-        r.register_export("swr", "mutate", SummaryValue::StoreWriter { stable: true });
+        r.register_export("swr", "mutate", SWR_STABLE_WRITER);
         // The internal entry hands out the same default cache and its
         // `mutate` (`dist/_internal/index.mjs:2`, `:123`).
-        r.register_export(
-            "swr/_internal",
-            "mutate",
-            SummaryValue::StoreWriter { stable: true },
-        );
-        r.register_export("swr/_internal", "cache", WRITER);
+        r.register_export("swr/_internal", "mutate", SWR_STABLE_WRITER);
+        r.register_export("swr/_internal", "cache", SWR_WRITER);
         r.register_for_package(
             "@tanstack/react-query",
             Box::new(ShapeSummary("useQueryClient", TANSTACK_CLIENT_MEMBERS)),
@@ -241,7 +241,7 @@ impl SummaryRegistry {
         // query of its provider reads, its default options included
         // (query-core 5.99.0 `build/modern/queryClient.js:26-33`, `:256-296`).
         for pkg in ["@tanstack/react-query", "@tanstack/query-core"] {
-            r.register_export(pkg, "QueryClient", WRITER);
+            r.register_export(pkg, "QueryClient", QUERY_WRITER);
         }
         // The options helpers return what they are given (react-query
         // 5.99.0 `build/modern/queryOptions.js:2-4`,
@@ -298,23 +298,24 @@ impl SummaryRegistry {
         // only that the hook is *known*, which is what separates a deliberate
         // imprecision from `analysis-limit/unknown-hook`.
         r.register_many_for_package("use-debounce", USE_DEBOUNCE_HOOKS);
-        for (pkg, hooks) in STORE_HOOKS {
+        for (pkg, cells, hooks) in STORE_HOOKS {
             for &hook in *hooks {
-                r.subscribe(pkg, hook);
+                r.subscribe(pkg, hook, *cells);
             }
         }
         r
     }
 
     /// Mark the registered hook `name` of `package` as subscribing its
-    /// component to the store ([`HookSummary::reads_store`]).
-    fn subscribe(&mut self, package: &str, name: &str) {
+    /// component to the `cells` of the store ([`HookSummary::reads_store`]).
+    fn subscribe(&mut self, package: &str, name: &str, cells: StoreCells) {
         let key = (Some(package.to_string()), name.to_string());
         let inner = self
             .summaries
             .remove(&key)
             .expect("a store hook is registered before it subscribes");
-        self.summaries.insert(key, Box::new(Subscribed(inner)));
+        self.summaries
+            .insert(key, Box::new(Subscribed(inner, cells)));
     }
 
     /// Register a hook summary scoped to a specific NPM package.
@@ -376,34 +377,34 @@ impl HookSummary for TopSummary {
     // summarize returns Top via default
 }
 
-/// A hook whose return is ⊤ and moves only on navigation (#161).
-struct HeldSummary(&'static str);
+/// A hook whose return is ⊤ and moves only on a write of its cells (#161).
+struct HeldSummary(&'static str, StoreCells);
 
 impl HookSummary for HeldSummary {
     fn name(&self) -> &str {
         self.0
     }
-    fn held_across_updates(&self) -> bool {
-        true
+    fn held_across_updates(&self) -> StoreCells {
+        self.1
     }
 }
 
-/// A hook whose return is a function whose call writes the store (#161),
-/// with its identity claim.
-struct WriterSummary(&'static str, bool);
+/// A hook whose return is a function whose call writes the store (#161):
+/// that [`SummaryValue::StoreWriter`].
+struct WriterSummary(&'static str, SummaryValue);
 
 impl HookSummary for WriterSummary {
     fn name(&self) -> &str {
         self.0
     }
-    fn writer(&self) -> Option<bool> {
-        Some(self.1)
+    fn writer(&self) -> Option<SummaryValue> {
+        Some(self.1.clone())
     }
 }
 
-/// A hook that subscribes its component to the store, read as `inner` says
-/// otherwise.
-struct Subscribed(Box<dyn HookSummary>);
+/// A hook that subscribes its component to cells of the store, read as
+/// `inner` says otherwise.
+struct Subscribed(Box<dyn HookSummary>, StoreCells);
 
 impl HookSummary for Subscribed {
     fn name(&self) -> &str {
@@ -415,14 +416,14 @@ impl HookSummary for Subscribed {
     fn members(&self) -> &'static [(&'static str, SummaryValue)] {
         self.0.members()
     }
-    fn held_across_updates(&self) -> bool {
+    fn held_across_updates(&self) -> StoreCells {
         self.0.held_across_updates()
     }
-    fn writer(&self) -> Option<bool> {
+    fn writer(&self) -> Option<SummaryValue> {
         self.0.writer()
     }
-    fn reads_store(&self) -> bool {
-        true
+    fn reads_store(&self) -> StoreCells {
+        self.1
     }
     fn unholding_options(&self) -> Option<Unholding> {
         self.0.unholding_options()
@@ -543,13 +544,24 @@ const REACT_HOOK_FORM_MEMBERS: &[(&str, SummaryValue)] = &[
 /// The methods that change the URL are navigators (#161): stable too, and a
 /// call through one moves everything the URL decides.
 const NEXT_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("push", SummaryValue::StoreWriter { stable: true }),
-    ("replace", SummaryValue::StoreWriter { stable: true }),
+    ("push", URL_STABLE_WRITER),
+    ("replace", URL_STABLE_WRITER),
     ("refresh", SummaryValue::StableRef),
     ("prefetch", SummaryValue::StableRef),
-    ("back", SummaryValue::StoreWriter { stable: true }),
-    ("forward", SummaryValue::StoreWriter { stable: true }),
+    ("back", URL_STABLE_WRITER),
+    ("forward", URL_STABLE_WRITER),
 ];
+
+/// A navigation: a write of the URL (#539), whose identity is not claimed.
+const URL_WRITER: SummaryValue = SummaryValue::StoreWriter {
+    stable: false,
+    cells: StoreCells::URL,
+};
+/// A navigation through a function the library promises stable.
+const URL_STABLE_WRITER: SummaryValue = SummaryValue::StoreWriter {
+    stable: true,
+    cells: StoreCells::URL,
+};
 
 /// The Pages Router's `useRouter()` (`next/router`, `next/compat/router`).
 /// Its methods are new closures on every router snapshot:
@@ -563,16 +575,13 @@ const NEXT_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
 /// gave them before the two routers were told apart, so nothing it found is
 /// lost.
 const NEXT_PAGES_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("push", SummaryValue::StoreWriter { stable: false }),
-    ("replace", SummaryValue::StoreWriter { stable: false }),
-    ("reload", SummaryValue::StoreWriter { stable: false }),
-    ("back", SummaryValue::StoreWriter { stable: false }),
-    ("prefetch", SummaryValue::StoreWriter { stable: false }),
-    (
-        "beforePopState",
-        SummaryValue::StoreWriter { stable: false },
-    ),
-    ("forward", SummaryValue::StoreWriter { stable: true }),
+    ("push", URL_WRITER),
+    ("replace", URL_WRITER),
+    ("reload", URL_WRITER),
+    ("back", URL_WRITER),
+    ("prefetch", URL_WRITER),
+    ("beforePopState", URL_WRITER),
+    ("forward", URL_STABLE_WRITER),
     ("refresh", SummaryValue::StableRef),
 ];
 
@@ -580,9 +589,9 @@ const NEXT_PAGES_ROUTER_MEMBERS: &[(&str, SummaryValue)] = &[
 /// tuple contract keyed by position like jotai's (#37): the value moves on
 /// navigation only, the setter navigates (#161).
 const REACT_ROUTER_SEARCH_PARAMS: &[(&str, SummaryValue)] = &[
-    ("0", SummaryValue::Held),
+    ("0", SummaryValue::Held(StoreCells::URL)),
     // Memoized on the current params: no identity promised.
-    ("1", SummaryValue::StoreWriter { stable: false }),
+    ("1", URL_WRITER),
 ];
 
 /// `@mantine/form`'s `useForm()`. One entry, and it is a timing claim, not a
@@ -633,10 +642,23 @@ const JOTAI_ATOM_MEMBERS: &[(&str, SummaryValue)] = &[("1", SummaryValue::Stable
 /// `:302-358`, `:414-421`); with no value it revalidates the key
 /// (`:277-280`).
 const SWR_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("data", SummaryValue::Held),
-    ("error", SummaryValue::Held),
-    ("mutate", SummaryValue::StoreWriter { stable: true }),
+    ("data", SWR_HELD),
+    ("error", SWR_HELD),
+    ("mutate", SWR_STABLE_WRITER),
 ];
+
+/// A member of SWR's cache entry: held until the cache is written.
+const SWR_HELD: SummaryValue = SummaryValue::Held(StoreCells::SWR);
+/// A writer of SWR's cache whose identity is not claimed.
+const SWR_WRITER: SummaryValue = SummaryValue::StoreWriter {
+    stable: false,
+    cells: StoreCells::SWR,
+};
+/// A writer of SWR's cache the library promises stable.
+const SWR_STABLE_WRITER: SummaryValue = SummaryValue::StoreWriter {
+    stable: true,
+    cells: StoreCells::SWR,
+};
 
 /// The options that make SWR's `data` computed at a render: the fallback
 /// returned while the entry is empty, inline or from the configuration
@@ -655,24 +677,18 @@ const SWR_UNHOLDING: Unholding = Unholding {
 /// (`dist/_internal/config-context-12s-fLme8m6q.mjs:398`), and `cache` is
 /// the provider itself, whose `set` and `delete` change what every hook of
 /// a key reads at its next render (`:414-421`).
-const SWR_CONFIG_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("mutate", SummaryValue::StoreWriter { stable: true }),
-    ("cache", WRITER),
-];
-
-/// A store writer whose identity is not claimed: the member read ⊤ before it
-/// was named a writer.
-const WRITER: SummaryValue = SummaryValue::StoreWriter { stable: false };
+const SWR_CONFIG_MEMBERS: &[(&str, SummaryValue)] =
+    &[("mutate", SWR_STABLE_WRITER), ("cache", SWR_WRITER)];
 
 /// SWR's `useSWRInfinite`: `mutate` and `setSize` write the cache, through
 /// `useCallback`s over `[infiniteKey, cache]`, the key's identity
 /// (`dist/infinite/index.mjs:245-280`, `:282-321`). `data` and `error` are
 /// the getters of an inner `useSWR`'s (`:324-334`), held as its are.
 const SWR_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("data", SummaryValue::Held),
-    ("error", SummaryValue::Held),
-    ("mutate", WRITER),
-    ("setSize", WRITER),
+    ("data", SWR_HELD),
+    ("error", SWR_HELD),
+    ("mutate", SWR_WRITER),
+    ("setSize", SWR_WRITER),
 ];
 
 /// SWR's `useSWRMutation`: `trigger` calls the cache's `mutate` on its key
@@ -680,10 +696,10 @@ const SWR_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
 /// `reset` set the hook's own state (`:106-108`, `:145`), which `data` and
 /// `error` read (`:162-169`): held, moved by those two only.
 const SWR_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("data", SummaryValue::Held),
-    ("error", SummaryValue::Held),
-    ("trigger", WRITER),
-    ("reset", WRITER),
+    ("data", SWR_HELD),
+    ("error", SWR_HELD),
+    ("trigger", SWR_WRITER),
+    ("reset", SWR_WRITER),
 ];
 
 /// TanStack Query (query-core 5.99.0) `useQueryClient()`: the methods of
@@ -702,26 +718,26 @@ const SWR_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
 /// this hook (a module's, an argument) writes through the same method names
 /// ([`crate::engine::store`]).
 const TANSTACK_CLIENT_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("setQueryData", WRITER),
-    ("setQueriesData", WRITER),
-    ("removeQueries", WRITER),
-    ("resetQueries", WRITER),
-    ("cancelQueries", WRITER),
-    ("invalidateQueries", WRITER),
-    ("refetchQueries", WRITER),
-    ("ensureQueryData", WRITER),
-    ("ensureInfiniteQueryData", WRITER),
-    ("fetchQuery", WRITER),
-    ("prefetchQuery", WRITER),
-    ("fetchInfiniteQuery", WRITER),
-    ("prefetchInfiniteQuery", WRITER),
-    ("resumePausedMutations", WRITER),
-    ("clear", WRITER),
-    ("getQueryCache", WRITER),
-    ("getMutationCache", WRITER),
-    ("setDefaultOptions", WRITER),
-    ("setQueryDefaults", WRITER),
-    ("setMutationDefaults", WRITER),
+    ("setQueryData", QUERY_WRITER),
+    ("setQueriesData", QUERY_WRITER),
+    ("removeQueries", QUERY_WRITER),
+    ("resetQueries", QUERY_WRITER),
+    ("cancelQueries", QUERY_WRITER),
+    ("invalidateQueries", QUERY_WRITER),
+    ("refetchQueries", QUERY_WRITER),
+    ("ensureQueryData", QUERY_WRITER),
+    ("ensureInfiniteQueryData", QUERY_WRITER),
+    ("fetchQuery", QUERY_WRITER),
+    ("prefetchQuery", QUERY_WRITER),
+    ("fetchInfiniteQuery", QUERY_WRITER),
+    ("prefetchInfiniteQuery", QUERY_WRITER),
+    ("resumePausedMutations", QUERY_WRITER),
+    ("clear", QUERY_WRITER),
+    ("getQueryCache", QUERY_WRITER),
+    ("getMutationCache", QUERY_WRITER),
+    ("setDefaultOptions", QUERY_WRITER),
+    ("setQueryDefaults", QUERY_WRITER),
+    ("setMutationDefaults", QUERY_WRITER),
 ];
 
 /// A TanStack query's result: `refetch` fetches the query again
@@ -735,10 +751,19 @@ const TANSTACK_CLIENT_MEMBERS: &[(&str, SummaryValue)] = &[
 /// ([`TANSTACK_UNHOLDING`]). The query's state changes only through the
 /// client's writes and its own fetches.
 const TANSTACK_QUERY_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("data", SummaryValue::Held),
-    ("error", SummaryValue::Held),
-    ("refetch", WRITER),
+    ("data", QUERY_HELD),
+    ("error", QUERY_HELD),
+    ("refetch", QUERY_WRITER),
 ];
+
+/// A member of a TanStack query's state: held until the client writes it.
+const QUERY_HELD: SummaryValue = SummaryValue::Held(StoreCells::QUERY);
+/// A writer of a TanStack client whose identity is not claimed: the member
+/// read ⊤ before it was named a writer.
+const QUERY_WRITER: SummaryValue = SummaryValue::StoreWriter {
+    stable: false,
+    cells: StoreCells::QUERY,
+};
 
 /// The options that make a query's `data` computed at a render: an inline
 /// `select` runs again whenever its function is not the one the last
@@ -758,11 +783,11 @@ const TANSTACK_UNHOLDING: Unholding = Unholding {
 /// It spreads the query's result (`:37-60` in 5.100.9), whose `data` and
 /// `error` are held as [`TANSTACK_QUERY_MEMBERS`]'.
 const TANSTACK_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("data", SummaryValue::Held),
-    ("error", SummaryValue::Held),
-    ("refetch", WRITER),
-    ("fetchNextPage", WRITER),
-    ("fetchPreviousPage", WRITER),
+    ("data", QUERY_HELD),
+    ("error", QUERY_HELD),
+    ("refetch", QUERY_WRITER),
+    ("fetchNextPage", QUERY_WRITER),
+    ("fetchPreviousPage", QUERY_WRITER),
 ];
 
 /// `useMutation()`'s result: `mutate` and `mutateAsync` run the mutation
@@ -773,11 +798,11 @@ const TANSTACK_INFINITE_MEMBERS: &[(&str, SummaryValue)] = &[
 /// `useMutation.js:23-30`): held, moved by those writers and by the
 /// mutation they start.
 const TANSTACK_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
-    ("data", SummaryValue::Held),
-    ("error", SummaryValue::Held),
-    ("mutate", WRITER),
-    ("mutateAsync", WRITER),
-    ("reset", WRITER),
+    ("data", QUERY_HELD),
+    ("error", QUERY_HELD),
+    ("mutate", QUERY_WRITER),
+    ("mutateAsync", QUERY_WRITER),
+    ("reset", QUERY_WRITER),
 ];
 
 /// The hooks that subscribe their component to their library's store, so
@@ -792,13 +817,14 @@ const TANSTACK_MUTATION_MEMBERS: &[(&str, SummaryValue)] = &[
 /// `useIsFetching` (`useIsFetching.js:10`), `useIsMutating` through
 /// `useMutationState` (`useMutationState.js:7-12`, `:29`). jotai's
 /// hooks wait for atoms to be cells (#512).
-const STORE_HOOKS: &[(&str, &[&str])] = &[
-    ("swr", &["useSWR"]),
-    ("swr/immutable", &["useSWRImmutable"]),
-    ("swr/infinite", &["useSWRInfinite"]),
-    ("swr/mutation", &["useSWRMutation"]),
+const STORE_HOOKS: &[(&str, StoreCells, &[&str])] = &[
+    ("swr", StoreCells::SWR, &["useSWR"]),
+    ("swr/immutable", StoreCells::SWR, &["useSWRImmutable"]),
+    ("swr/infinite", StoreCells::SWR, &["useSWRInfinite"]),
+    ("swr/mutation", StoreCells::SWR, &["useSWRMutation"]),
     (
         "@tanstack/react-query",
+        StoreCells::QUERY,
         &[
             "useQuery",
             "useSuspenseQuery",
@@ -1020,12 +1046,16 @@ mod tests {
         let r = SummaryRegistry::new_with_common();
         for name in ["usePathname", "useSearchParams", "useParams"] {
             let s = r.get(name, Some("next/navigation")).unwrap();
-            assert!(s.held_across_updates(), "{name} moves only on navigation");
+            assert_eq!(
+                s.held_across_updates(),
+                StoreCells::URL,
+                "{name} moves only on navigation"
+            );
             assert!(s.writer().is_none());
         }
         let nav = r.get("useNavigate", Some("react-router-dom")).unwrap();
-        assert_eq!(nav.writer(), Some(false));
-        assert!(!nav.held_across_updates());
+        assert_eq!(nav.writer(), Some(URL_WRITER));
+        assert!(nav.held_across_updates().is_empty());
         let sp = r.get("useSearchParams", Some("react-router-dom")).unwrap();
         assert!(
             sp.members()
@@ -1049,8 +1079,8 @@ mod tests {
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| v.clone())
         };
-        let stable = Some(SummaryValue::StoreWriter { stable: true });
-        let unclaimed = Some(SummaryValue::StoreWriter { stable: false });
+        let stable = Some(SWR_STABLE_WRITER);
+        let unclaimed = Some(SWR_WRITER);
         for hook in ["useSWR", "useSWRConfig"] {
             assert_eq!(member("swr", hook, "mutate"), stable, "{hook}");
         }
@@ -1065,6 +1095,7 @@ mod tests {
             unclaimed
         );
         let tq = "@tanstack/react-query";
+        let unclaimed = Some(QUERY_WRITER);
         for name in [
             "setQueryData",
             "setQueriesData",
@@ -1114,7 +1145,15 @@ mod tests {
             (tq, "useMutation"),
             (tq, "useIsFetching"),
         ] {
-            assert!(r.get(hook, Some(pkg)).unwrap().reads_store(), "{hook}");
+            let cells = match pkg == tq {
+                true => StoreCells::QUERY,
+                false => StoreCells::SWR,
+            };
+            assert_eq!(
+                r.get(hook, Some(pkg)).unwrap().reads_store(),
+                cells,
+                "{hook}"
+            );
         }
         for (pkg, hook) in [
             ("swr", "useSWRConfig"),
@@ -1124,7 +1163,10 @@ mod tests {
             ("jotai", "useSetAtom"),
             ("jotai", "useStore"),
         ] {
-            assert!(!r.get(hook, Some(pkg)).unwrap().reads_store(), "{hook}");
+            assert!(
+                r.get(hook, Some(pkg)).unwrap().reads_store().is_empty(),
+                "{hook}"
+            );
         }
         let swr = r.get("useSWR", Some("swr")).unwrap();
         assert_eq!(swr.name(), "useSWR");
@@ -1155,11 +1197,14 @@ mod tests {
             let held: Vec<&str> = s
                 .members()
                 .iter()
-                .filter(|(_, v)| *v == SummaryValue::Held)
+                .filter(|(_, v)| matches!(v, SummaryValue::Held(_)))
                 .map(|(k, _)| *k)
                 .collect();
             assert_eq!(held, ["data", "error"], "{hook}");
-            assert!(!s.held_across_updates(), "{hook}: the container is not");
+            assert!(
+                s.held_across_updates().is_empty(),
+                "{hook}: the container is not"
+            );
         }
         let query = r.get("useQuery", Some(tq)).unwrap();
         assert_eq!(
@@ -1177,10 +1222,10 @@ mod tests {
                 .iter()
                 .find(|(k, _)| *k == "reset")
                 .map(|(_, v)| v.clone()),
-            Some(WRITER)
+            Some(SWR_WRITER)
         );
         for (pkg, name) in [(tq, "QueryClient"), ("@tanstack/query-core", "QueryClient")] {
-            assert_eq!(r.export(pkg, name), Some(&WRITER), "{pkg}");
+            assert_eq!(r.export(pkg, name), Some(&QUERY_WRITER), "{pkg}");
         }
     }
 
@@ -1192,13 +1237,13 @@ mod tests {
         let s = r
             .get("useSelectedLayoutSegments", Some("next/navigation"))
             .unwrap();
-        assert!(!s.held_across_updates());
+        assert!(s.held_across_updates().is_empty());
         assert!(s.members().is_empty());
         assert_eq!(s.summarize(&[]), StateValue::top());
         let one = r
             .get("useSelectedLayoutSegment", Some("next/navigation"))
             .unwrap();
-        assert!(one.held_across_updates());
+        assert_eq!(one.held_across_updates(), StoreCells::URL);
     }
 
     /// The pages router's methods are new closures per router snapshot; the
@@ -1223,17 +1268,13 @@ mod tests {
                 "prefetch",
                 "beforePopState",
             ] {
-                assert_eq!(
-                    member(pkg, name),
-                    Some(SummaryValue::StoreWriter { stable: false }),
-                    "{pkg} {name}"
-                );
+                assert_eq!(member(pkg, name), Some(URL_WRITER), "{pkg} {name}");
             }
         }
         for name in ["push", "replace", "back", "forward"] {
             assert_eq!(
                 member("next/navigation", name),
-                Some(SummaryValue::StoreWriter { stable: true }),
+                Some(URL_STABLE_WRITER),
                 "app router {name}"
             );
         }

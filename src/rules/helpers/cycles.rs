@@ -35,7 +35,7 @@ pub(in crate::rules) fn node_display(
     result: &ProgramAnalysisResult,
     names: &mut NodeNames,
 ) -> String {
-    if *node == crate::engine::STORE_SLOT {
+    if crate::engine::is_cell(*node) {
         return "a library store".to_string();
     }
     let (declared, map) = names.entry(node.0).or_insert_with(|| {
@@ -69,7 +69,7 @@ pub(in crate::rules) fn slot_ref(
     result: &ProgramAnalysisResult,
     names: &mut NodeNames,
 ) -> crate::rules::SlotRef {
-    if *node == crate::engine::STORE_SLOT {
+    if crate::engine::is_cell(*node) {
         return crate::rules::SlotRef {
             component: None,
             state: "a library store".to_string(),
@@ -87,7 +87,8 @@ pub(in crate::rules) fn slot_ref(
     }
 }
 
-/// The cycle as `a → b → a`: every edge's source, then back to the first.
+/// The cycle as `a → b → a`: every edge's source, then back to the first;
+/// a run of distinct store cells is one store.
 pub(in crate::rules) fn cycle_path(
     edges: &[ChurnEdge],
     cycle: &ChurnCycle,
@@ -95,15 +96,14 @@ pub(in crate::rules) fn cycle_path(
     result: &ProgramAnalysisResult,
     names: &mut NodeNames,
 ) -> String {
-    let mut parts: Vec<String> = cycle
-        .edge_idx
+    let mut nodes: Vec<QualifiedSlot> = cycle.edge_idx.iter().map(|&i| edges[i].from).collect();
+    nodes.extend(cycle.edge_idx.first().map(|&i| edges[i].from));
+    nodes.dedup_by(|a, b| a != b && crate::engine::is_cell(*a) && crate::engine::is_cell(*b));
+    nodes
         .iter()
-        .map(|&i| node_display(&edges[i].from, component, result, names))
-        .collect();
-    if let Some(&first) = cycle.edge_idx.first() {
-        parts.push(node_display(&edges[first].from, component, result, names));
-    }
-    parts.join(" → ")
+        .map(|n| node_display(n, component, result, names))
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 /// One `churn_cycles` row: a cycle of the program graph, seen from the effect

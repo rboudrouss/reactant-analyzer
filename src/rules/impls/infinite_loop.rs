@@ -13,7 +13,7 @@ use crate::{
 use crate::engine::Handover;
 use crate::engine::{
     Always, Carrier, Change, ChurnEdge, ChurnGraph, EdgeStrength, EveryRender, Obstacle, Rerun,
-    STORE_SLOT, Trigger, WriterPhase, WriterRegion,
+    Trigger, WriterPhase, WriterRegion, is_cell,
 };
 use crate::ir::ComponentId;
 use crate::rules::api::query::must_effect_cycle;
@@ -431,7 +431,7 @@ fn check_multi_effect_cycles(
                 .filter(|_| cyc.len() == 1)
                 .map(|a| always_clause(a, result, e.component, effect_label));
             // How the source spells the write of the store this edge rests on.
-            let store_callee = (e.to == STORE_SLOT).then(|| {
+            let store_callee = is_cell(e.to).then(|| {
                 comp_result
                     .slot_writers
                     .iter()
@@ -1008,7 +1008,7 @@ fn rerun_condition(
             let dep = names.describe(&list[i]);
             let mut moves: Vec<String> = crate::engine::triggers_of(&comp.effect_triggers, label)
                 .filter(|t| t.dep == i)
-                .map(|t| match t.slot == STORE_SLOT {
+                .map(|t| match is_cell(t.slot) {
                     true => "a library store".to_string(),
                     false => format!(
                         "state {}",
@@ -1063,7 +1063,7 @@ fn store_self_loop(
     let dep = comp
         .effect_triggers
         .iter()
-        .find(|t| t.hook == label && t.slot == STORE_SLOT)
+        .find(|t| t.hook == label && is_cell(t.slot))
         .and_then(|t| {
             comp.hooks.iter().find_map(|h| match h {
                 HookEntry::Effect { label: l, deps, .. } if *l == label => deps

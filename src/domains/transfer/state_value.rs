@@ -364,15 +364,20 @@ fn summary_value(sv: &crate::ir::expr::SummaryValue) -> StateValue {
         // here would credit the object itself with a stability the library
         // only promises per member.
         crate::ir::expr::SummaryValue::Shape { .. } => StateValue::top(),
-        crate::ir::expr::SummaryValue::Held => StateValue::top(),
-        // A store writer is a setter of the store slot (ADR-046 §3): the
-        // heap carries it wherever the value goes, and a call of it is the
-        // store's write wherever it happens, as a state setter's is (#508).
-        // A stable one is that setter and nothing else, as React's setters
-        // are; one whose identity is not claimed may be anything besides.
-        crate::ir::expr::SummaryValue::StoreWriter { stable } => {
-            let (owner, slot) = crate::engine::store::STORE_SLOT;
-            let store = StateValue::component_setter(owner, slot);
+        crate::ir::expr::SummaryValue::Held(_) => StateValue::top(),
+        // A store writer is a setter of the cells it writes (ADR-046 §3,
+        // #539): the heap carries it wherever the value goes, and a call of
+        // it is the store's write wherever it happens, as a state setter's
+        // is (#508). A stable one is that setter and nothing else, as
+        // React's setters are; one whose identity is not claimed may be
+        // anything besides.
+        crate::ir::expr::SummaryValue::StoreWriter { stable, cells } => {
+            let store = StateValue {
+                setter: crate::domains::impls::SetterVal::Some(
+                    crate::engine::store::cell_slots(*cells).collect(),
+                ),
+                ..StateValue::bottom()
+            };
             if *stable {
                 store
             } else {

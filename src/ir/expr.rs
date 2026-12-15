@@ -769,6 +769,50 @@ pub enum MarkerVal {
     Summary(SummaryValue),
 }
 
+/// Which cells of the store a library value reads or writes (#539): one
+/// cell per store the registry names, a set of them as bits. Cell `i` is
+/// the slot `(ComponentId::STORE, i)` (`engine::store`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct StoreCells(u8);
+
+impl StoreCells {
+    pub const NONE: StoreCells = StoreCells(0);
+    /// The URL, and what a router derives from it.
+    pub const URL: StoreCells = StoreCells(1);
+    /// SWR's cache.
+    pub const SWR: StoreCells = StoreCells(1 << 1);
+    /// TanStack Query's client.
+    pub const QUERY: StoreCells = StoreCells(1 << 2);
+    pub const ALL: StoreCells = StoreCells(0b111);
+    /// How many cells there are.
+    pub const COUNT: usize = 3;
+
+    pub const fn union(self, other: StoreCells) -> StoreCells {
+        StoreCells(self.0 | other.0)
+    }
+
+    pub const fn intersects(self, other: StoreCells) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The cell whose slot label is `label`.
+    pub fn of_label(label: HookLabel) -> StoreCells {
+        match label < Self::COUNT {
+            true => StoreCells(1 << label),
+            false => StoreCells::NONE,
+        }
+    }
+
+    /// The slot labels of the cells, in order.
+    pub fn labels(self) -> impl Iterator<Item = HookLabel> {
+        (0..Self::COUNT).filter(move |i| self.0 & (1 << i) != 0)
+    }
+}
+
 /// Coarse abstract return-value hint for library hooks.
 /// Lives in `ir` to avoid a circular dependency between `ir` and `domains`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -809,8 +853,9 @@ pub enum SummaryValue {
     /// for a router hook's `searchParams`, `params`, `pathname` or
     /// `location` (#161); a write of a cache library's store, for SWR's or
     /// TanStack Query's `data` (#296). The convergence proof reads a whole
-    /// held result as holding still across the loop.
-    Held,
+    /// held result as holding still across the loop. The cells are the
+    /// stores it reads (#539).
+    Held(StoreCells),
     /// A function whose call writes the store (ADR-046) — a navigation:
     /// `useNavigate()`'s result, the `push`/`replace` of a router object, the
     /// setter of react-router's `useSearchParams` tuple (#161). A call
@@ -818,8 +863,8 @@ pub enum SummaryValue {
     /// value. `stable` is its own identity across renders, a separate claim:
     /// Next documents the router object's methods stable, react-router's
     /// `navigate` and `setSearchParams` change with the location outside a
-    /// data router.
-    StoreWriter { stable: bool },
+    /// data router. `cells` are the stores a call writes (#539).
+    StoreWriter { stable: bool, cells: StoreCells },
     /// A string whose content is unknown: what React's `useId` returns.
     /// A primitive, so no call of its members is a DOM method (#428).
     Str,

@@ -42,7 +42,7 @@ use crate::{
         guards::{call_may_differ, site_guards, write_settles_member},
         render_deps::{Deps, Source},
         setters::must_memo_vals,
-        store::STORE_SLOT,
+        store::cell_slots,
     },
     ir::{
         ComponentId, ContextId, QualifiedSlot,
@@ -288,8 +288,8 @@ pub(crate) fn collect_effect_triggers<'m>(
                 // hook returning a fresh object per call loops). A summary
                 // that pins the result keeps it, through the value
                 // (`by_identity`, `held`). A held result is a read of the
-                // store (ADR-046): a row on the store slot, which moves when a
-                // body writes it. A source a function value only captures is
+                // store (ADR-046): a row on each cell it reads, which moves
+                // when a body writes it (ADR-051). A source a function value only captures is
                 // not read here: the function's identity, not the cell, is
                 // compared. A context the program alone provides moves when a
                 // provider of it renders with another value, and its builder
@@ -309,11 +309,15 @@ pub(crate) fn collect_effect_triggers<'m>(
                 {
                     mutable.get_or_insert(i);
                 }
-                slots.extend(src.set.iter().filter_map(|s| match s {
-                    Source::Slot(l) => Some((component, *l)),
-                    Source::Store => Some(STORE_SLOT),
-                    _ => None,
-                }));
+                for s in &src.set {
+                    match s {
+                        Source::Slot(l) => {
+                            slots.insert((component, *l));
+                        }
+                        Source::Store(cells) => slots.extend(cell_slots(*cells)),
+                        _ => {}
+                    }
+                }
                 for s in src.set.iter().filter(|s| !src.captured.contains(*s)) {
                     let Source::Context(id) = s else {
                         continue;
