@@ -524,6 +524,20 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A child rendered only after an event was not analysed again when one of its props came to point to
+  another object, so what it did with that object was missed: an effect writing at every render
+  under `view.mode === 2` gave no row though a click stores `{ mode: 2 }` (#572).
+- An instance did not reach its class, so a static member run through it went unrun:
+  `this.constructor.m()`, or the `Symbol.species` getter `map`, `filter` and the other array
+  methods read. Code the analysis does not see that holds an instance may call them too (#538).
+- A module variable kept the value a component's body assigned it across a call of module code the
+  analysis does not follow (`y = 1; A.m(); if (y === 2) setN(…)`, with `m` writing `y`): the write
+  under the test was read as dead (#568).
+- A write or a hand-over under a test the analysis can decide (`if (false)`, `0 ? … : …`, `a === b`
+  or `a < b` of known values, `!x`, the `typeof` of a value of one kind) was reported as a possible
+  loop write though that side never runs. The side the test rules out now runs nothing, so its
+  writes give no row, and a loop whose other guards a decided test removes may now be an Error
+  (#544).
 - A function passed as a form's `action` or a button's `formAction` was never run, so a state
   write in it was invisible; React calls it on submission, and it is now run like an event
   handler (#496).

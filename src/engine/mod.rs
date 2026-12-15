@@ -2,7 +2,6 @@ pub mod analysis_result;
 pub mod calls;
 pub mod cfg_analyzer;
 pub mod churn;
-pub mod component_cache;
 pub mod component_registry;
 pub mod contexts;
 pub mod dominance;
@@ -39,7 +38,6 @@ pub use churn::{
     Carrier, ChurnCycle, ChurnEdge, ChurnGraph, EdgeStrength, EdgeWhy, EveryRender, Mounts,
     Obstacle, Trigger,
 };
-pub use component_cache::ComponentCache;
 pub use component_registry::{ComponentKey, ComponentRegistry};
 pub use dominance::{DominatorTree, compute_dominators, dominates, on_all_paths};
 pub use eval::{ConvergedEval, Eval, eval_in_stores};

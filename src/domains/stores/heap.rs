@@ -46,6 +46,9 @@ pub type ReachedFn = (ExprId, Arc<CFG>);
 /// no source spells.
 const SLOT_KEY: &str = "[slot]";
 
+/// The member every instance inherits that is its class.
+pub const CONSTRUCTOR: &str = "constructor";
+
 /// What a closure captures of its free names: their values, their sites and
 /// their slot certificates ([`HeapValue::Fn`]).
 struct Captures {
@@ -201,6 +204,10 @@ pub struct Members {
     /// name no number spells never selects (#530). Kept from either side as
     /// `array` is.
     pub keyed: bool,
+    /// The class an instance was built by, which a read of `constructor`
+    /// inherits (#538): whoever holds the instance reaches the class's
+    /// static members. No own member, so a spread does not copy it.
+    pub class: Option<Box<EnvVal<StateValue>>>,
 }
 
 impl Members {
@@ -287,7 +294,10 @@ impl Members {
 
     /// Every value an entry says a member may hold.
     pub fn values(&self) -> impl Iterator<Item = &EnvVal<StateValue>> {
-        self.named.values().chain(&self.others)
+        self.named
+            .values()
+            .chain(&self.others)
+            .chain(self.class.as_deref())
     }
 
     /// The closures a read (`Get`) or a write (`Set`) of `member` runs: the
@@ -318,10 +328,11 @@ impl Members {
     /// Join into this object the writes `written` records: a member before
     /// its write holds what this object says, or what it lacks.
     pub fn overlay(&mut self, written: &Members) {
-        let lacking = self.lacking();
         for (m, ev) in &written.named {
-            let before = self.named.get(m).unwrap_or(&lacking);
-            let joined = before.join(ev);
+            let joined = match self.named.get(m) {
+                Some(before) => before.join(ev),
+                None => self.lacking(m).join(ev),
+            };
             self.named.insert(m.clone(), joined);
         }
         if let Some(others) = &written.others {
@@ -342,10 +353,15 @@ impl Members {
         self.literal && !self.is_open() && self.others.is_none() && !self.persists && !self.array
     }
 
-    /// What a member `named` lacks may hold: `undefined`, one of `others`, or
-    /// anything when the object is open.
-    fn lacking(&self) -> EnvVal<StateValue> {
+    /// What `member`, which `named` lacks, may hold: `undefined` or what it
+    /// inherits from the class, one of `others`, or anything when the object
+    /// is open.
+    fn lacking(&self, member: &str) -> EnvVal<StateValue> {
         let absent = EnvVal::Val(StateValue::undefined());
+        let absent = match &self.class {
+            Some(class) if member == CONSTRUCTOR => absent.join(class),
+            _ => absent,
+        };
         let known = self
             .others
             .as_ref()
@@ -372,21 +388,25 @@ impl Members {
         other: &Self,
         merge: impl Fn(&EnvVal<StateValue>, &EnvVal<StateValue>) -> EnvVal<StateValue>,
     ) -> Self {
-        let (mine_lacking, theirs_lacking) = (self.lacking(), other.lacking());
         let mut named = self.named.clone();
         for (m, ev) in &other.named {
-            let mine = self.named.get(m).unwrap_or(&mine_lacking);
-            named.insert(m.clone(), merge(mine, ev));
+            let merged = match self.named.get(m) {
+                Some(mine) => merge(mine, ev),
+                None => merge(&self.lacking(m), ev),
+            };
+            named.insert(m.clone(), merged);
         }
         for (m, ev) in named.iter_mut() {
             if !other.named.contains_key(m) {
-                *ev = merge(ev, &theirs_lacking);
+                *ev = merge(ev, &other.lacking(m));
             }
         }
-        let others = match (&self.others, &other.others) {
+        let either = |a: Option<&EnvVal<StateValue>>, b: Option<&EnvVal<StateValue>>| match (a, b) {
             (Some(a), Some(b)) => Some(merge(a, b)),
-            (a, b) => a.clone().or_else(|| b.clone()),
+            (a, b) => a.or(b).cloned(),
         };
+        let others = either(self.others.as_ref(), other.others.as_ref());
+        let class = either(self.class.as_deref(), other.class.as_deref()).map(Box::new);
         Members {
             named,
             others,
@@ -398,6 +418,7 @@ impl Members {
             literal: self.literal || other.literal,
             registry: self.registry || other.registry,
             keyed: self.keyed || other.keyed,
+            class,
         }
     }
 
@@ -406,11 +427,16 @@ impl Members {
         self.named
             .iter()
             .all(|(m, ev)| other.named.get(m).is_some_and(|o| ev.leq(o)))
-            && match (&self.others, &other.others) {
+            && [
+                (self.others.as_ref(), other.others.as_ref()),
+                (self.class.as_deref(), other.class.as_deref()),
+            ]
+            .into_iter()
+            .all(|(a, b)| match (a, b) {
                 (None, _) => true,
                 (Some(a), Some(b)) => a.leq(b),
                 (Some(_), None) => false,
-            }
+            })
             && (!self.open || other.open)
             && (!self.unseen || other.unseen)
             && (!self.persists || other.persists)
@@ -688,6 +714,23 @@ impl Heap {
                     None => false,
                 })
             })
+    }
+
+    /// What `typeof` returns for every object `sites` may name, when it is
+    /// one answer (#544): `"function"` for a closure or a class value,
+    /// `"object"` for a literal, an array, or an object React builds.
+    /// Anything else the heap holds may be either.
+    pub fn typeof_name(&self, sites: &Sites) -> Option<&'static str> {
+        let name = |id: &ExprId| match self.get(*id)? {
+            HeapValue::Fn { .. } => Some("function"),
+            HeapValue::Obj(o) if o.named.contains_key(crate::ir::expr::CONSTRUCT_KEY) => {
+                Some("function")
+            }
+            HeapValue::Obj(o) => (o.literal || o.array || o.plain).then_some("object"),
+        };
+        let mut ids = sites.ids.iter();
+        let first = name(ids.next()?)?;
+        (!sites.open && ids.all(|id| name(id) == Some(first))).then_some(first)
     }
 
     /// Is every object `sites` may name an array, and nothing else (#336,
@@ -1190,13 +1233,17 @@ impl Heap {
                         .iter()
                         .filter(|(k, _)| !is_spread_key(k))
                         .map(|(_, v)| v)
-                        .chain(&obj.others),
+                        .chain(&obj.others)
+                        .chain(obj.class.as_deref()),
                 );
                 self.through(obj.accessors(Accessor::Get, None), &mut entries);
                 open = true;
                 continue;
             };
             let getters = obj.accessors(Accessor::Get, Some(member));
+            if member == CONSTRUCTOR && !spread_source && !obj.named.contains_key(member) {
+                entries.extend(obj.class.as_deref());
+            }
             match obj {
                 obj if obj.named.contains_key(member) => {
                     entries.push(&obj.named[member]);
@@ -1803,6 +1850,65 @@ mod tests {
             },
         );
         (h, f)
+    }
+
+    /// `typeof` of placed objects (#544): one answer only when every site
+    /// gives it and no unplaced object may be among them. An object the
+    /// heap holds without saying what built it may be a function.
+    #[test]
+    fn typeof_of_placed_objects_is_their_one_kind() {
+        use crate::test_support::cid;
+        let (mut h, f) = parent_closure(cid(0), EnvVal::Val(StateValue::top()));
+        let (literal, array, plain, class, bare) = (
+            ExprId::fresh(),
+            ExprId::fresh(),
+            ExprId::fresh(),
+            ExprId::fresh(),
+            ExprId::fresh(),
+        );
+        h.insert(
+            literal,
+            HeapValue::Obj(Members {
+                literal: true,
+                ..Members::default()
+            }),
+        );
+        h.insert(
+            array,
+            HeapValue::Obj(Members {
+                array: true,
+                ..Members::default()
+            }),
+        );
+        h.insert(
+            plain,
+            HeapValue::Obj(Members {
+                plain: true,
+                ..Members::default()
+            }),
+        );
+        let construct = (
+            crate::ir::expr::CONSTRUCT_KEY.to_string(),
+            EnvVal::Val(StateValue::top()),
+        );
+        h.insert(
+            class,
+            HeapValue::Obj(Members::exactly(HashMap::from([construct]))),
+        );
+        h.insert(bare, HeapValue::Obj(Members::default()));
+        let of = |ids: &[ExprId]| h.typeof_name(&Sites::closed(ids.iter().copied()));
+        assert_eq!(of(&[f]), Some("function"));
+        assert_eq!(of(&[class, f]), Some("function"));
+        assert_eq!(of(&[literal, array, plain]), Some("object"));
+        assert_eq!(of(&[literal, f]), None);
+        assert_eq!(of(&[bare]), None);
+        assert_eq!(of(&[ExprId::fresh()]), None);
+        assert_eq!(of(&[]), None);
+        let open = Sites {
+            ids: [literal].into_iter().collect(),
+            open: true,
+        };
+        assert_eq!(h.typeof_name(&open), None);
     }
 
     #[test]

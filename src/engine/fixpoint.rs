@@ -23,7 +23,6 @@ use crate::{
 use super::{
     analysis_result::{AnalysisResult, EffectInfo, HandlerInfo, HookCallInfo, HookKind},
     cfg_analyzer::analyze_cfg,
-    component_cache::ComponentCache,
     component_registry::ComponentRegistry,
     function_registry::FunctionRegistry,
     hook_registry::HookRegistry,
@@ -1694,7 +1693,6 @@ pub fn analyze_program_defining(
     use std::collections::HashMap;
 
     let accessors = accessors.into().under(&config.assumptions);
-    let cache = RefCell::new(ComponentCache::new());
     let shared_state = RefCell::new(SharedStateStore::new());
     let reducers: crate::engine::ProgramReducers = RefCell::new(HashMap::new());
     let call_graph = RefCell::new(ComponentCallGraph::new());
@@ -1720,7 +1718,6 @@ pub fn analyze_program_defining(
 
     let inter_for = |component: ComponentId, call_stack: Vec<ComponentId>| InterCtx {
         registry: &registry,
-        cache: &cache,
         shared_state: &shared_state,
         reducers: &reducers,
         call_graph: &call_graph,
@@ -4570,7 +4567,7 @@ mod tests {
                 term: Terminator::Branch {
                     span: None,
                     chain_link: false,
-                    cond: Expr::Lit(Prim::Bool(true)),
+                    cond: Expr::SummaryVal(SummaryValue::Top),
                     then_: 2,
                     else_: 3,
                 },

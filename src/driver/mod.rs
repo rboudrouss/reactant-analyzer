@@ -403,11 +403,6 @@ pub fn run_check(
             "[verbose] {} components analyzed",
             program_result.stats.components_analyzed
         );
-        let _ = writeln!(
-            err,
-            "[verbose] cache hits: {}, misses: {}",
-            program_result.stats.cache_hits, program_result.stats.cache_misses
-        );
         // Why no hand-over is read as one to a package's code in this run
         // ([`crate::engine::Handover`]).
         let mut paths: Vec<&PathBuf> = program_result.module_table.paths().collect();

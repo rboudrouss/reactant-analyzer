@@ -3219,3 +3219,32 @@ export function App() {
         "{changes:?}"
     );
 }
+
+/// A child a click renders, which a second click hands another object
+/// (#572): its effect reads the member that object holds, and writes after
+/// every render. The child writes the slot its own prop reads, so the parent
+/// gives it a new input once it is analysed: the same value, pointing where
+/// no object of the heap is.
+#[test]
+fn a_child_rendered_after_an_event_reads_the_object_a_later_event_stores() {
+    let loops = |tested: u32| {
+        let src = format!(
+            r#"
+import {{ useState, useEffect }} from 'react';
+export function App() {{
+  const [view, setView] = useState({{ mode: 1 }});
+  const [open, setOpen] = useState(0);
+  return <div>{{open ? <Detail view={{view}} setView={{setView}} /> : null}}<button onClick={{() => setOpen(1)}} /></div>;
+}}
+function Detail({{ view, setView }}) {{
+  const [n, setN] = useState(0);
+  useEffect(() => {{ const m = view.mode; if (m === {tested}) setN((c) => c + 1); }});
+  return <button onClick={{() => setView({{ mode: 2 }})}}>{{n}}</button>;
+}}
+"#
+        );
+        infinite_loop_diags(&src, "Detail").len()
+    };
+    assert_eq!(loops(1), 1, "the object the slot is seeded with");
+    assert_eq!(loops(2), 1, "the object the second click stores");
+}

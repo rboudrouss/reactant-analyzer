@@ -292,6 +292,128 @@ impl StateValue {
         None
     }
 
+    /// [`Self::typeof_name`] for a value whose objects are all of the kind
+    /// `placed` (`"object"` or `"function"`), as the heap places them: an
+    /// object or `null` is `"object"`, an object or a setter `"function"`.
+    pub fn typeof_placed(&self, placed: &'static str) -> Option<&'static str> {
+        let kinds = self.populated_kinds();
+        let alone = match placed {
+            "object" => KindMask::REF | KindMask::NULL,
+            "function" => KindMask::REF | KindMask::SETTER,
+            _ => return None,
+        };
+        (!kinds.is_empty() && kinds.only(alone)).then_some(placed)
+    }
+
+    /// Whether every value it may be is truthy (`Some(true)`) or every one
+    /// falsy (`Some(false)`): the side of a truthiness guard its narrowing
+    /// leaves nothing on. `None` for ⊥, which decides nothing, and for a
+    /// value that may be either; `other` may be either, and a number may be
+    /// `NaN` only there.
+    pub fn truthiness(&self) -> Option<bool> {
+        if self.is_bottom_value() {
+            return None;
+        }
+        match (
+            self.clone().narrow_truthy().is_bottom_value(),
+            self.clone().narrow_falsy().is_bottom_value(),
+        ) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// `self === other`, without a conversion: `False` when no kind of one
+    /// may hold a value of the other, `True` when both are the one same
+    /// primitive (`0` and `-0` included), `Top` otherwise. ⊥ and `other`
+    /// decide nothing; no interval holds `NaN`.
+    pub fn strict_eq(&self, other: &Self) -> BoolVal {
+        if self.is_bottom_value() || other.is_bottom_value() || self.other || other.other {
+            return BoolVal::Top;
+        }
+        let (a, b) = (self.populated_kinds(), other.populated_kinds());
+        let one = |bit: u8| a.only(bit) && b.only(bit);
+        let same = (one(KindMask::NUM)
+            && self.num.is_point()
+            && other.num.is_point()
+            && self.num.lo == other.num.lo)
+            || (one(KindMask::BOOL)
+                && self.boolean == other.boolean
+                && self.boolean != BoolVal::Top)
+            || (one(KindMask::STR)
+                && matches!((&self.str, &other.str),
+                    (StrConst::Set(x), StrConst::Set(y)) if x.len() == 1 && x == y))
+            || one(KindMask::NULL)
+            || one(KindMask::UNDEF);
+        if same {
+            return BoolVal::True;
+        }
+        let objects = KindMask::REF | KindMask::SETTER;
+        let meets = (!self.num.is_bottom()
+            && !other.num.is_bottom()
+            && self.num.lo <= other.num.hi
+            && other.num.lo <= self.num.hi)
+            || (self.boolean != BoolVal::Bottom
+                && other.boolean != BoolVal::Bottom
+                && (self.boolean == other.boolean
+                    || self.boolean == BoolVal::Top
+                    || other.boolean == BoolVal::Top))
+            || match (&self.str, &other.str) {
+                (StrConst::Bottom, _) | (_, StrConst::Bottom) => false,
+                (StrConst::Set(x), StrConst::Set(y)) => !x.is_disjoint(y),
+                _ => true,
+            }
+            || (a.0 & objects != 0 && b.0 & objects != 0)
+            || (self.null && other.null)
+            || (self.undef && other.undef);
+        if meets { BoolVal::Top } else { BoolVal::False }
+    }
+
+    /// `self == other`, decided only where it converts nothing: between two
+    /// values of one same primitive kind it is `===`; `null` and `undefined`
+    /// equal each other and nothing else, `document.all` aside.
+    pub fn loose_eq(&self, other: &Self) -> BoolVal {
+        if self.is_bottom_value() || other.is_bottom_value() {
+            return BoolVal::Top;
+        }
+        let (a, b) = (self.populated_kinds(), other.populated_kinds());
+        let nullish = KindMask::NULL | KindMask::UNDEF;
+        let never_nullish = |k: KindMask| k.0 & (nullish | KindMask::OTHER) == 0;
+        if a.only(nullish) && b.only(nullish) {
+            return BoolVal::True;
+        }
+        if (a.only(nullish) && never_nullish(b)) || (b.only(nullish) && never_nullish(a)) {
+            return BoolVal::False;
+        }
+        if [KindMask::NUM, KindMask::BOOL, KindMask::STR]
+            .into_iter()
+            .any(|bit| a.only(bit) && b.only(bit))
+        {
+            return self.strict_eq(other);
+        }
+        BoolVal::Top
+    }
+
+    /// `self < other`, decided only between two numbers: no interval holds
+    /// `NaN`, and no other kind is compared without a conversion.
+    pub fn less_than(&self, other: &Self, or_equal: bool) -> BoolVal {
+        let numbers = |v: &Self| !v.is_bottom_value() && v.populated_kinds().only(KindMask::NUM);
+        if !numbers(self) || !numbers(other) {
+            return BoolVal::Top;
+        }
+        let (a, b) = (&self.num, &other.num);
+        let (surely, never) = match or_equal {
+            false => (a.hi < b.lo, a.lo >= b.hi),
+            true => (a.hi <= b.lo, a.lo > b.hi),
+        };
+        match (surely, never) {
+            (true, _) => BoolVal::True,
+            (_, true) => BoolVal::False,
+            _ => BoolVal::Top,
+        }
+    }
+
     /// Exact setter identity, only when the value can be nothing else.
     pub fn as_setter(&self) -> Option<(&ComponentId, &HookLabel)> {
         // Only the setter slot may be populated (`as_one` still yields `None`

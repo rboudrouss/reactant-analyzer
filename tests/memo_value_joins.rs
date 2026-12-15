@@ -61,6 +61,7 @@ fn a_nullish_memo_with_a_fresh_fallback_is_fresh() {
         "const m1 = useMemo(() => null, []); const or2 = m1 ?? { v: 0 };",
         "const m1 = useMemo(() => null, []); const or2 = m1 || { v: 0 };",
         "const m1 = useMemo(() => null, []); const or2 = (0 ? m1 : null) ?? { v: 0 };",
+        "const m1 = useMemo(() => null, []); const or2 = 0 ? m1 : { v: 0 };",
     ] {
         assert_eq!(loop_level(bind).as_deref(), Some("error"), "{bind}");
     }
@@ -70,7 +71,7 @@ fn a_nullish_memo_with_a_fresh_fallback_is_fresh() {
 fn a_memo_that_may_be_nullish_with_a_fresh_fallback_may_be_fresh() {
     for bind in [
         "const m1 = useMemo(() => props.x, [props.x]); const or2 = m1 ?? { v: 0 };",
-        "const m1 = useMemo(() => null, []); const or2 = 0 ? m1 : { v: 0 };",
+        "const m1 = useMemo(() => null, []); const or2 = props.x ? m1 : { v: 0 };",
     ] {
         assert_eq!(loop_level(bind).as_deref(), Some("warning"), "{bind}");
     }

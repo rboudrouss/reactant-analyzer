@@ -54,9 +54,9 @@ export function CallAndHandOver() {
 }
 
 // Two setters called during render at one site: a row each, never grouped.
-export function CallsTwo() {
+export function CallsTwo({ go }: { go: boolean }) {
   const [m, setM] = useState(0);
   const [n, setN] = useState(0);
-  if (m + n > 0) [setM, setN].forEach((set) => set(m + n + 1));
+  if (go) [setM, setN].forEach((set) => set(m + n + 1));
   return <div>{m + n}</div>;
 }

@@ -13,7 +13,7 @@ use crate::ir::ComponentId;
 use crate::{
     domains::{
         AbstractDomain, AbstractEnv, StateValue,
-        stores::{EnvVal, Heap, HeapValue, Sites},
+        stores::{CONSTRUCTOR, EnvVal, Heap, HeapValue, Sites},
     },
     engine::{
         AnalysisResult,
@@ -1003,11 +1003,16 @@ fn for_each_converged_path(
                 let mut ids: Vec<_> = fresh.ids.iter().copied().collect();
                 ids.sort();
                 for id in ids {
-                    if let Some(HeapValue::Obj(obj)) = heap.get(id)
-                        && let Some(others) = &obj.others
-                    {
-                        stack.push((format!("{name}.{ANY_MEMBER}"), others.clone()));
-                    }
+                    let Some(HeapValue::Obj(obj)) = heap.get(id) else {
+                        continue;
+                    };
+                    let held = [
+                        (ANY_MEMBER, obj.others.as_ref()),
+                        (CONSTRUCTOR, obj.class.as_deref()),
+                    ];
+                    stack.extend(held.into_iter().filter_map(|(member, value)| {
+                        Some((format!("{name}.{member}"), value?.clone()))
+                    }));
                 }
             }
         }
