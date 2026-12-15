@@ -90,6 +90,12 @@ pub trait QueryContext {
         &[]
     }
 
+    /// The call whose result the name `var` is bound to: one a hook's entry
+    /// keeps as written, whose body was spliced into the render (#561).
+    fn result_of(&self, _var: &str) -> Option<crate::ir::types::ExprId> {
+        None
+    }
+
     /// The module bindings (their anchors, [`crate::engine::ModuleScope`])
     /// the name `name` may denote in this component's bodies (#335): none
     /// for a name it declares, an import of a package, a global.
@@ -653,6 +659,8 @@ pub struct FixpointCtx<'a> {
     /// See `QueryContext::hook_reads`.
     pub hook_reads:
         &'a std::collections::HashMap<crate::ir::types::HookLabel, Vec<crate::ir::expr::Expr>>,
+    /// See `QueryContext::result_of`.
+    pub results: &'a std::collections::HashMap<crate::ir::types::Var, crate::ir::types::ExprId>,
     /// See `QueryContext::module_binding`.
     pub module: &'a std::collections::HashMap<crate::ir::types::Var, Vec<crate::ir::types::ExprId>>,
     /// See `QueryContext::package_import`.
@@ -751,6 +759,10 @@ impl QueryContext for FixpointCtx<'_> {
 
     fn hook_args(&self, label: crate::ir::types::HookLabel) -> &[crate::ir::expr::Expr] {
         self.hook_args.get(&label).map_or(&[], Vec::as_slice)
+    }
+
+    fn result_of(&self, var: &str) -> Option<crate::ir::types::ExprId> {
+        self.results.get(var).copied()
     }
 
     fn hook_reads(&self, label: crate::ir::types::HookLabel) -> &[crate::ir::expr::Expr] {

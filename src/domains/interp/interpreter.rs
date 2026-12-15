@@ -1535,6 +1535,9 @@ fn bind_rhs<T: Transfer>(
     if let Some(labels) = callbacks {
         env.bind_callbacks(var.to_string(), labels);
     }
+    if let Some(call) = ctx.query.result_of(var) {
+        ctx.returns.record(call, env.lookup_env_val(var).as_ref());
+    }
 }
 
 /// The allocation sites `expr` denotes, allocating the literals it is: the one

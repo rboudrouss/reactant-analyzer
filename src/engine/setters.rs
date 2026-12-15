@@ -1756,6 +1756,10 @@ pub struct InlineRegions {
     /// arguments call or construct resolve, as [`InlineRegion::from`] is for
     /// a render region. An entry with no row is the component's own.
     pub entry_files: HashMap<HookLabel, std::path::PathBuf>,
+    /// The call each name of the render holds the result of, for a call a
+    /// hook's entry keeps as written and whose render statement was spliced
+    /// (#561).
+    pub results: HashMap<crate::ir::types::Var, crate::ir::types::ExprId>,
 }
 
 impl InlineRegions {

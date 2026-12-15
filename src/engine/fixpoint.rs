@@ -720,6 +720,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         hook_args: &hook_args,
         hands_back: &hands_back,
         hook_reads: &hook_reads,
+        results: &inline_regions.results,
         module: &module_names,
         packages: &package_names,
         packages_intact: program.modules.packages_intact(),
@@ -2976,10 +2977,40 @@ struct InlineCtx<'a, 'm> {
     salt: &'a mut SpliceIds,
     /// The free names the splices renamed (#354).
     names: &'a mut SplicedNames<'m>,
+    /// The calls the hooks' entries keep ([`calls_kept_by`]).
+    kept: HashSet<crate::ir::types::ExprId>,
+    /// The names that hold the result of a spliced one.
+    results: &'a mut HashMap<Var, crate::ir::types::ExprId>,
     /// Set once the budget cut a call off anywhere. The caller turns it into
     /// the `analysis-limit` Info: a *silent* truncation is what lets a
     /// component publish assurances over code that was never read.
     truncated: bool,
+}
+
+/// The calls the entries of `hooks` keep as written, which run in render
+/// statements of their own (#193).
+fn calls_kept_by(hooks: &[HookEntry]) -> HashSet<crate::ir::types::ExprId> {
+    fn calls(e: &Expr, out: &mut HashSet<crate::ir::types::ExprId>) {
+        match e {
+            Expr::FnLit { .. } => return,
+            Expr::Call { id, .. } if *id != crate::ir::expr::SYNTHETIC_CALL => {
+                out.insert(*id);
+            }
+            _ => {}
+        }
+        e.for_each_child(&mut |c| calls(c, out));
+    }
+    let mut out = HashSet::new();
+    for hook in hooks {
+        for e in hook
+            .call_exprs()
+            .into_iter()
+            .chain(hook.callback_argument())
+        {
+            calls(e, &mut out);
+        }
+    }
+    out
 }
 
 /// Splice every statement-level call to a known utility into the caller's
@@ -3015,6 +3046,8 @@ fn expand_utility_calls(
         origins,
         salt,
         names,
+        kept: calls_kept_by(hooks),
+        results: &mut regions.results,
         truncated: false,
     };
     inline_in_cfg(render_cfg, &mut ctx, &mut regions.render);
@@ -3686,9 +3719,15 @@ fn inline_in_cfg(
             .find(|r| r.start <= block_id && block_id < r.end)
             .map(|r| r.from.clone())
             .unwrap_or_else(|| ctx.caller_file.to_path_buf());
-        let bound = match &cfg.blocks[&block_id].stmts[stmt_idx] {
-            Stmt::Let { var, .. } => Some(var.clone()),
-            _ => None,
+        let (bound, call) = match &cfg.blocks[&block_id].stmts[stmt_idx] {
+            Stmt::Let { var, rhs, .. } => (
+                Some(var.clone()),
+                match rhs.peel_ts() {
+                    Expr::Call { id, .. } => Some(*id),
+                    _ => None,
+                },
+            ),
+            _ => (None, None),
         };
         if let Some((range, exported, from)) = splice_one_call(
             cfg,
@@ -3699,6 +3738,9 @@ fn inline_in_cfg(
             ctx.salt,
             ctx.names,
         ) {
+            if let (Some(var), Some(id)) = (&bound, call.filter(|id| ctx.kept.contains(id))) {
+                ctx.results.insert(var.clone(), id);
+            }
             ctx.origins.push(crate::engine::InlineOrigin {
                 name: name.clone(),
                 from: from.clone(),

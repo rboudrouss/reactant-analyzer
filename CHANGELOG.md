@@ -529,6 +529,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   handler (#496).
 - A setter called at the inlining depth cap was reported as a limit (`callback inlining reached
   the depth cap`), though nothing is left out there (#496).
+- A call to a function of a module written directly as the argument of `useRef`, `useState`,
+  `useReducer` or `useCallback` (`useRef(wrap(() => setN(…)))`) lost what it returns, so a loop
+  through a closure it hands back was silent (#561).
 - A closure read the variables it captures as they were when it was created: an assignment made
   after that (`.then(() => { if (go) setN(…) }); go = true;`) was lost to a callback, the rest of
   an `async` function after an `await`, a generator's body and its code after a `yield`, a
