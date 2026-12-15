@@ -43,10 +43,13 @@ export function rng(seed) {
 export const IMPLICIT = ["forof", "next", "spread", "pattern", "instanceof", "new", "static", "getter", "extends", "using"];
 
 /** The ways a closure created before a write runs after it ([`later`](./print.mjs)). */
-export const LATER = ["then", "microtask", "await", "generator", "call"];
+export const LATER = ["then", "microtask", "await", "generator", "call", "throw", "raise"];
 
 /** What a function called twice makes around its parameter ([`twice`](./print.mjs)). */
 export const MADE = ["closure", "curried", "object", "array", "instance"];
+
+/** The hooks whose argument is a call of a module function given a closure ([`held`](./print.mjs)). */
+export const HELD = ["ref", "state", "reducer", "callback"];
 
 const num = (v) => ({ kind: "num", v });
 const v = (name) => ({ kind: "var", name });
@@ -177,6 +180,15 @@ function genComp(r, p, name, isApp) {
     const inner = { ...env, reads: [...env.reads, { e: v("x"), type: "num" }] };
     const body = genStmts(r, p, inner, "callback", r.int(1, 2), 1);
     comp.body.push({ kind: "callback", name, param: "x", body, deps: genDeps(r, env, false) });
+    env.fns.push(name);
+  }
+  // A closure a hook keeps, made by a call written in the hook's argument (#561).
+  if (r.chance(0.12) && env.writers.length) {
+    let box = p.helpers.find((h) => h.kind === "box");
+    if (!box) p.helpers.push((box = { kind: "box", name: "box" }));
+    const name = `held${comp.body.length}`;
+    const inner = { ...env, reads: [...env.reads, { e: v("x"), type: "num" }] };
+    comp.body.push({ kind: "held", name, via: r.pick(HELD), box: box.name, param: "x", body: genStmts(r, p, inner, "callback", r.int(1, 2), 1) });
     env.fns.push(name);
   }
   // A render-phase write, guarded or not; rare, it is the loudest shape.

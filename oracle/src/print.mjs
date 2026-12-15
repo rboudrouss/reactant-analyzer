@@ -54,6 +54,8 @@ function printHelper(h, exported) {
       return `${ex}function ${h.name}(init) {\n  const [v, setV] = useState(init);\n  return [v, setV];\n}`;
     case "yielder":
       return `${ex}function* ${h.name}(f) {\n  yield f;\n}`;
+    case "box":
+      return `${ex}const ${h.name} = (go) => ({ go });`;
     case "subscribe":
       return `${ex}const ${h.name} = () => () => {};`;
     case "kick": {
@@ -107,6 +109,8 @@ function item(it) {
       return `const ${it.name} = useMemo(() => ${expr(it.body, ARROW_BODY)}, ${deps(it.deps)});`;
     case "callback":
       return `const ${it.name} = useCallback((${it.param}) => ${block(it.body, 0)}, ${deps(it.deps)});`;
+    case "held":
+      return held(it.via, it.name, `${it.box}((${it.param}) => ${block(it.body, 0)})`);
     case "alias":
       return `const ${it.name} = ${it.of};`;
     case "kick": {
@@ -133,6 +137,22 @@ function item(it) {
     }
     default:
       return stmt(it);
+  }
+}
+
+/** The function `name` the hook `via` keeps from the call `made` in its argument (#561). */
+function held(via, name, made) {
+  switch (via) {
+    case "ref":
+      return `const { go: ${name} } = useRef(${made}).current;`;
+    case "state":
+      return `const [{ go: ${name} }] = useState(${made});`;
+    case "reducer":
+      return `const [{ go: ${name} }] = useReducer((s) => s, ${made});`;
+    case "callback":
+      return `const ${name} = useCallback(${made}.go, []);`;
+    default:
+      throw new Error(`print: held ${via}`);
   }
 }
 
@@ -245,6 +265,10 @@ function later(via, run, write) {
       return `const g = (function* () {\n  ${run}\n  yield 0;\n})();\n${write}\ng.next();`;
     case "call":
       return `const k = () => ${run};\n${write}\nk();`;
+    case "throw":
+      return `const k = () => ${run};\n${write}\ntry {\n  throw k;\n} catch (e: any) {\n  e();\n}`;
+    case "raise":
+      return `const k = () => ${run};\nconst raise = (e: any) => {\n  throw e;\n};\n${write}\ntry {\n  raise({ k });\n} catch ({ k: c }: any) {\n  c();\n}`;
     default:
       throw new Error(`print: later ${via}`);
   }
