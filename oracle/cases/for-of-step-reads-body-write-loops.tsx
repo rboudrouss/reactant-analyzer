@@ -1,0 +1,13 @@
+// #530: a `for…of` calls `next` again after each iteration, which reads what
+// the body wrote.
+import { useEffect, useState } from "react";
+export function App() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let y = 0; let go = false;
+    const it: any = { [Symbol.iterator]() { let i = 0; return { next() { i++; if (go) y = 2; return { value: 0, done: i > 1 }; } }; } };
+    for (const _ of it) { go = true; }
+    if (y === 2) setN(c => c + 1);
+  });
+  return <div>{n}</div>;
+}

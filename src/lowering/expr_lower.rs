@@ -1905,6 +1905,15 @@ pub(super) fn lower_assignment_target(
                 let copy = rest_copy(Expr::Var(temp.clone()), true, builder);
                 lower_assignment_target(&rest.target, copy, None, builder);
             }
+            let binds_names = arr.elements.iter().flatten().all(|e| {
+                matches!(
+                    e,
+                    AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(_)
+                )
+            });
+            if !binds_names {
+                builder.push_stmt(super::cfg_builder::iterate(&temp, span));
+            }
         }
         AssignmentTarget::ObjectAssignmentTarget(obj) => {
             let temp = format!("__dstr_{}", obj.span.start);
