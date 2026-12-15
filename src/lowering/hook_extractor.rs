@@ -5,7 +5,7 @@ use super::cfg_builder::ExprIds;
 use super::import_resolution::{HookOrigin, ReceiverOrigin};
 use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
-    expr::{BinOp, Expr, MarkerVal, Prim},
+    expr::{BinOp, Expr, MarkerVal, Prim, UnaryOp},
     hooks::{Arity, DepsArg, HookCallee, HookEntry, HookProvenance},
     source_range::SourceRange,
     stmt::{MemberKey, Stmt},
@@ -858,9 +858,7 @@ impl Extractor<'_, '_> {
 
     /// `useImperativeHandle(ref, create, deps)` is a layout effect
     /// (mountImperativeHandle, react-dom-client 19.3.1 l.9111) whose deps are
-    /// `deps` and `ref`. Given a `ref`, it hands it `create()` and returns the
-    /// cleanup that hands it `null`; given none, `create` is not called
-    /// (imperativeHandleEffect l.9089).
+    /// `deps` and `ref`.
     fn imperative_handle(
         &self,
         label: HookLabel,
@@ -893,35 +891,111 @@ impl Extractor<'_, '_> {
             }
             Some(other) => DepsArg::from_expr(other),
         };
+        HookEntry::Effect {
+            label,
+            body_cfg: self.imperative_handle_effect(target, create, span, create_site),
+            deps,
+            span,
+            host_ref: false,
+        }
+    }
+
+    /// React's `imperativeHandleEffect` (react-dom-client 19.3.1 l.9089): a
+    /// `ref` function is called with `create()`, and its cleanup calls what it
+    /// returned, or calls it with `null`; a `ref` object holds `create()` in
+    /// its `current` until the cleanup; given no `ref`, nothing runs. The
+    /// write of `current` is in a function of React's: it is no mutation the
+    /// component makes of its props.
+    fn imperative_handle_effect(
+        &self,
+        target: Expr,
+        create: Expr,
+        span: Option<SourceRange>,
+        create_site: ExprId,
+    ) -> CFG {
         let call = |id, fn_: Expr, args| Expr::Call {
             id,
             fn_: Box::new(fn_),
             args,
+        };
+        let is_function = |e: &Expr| Expr::BinOp {
+            op: BinOp::Eq,
+            lhs: Box::new(Expr::UnaryOp {
+                op: UnaryOp::TypeOf,
+                arg: Box::new(e.clone()),
+            }),
+            rhs: Box::new(Expr::Lit(Prim::String("function".into()))),
+        };
+        let cleanup = |body_cfg| Expr::FnLit {
+            id: self.ids.next(),
+            params: vec![],
+            body_cfg: std::sync::Arc::new(body_cfg),
+        };
+        let bind = |var: &str, rhs| Stmt::Let {
+            var: var.to_string(),
+            rhs,
+            span,
+        };
+        let set_current = Expr::FnLit {
+            id: self.ids.next(),
+            params: vec!["__ref".to_string(), "__value".to_string()],
+            body_cfg: std::sync::Arc::new(blocks_cfg(vec![(
+                vec![Stmt::MemberWrite {
+                    id: self.ids.next_call(),
+                    obj: Expr::Var("__ref".to_string()),
+                    key: MemberKey::Field("current".into()),
+                    rhs: Expr::Var("__value".to_string()),
+                    span,
+                }],
+                Terminator::Return(Expr::Lit(Prim::Unit), None),
+            )])),
+        };
+        let sets_current = |value| {
+            let setter = Expr::Var("__set_current".to_string());
+            let args = vec![target.clone(), value];
+            Stmt::ExprStmt(call(self.ids.next_call(), setter, args), span)
+        };
+        let nothing = || Terminator::Return(Expr::Lit(Prim::Unit), None);
+        let handle = Expr::Var("__handle".to_string());
+        let ref_cleanup = Expr::Var("__ref_cleanup".to_string());
+        let given = Expr::BinOp {
+            op: BinOp::LooseNeq,
+            lhs: Box::new(target.clone()),
+            rhs: Box::new(Expr::Lit(Prim::Null)),
         };
         let detach = call(
             self.ids.next_call(),
             target.clone(),
             vec![Expr::Lit(Prim::Null)],
         );
-        let cleanup = Expr::FnLit {
-            id: self.ids.next(),
-            params: vec![],
-            body_cfg: std::sync::Arc::new(single_block(vec![], detach)),
-        };
-        let handle = call(create_site, create, vec![]);
-        let given = Expr::BinOp {
-            op: BinOp::LooseNeq,
-            lhs: Box::new(target.clone()),
-            rhs: Box::new(Expr::Lit(Prim::Null)),
-        };
-        let attach = Stmt::ExprStmt(call(self.ids.next_call(), target, vec![handle]), span);
-        HookEntry::Effect {
-            label,
-            body_cfg: when(given, vec![attach], cleanup),
-            deps,
-            span,
-            host_ref: false,
-        }
+        let undo_call = blocks_cfg(vec![
+            (vec![], branch(is_function(&ref_cleanup), 1, 2)),
+            (
+                vec![],
+                Terminator::Return(call(self.ids.next_call(), ref_cleanup, vec![]), None),
+            ),
+            (vec![], Terminator::Return(detach, None)),
+        ]);
+        let undo_write = blocks_cfg(vec![(vec![sets_current(Expr::Lit(Prim::Null))], nothing())]);
+        blocks_cfg(vec![
+            (vec![], branch(given, 1, 4)),
+            (
+                vec![bind("__handle", call(create_site, create, vec![]))],
+                branch(is_function(&target), 2, 3),
+            ),
+            (
+                vec![bind(
+                    "__ref_cleanup",
+                    call(self.ids.next_call(), target.clone(), vec![handle.clone()]),
+                )],
+                Terminator::Return(cleanup(undo_call), None),
+            ),
+            (
+                vec![bind("__set_current", set_current), sets_current(handle)],
+                Terminator::Return(cleanup(undo_write), None),
+            ),
+            (vec![], nothing()),
+        ])
     }
 
     /// Evaluate a hook call's arguments where React does: in the render body,
@@ -1549,52 +1623,41 @@ fn hook_body_cfg(arg: Option<Expr>, site: ExprId) -> CFG {
         // No callback argument at all — not valid React; nothing runs.
         None => Expr::Lit(Prim::Unit),
     };
-    single_block(vec![], ret)
+    blocks_cfg(vec![(vec![], Terminator::Return(ret, None))])
 }
 
-/// The body that, when `cond` holds, runs `stmts` and returns `ret`, and
-/// otherwise returns nothing.
-fn when(cond: Expr, stmts: Vec<Stmt>, ret: Expr) -> CFG {
-    use crate::ir::cfg::{Edge, EdgeKind};
-    let block = |id, stmts, term| (id, BasicBlock { id, stmts, term });
-    CFG {
-        entry: 0,
-        blocks: std::collections::BTreeMap::from([
-            block(
-                0,
-                vec![],
-                Terminator::Branch {
-                    cond,
-                    then_: 1,
-                    else_: 2,
-                    span: None,
-                    chain_link: false,
-                },
-            ),
-            block(1, stmts, Terminator::Return(ret, None)),
-            block(2, vec![], Terminator::Return(Expr::Lit(Prim::Unit), None)),
-        ]),
-        edges: [(1, EdgeKind::IfTrue), (2, EdgeKind::IfFalse)]
-            .map(|(to, kind)| Edge { from: 0, to, kind })
-            .to_vec(),
+fn branch(cond: Expr, then_: BlockId, else_: BlockId) -> Terminator {
+    Terminator::Branch {
+        cond,
+        then_,
+        else_,
+        span: None,
+        chain_link: false,
     }
 }
 
-/// The body that runs `stmts` and returns `ret`.
-fn single_block(stmts: Vec<Stmt>, ret: Expr) -> CFG {
-    let mut blocks = std::collections::BTreeMap::new();
-    blocks.insert(
-        0,
-        BasicBlock {
-            id: 0,
-            stmts,
-            term: Terminator::Return(ret, None),
-        },
-    );
+/// The body made of `blocks`, each named by its position, entered at the
+/// first.
+fn blocks_cfg(blocks: Vec<(Vec<Stmt>, Terminator)>) -> CFG {
+    use crate::ir::cfg::{Edge, EdgeKind};
+    let mut edges = Vec::new();
+    let blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(id, (stmts, term))| {
+            if let Terminator::Branch { then_, else_, .. } = &term {
+                edges.extend(
+                    [(*then_, EdgeKind::IfTrue), (*else_, EdgeKind::IfFalse)]
+                        .map(|(to, kind)| Edge { from: id, to, kind }),
+                );
+            }
+            (id, BasicBlock { id, stmts, term })
+        })
+        .collect();
     CFG {
         entry: 0,
         blocks,
-        edges: vec![],
+        edges,
     }
 }
 
