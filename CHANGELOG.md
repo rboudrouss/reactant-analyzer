@@ -540,6 +540,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   handler (#496).
 - A setter called at the inlining depth cap was reported as a limit (`callback inlining reached
   the depth cap`), though nothing is left out there (#496).
+- A component that gives `useDeferredValue` an object it builds renders again after every render,
+  even one that changed no state: an effect that stores the same value each time loops there, and
+  is now reported (#558).
 - A closure raised by a `throw` was lost to the `catch` that receives it, and to any code a
   `throw` out of the function reaches (#562).
 - A call to a function of a module written directly as the argument of `useRef`, `useState`,

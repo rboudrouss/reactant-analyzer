@@ -330,6 +330,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
 
     // Expand Custom entries before seeding so inlined State entries are seeded.
     let mut reads_store = false;
+    let mut deferred = Vec::new();
     expand_custom_hooks(
         &mut hooks,
         &mut hook_provenance,
@@ -341,6 +342,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         &mut splice_salt,
         &mut spliced,
         &mut reads_store,
+        &mut deferred,
         &comp_file,
         &program.modules,
     );
@@ -1236,6 +1238,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         hooks: hooks_clone,
         hook_provenance,
         reads_store,
+        deferred,
         store_exports,
         identity_exports,
         slot_writers: Vec::new(),
@@ -2121,6 +2124,7 @@ fn expand_custom_hooks(
     salt: &mut SpliceIds,
     names: &mut SplicedNames,
     reads_store: &mut bool,
+    deferred: &mut Vec<Var>,
     comp_file: &std::path::Path,
     modules: &crate::engine::ModuleScope,
 ) {
@@ -2310,6 +2314,14 @@ fn expand_custom_hooks(
             &rename,
             &crate::ir::bound_vars(&hook_ir.body_cfg, &hook_ir.params),
         );
+        if model.is_some_and(crate::registry::react_hooks::defers_its_argument) {
+            deferred.extend(
+                hook_ir
+                    .params
+                    .first()
+                    .map(|p| rename.get(p).unwrap_or(p).clone()),
+            );
+        }
 
         // A deps argument the hook binds to one of its parameters is the
         // call's argument there, or the parameter's default when the call
