@@ -4,7 +4,7 @@
 
 import { joinFiles, ENTRY } from "./files.mjs";
 
-const REACT = ["useState", "useEffect", "useLayoutEffect", "useReducer", "useMemo", "useCallback", "useRef"];
+const REACT = ["useState", "useEffect", "useLayoutEffect", "useReducer", "useMemo", "useCallback", "useRef", "useTransition", "useDeferredValue", "useSyncExternalStore", "useActionState", "useOptimistic", "useImperativeHandle"];
 // The package the analyzer cannot see into (react-run.mjs).
 const EXT = ["defer", "runNow", "format", "absent"];
 
@@ -54,6 +54,8 @@ function printHelper(h, exported) {
       return `${ex}function ${h.name}(init) {\n  const [v, setV] = useState(init);\n  return [v, setV];\n}`;
     case "yielder":
       return `${ex}function* ${h.name}(f) {\n  yield f;\n}`;
+    case "subscribe":
+      return `${ex}const ${h.name} = () => () => {};`;
     default:
       throw new Error(`print: helper ${h.kind}`);
   }
@@ -81,6 +83,22 @@ function item(it) {
       return `const [${it.name}, ${it.dispatch}] = useReducer(${it.reducer}, ${expr(it.init)});`;
     case "ref":
       return `const ${it.name} = useRef(${expr(it.init)});`;
+    case "usetransition":
+      return `const [${it.pending}, ${it.start}] = useTransition();`;
+    case "deferred":
+      return `const ${it.name} = useDeferredValue(${expr(it.value)});`;
+    case "store":
+      return `const ${it.name} = useSyncExternalStore(${it.subscribe ?? "() => () => {}"}, () => ${expr(it.snapshot, ARROW_BODY)});`;
+    case "action":
+      return `const [${it.name}, ${it.dispatch}, ${it.pending}] = useActionState(${it.action}, ${expr(it.init)});`;
+    case "optimistic":
+      return `const [${it.name}, ${it.add}] = useOptimistic(${expr(it.base)}, ${it.reducer});`;
+    case "handle": {
+      const body = [...it.body.map(stmt), "return {};"].map((s) => indent(s, 1)).join("\n");
+      const tail = it.deps === null ? "" : `, ${deps(it.deps)}`;
+      const call = `useImperativeHandle(${it.ref ?? "undefined"}, () => {\n${body}\n}${tail});`;
+      return it.ref ? `const ${it.ref} = useRef(null);\n${call}` : call;
+    }
     case "memo":
       return `const ${it.name} = useMemo(() => ${expr(it.body, ARROW_BODY)}, ${deps(it.deps)});`;
     case "callback":
@@ -152,6 +170,8 @@ export function stmt(s) {
       return `${s.operand ? "0 + " : ""}${s.helper}(${s.target}, ${expr(s.arg)});`;
     case "call":
       return `${callCall(s)};`;
+    case "transition":
+      return `${s.start}(() => ${block(s.body, 0)});`;
     case "if":
       return s.else.length
         ? `if (${expr(s.cond)}) ${block(s.then, 0)} else ${block(s.else, 0)}`

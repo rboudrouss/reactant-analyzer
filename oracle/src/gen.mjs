@@ -162,6 +162,7 @@ function genComp(r, p, name, isApp) {
     const w = genWrite(r, p, env, "render");
     comp.body.push(r.chance(0.7) ? { kind: "if", cond: genExpr(r, env, "bool", 1), then: [w], else: [] } : w);
   }
+  if (r.chance(0.2)) addReactHook(r, p, comp, env);
   const nEffects = r.weighted([[2, 0], [5, 1], [3, 2], [1, 3]]);
   for (let i = 0; i < nEffects; i++) {
     const body = genStmts(r, p, env, "effect", r.int(1, 2), 2);
@@ -188,8 +189,60 @@ function addState(r, p, comp, env, i) {
   env.writers.push({ name: setter, type, kind: "setter", state: name });
 }
 
-function addReducer(r, p, comp, env) {
+// React's other hooks (#496), with the values and writers they hand back. Their
+// dispatchers throw in a render, so they are added once the render writes are.
+function addReactHook(r, p, comp, env) {
+  const at = comp.body.length;
+  const read = (name, type) => env.reads.push({ e: v(name), type });
+  const dispatcher = (name) => env.writers.push({ name, type: "num", kind: "dispatch", noRender: true });
   const type = r.pick(["num", "obj"]);
+  switch (r.weighted([[3, "transition"], [2, "deferred"], [2, "store"], [3, "action"], [2, "optimistic"], [3, "handle"]])) {
+    case "transition": {
+      const start = `start${at}`;
+      comp.body.push({ kind: "usetransition", pending: `pend${at}`, start });
+      read(`pend${at}`, "bool");
+      env.starts = [start];
+      break;
+    }
+    case "deferred":
+      comp.body.push({ kind: "deferred", name: `df${at}`, value: genExpr(r, env, type, 1) });
+      read(`df${at}`, type);
+      break;
+    case "store": {
+      let subscribe = null;
+      if (r.chance(0.7)) {
+        let h = p.helpers.find((x) => x.kind === "subscribe");
+        if (!h) p.helpers.push((h = { kind: "subscribe", name: "subscribe0" }));
+        subscribe = h.name;
+      }
+      comp.body.push({ kind: "store", name: `snap${at}`, subscribe, snapshot: genExpr(r, env, type, 1) });
+      read(`snap${at}`, type);
+      break;
+    }
+    case "action":
+      comp.body.push({ kind: "action", name: `act${at}`, dispatch: `send${at}`, pending: `busy${at}`, action: reducerHelper(r, p, type), init: initialOf(type) });
+      read(`act${at}`, type);
+      read(`busy${at}`, "bool");
+      dispatcher(`send${at}`);
+      break;
+    case "optimistic": {
+      const base = genExpr(r, env, type, 1);
+      comp.body.push({ kind: "optimistic", name: `opt${at}`, add: `add${at}`, base, reducer: reducerHelper(r, p, type) });
+      read(`opt${at}`, type);
+      dispatcher(`add${at}`);
+      break;
+    }
+    case "handle": {
+      const ref = r.chance(0.85) ? `h${at}` : null;
+      comp.body.push({ kind: "handle", ref, body: genStmts(r, p, env, "effect", r.int(1, 2), 1), deps: genDeps(r, env, true) });
+      break;
+    }
+  }
+}
+
+const initialOf = (type) => (type === "num" ? num(0) : { kind: "obj", spread: null, fields: [["v", num(0)]] });
+
+function reducerHelper(r, p, type) {
   const name = helperName(p, "reduce");
   const s = v("s");
   const a = v("a");
@@ -205,9 +258,15 @@ function addReducer(r, p, comp, env) {
     body = r.pick([bumped, { kind: "cond", c: { kind: "bin", op: "===", l: a, r: num(0) }, t: s, f: bumped }, s]);
   }
   p.helpers.push({ kind: "reducer", name, body });
+  return name;
+}
+
+function addReducer(r, p, comp, env) {
+  const type = r.pick(["num", "obj"]);
+  const name = reducerHelper(r, p, type);
   const sname = `rs${comp.body.length}`;
   const dispatch = `dispatch${comp.body.length}`;
-  comp.body.push({ kind: "reducer", name: sname, dispatch, reducer: name, init: type === "num" ? num(0) : { kind: "obj", spread: null, fields: [["v", num(0)]] } });
+  comp.body.push({ kind: "reducer", name: sname, dispatch, reducer: name, init: initialOf(type) });
   env.reads.push({ e: v(sname), type });
   env.writers.push({ name: dispatch, type: "num", kind: "dispatch" });
 }
@@ -264,10 +323,13 @@ function genStmt(r, p, env, where, depth) {
     [depth > 0 ? 1 : 0, "incr"],
     // A block that calls a function it declares below the call (#529).
     [depth > 0 && env.writers.length ? 1 : 0, "fnblock"],
+    [depth > 0 && env.starts ? 3 : 0, "transition"],
   ]);
   switch (choice) {
     case "write":
       return genWrite(r, p, env, where);
+    case "transition":
+      return { kind: "transition", start: r.pick(env.starts), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
     case "if":
       return {
         kind: "if",
@@ -540,7 +602,8 @@ function genView(r, p, comp, env) {
 function propValue(r, env, prop) {
   const type = prop.type;
   if (type !== "fn") return genExpr(r, env, type, 1);
-  const setters = env.writers.filter((w) => w.type === "num" && w.kind !== "propfn");
+  // A child may call its callback in its render.
+  const setters = env.writers.filter((w) => w.type === "num" && w.kind !== "propfn" && !w.noRender);
   // A prop the parent may itself have left undefined goes only where the
   // child calls it through `?.`.
   const passthrough = env.writers.filter((w) => w.kind === "propfn" && (prop.optional || !w.optional));
