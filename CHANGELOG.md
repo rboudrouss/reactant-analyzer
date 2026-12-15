@@ -114,6 +114,21 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   values unless code the write runs reaches them (a callback of the hook, a render of a
   component that reads the cache); a navigation and a TanStack client's writes still move every
   cell, since they run program code the analysis does not place.
+- **A ref holds what the program writes into it** (#551). A member read through `useRef`'s object
+  was also read as possibly anything, so `ref.current.look()` was reported as a possible call of
+  every other function the object holds, a handle's `open()` included. A ref the program alone
+  holds is now read as what the program stores there. One handed to code the analysis does not
+  see (a host element, a package, an unresolved component, a context) stays open. Some loops
+  through a ref are proven, and reported as Errors.
+- **React's own hooks are analyzed** (#496): `useTransition`, `useDeferredValue`,
+  `useSyncExternalStore`, `useActionState`, `useOptimistic`, `useImperativeHandle`,
+  `useDebugValue`, and react-dom's `useFormState` and `useFormStatus` run as React runs them, and
+  `useContext` is no longer reported as an unknown hook. Their state, pending flags and functions
+  are values React holds, what they are given runs where React calls it, and loops through them
+  are reported: `startTransition` or an action called after every commit, a `getSnapshot` that
+  may return an object it builds (`cache.get(id) ?? {}`), `useImperativeHandle` with no deps. A component whose only limit was one
+  of them gets its passing checks back; `useSyncExternalStore` keeps an `analysis-limit` Info,
+  since the program's writes of its store are not followed.
 - **A cache library's value moves when its store is written, not at any render** (#296): SWR's
   `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`) and
   TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`) are one
@@ -514,6 +529,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A function passed as a form's `action` or a button's `formAction` was never run, so a state
+  write in it was invisible; React calls it on submission, and it is now run like an event
+  handler (#496).
+- A setter called at the inlining depth cap was reported as a limit (`callback inlining reached
+  the depth cap`), though nothing is left out there (#496).
+- A closure raised by a `throw` was lost to the `catch` that receives it, and to any code a
+  `throw` out of the function reaches (#562).
+- A call to a function of a module written directly as the argument of `useRef`, `useState`,
+  `useReducer` or `useCallback` (`useRef(wrap(() => setN(…)))`) lost what it returns, so a loop
+  through a closure it hands back was silent (#561).
 - A closure read the variables it captures as they were when it was created: an assignment made
   after that (`.then(() => { if (go) setN(…) }); go = true;`) was lost to a callback, the rest of
   an `async` function after an `await`, a generator's body and its code after a `yield`, a
@@ -521,6 +546,20 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   their loops went unreported. A closure now holds its variables: it reads each as it was at its
   creation or as any later assignment, by whatever body, left it, and a test made before an
   `await` or a `yield` no longer holds after it (#531).
+- A function called twice (`const a = on(inc); const b = on(nop);`) left the closure, the object,
+  the array or the instance of the first call holding what the second one was given, so a loop
+  through `a` went unreported. Each call's value now keeps what it was made with; as one
+  allocation site stands for both, a finding through either may name what the other holds
+  (#553).
+- A `useCallback` literal no unseen code holds is no longer run as if it did, and an object handed to a state
+  setter is no longer read as held by unseen code: what a call of the callback returns, and the members of
+  the state's object, stay known (#553).
+- A reducer's dispatch the render schedules on a promise or a microtask went unreported when the
+  reducer returns the state it was given. React has no eager bailout for a dispatch: it renders
+  the component to run the reducer, and that render schedules the next dispatch (#526).
+- `stale-closure` reported a local alias, in the effect, of a value the deps cover
+  (`const s = d;` under `[d]`). It reads the alias as the value it names, and names that value
+  in its message (#554).
 - Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
   a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
   an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's

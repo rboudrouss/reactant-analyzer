@@ -340,6 +340,12 @@ impl StateValue {
         self.reference == Stability::PerRender && self.setter == SetterVal::Bottom
     }
 
+    /// True when the value may be a reference the render allocates: some arm of
+    /// it is a new object, where [`Stability::Unknown`] says nothing either way.
+    pub fn may_be_allocated_here(&self) -> bool {
+        matches!(self.reference, Stability::PerRender | Stability::MayBeFresh)
+    }
+
     /// True when the value cannot be a reference, a setter or an opaque value:
     /// only primitives, or nothing at all. It forwards no identity.
     pub fn holds_no_reference(&self) -> bool {

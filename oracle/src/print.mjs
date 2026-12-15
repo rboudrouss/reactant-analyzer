@@ -4,7 +4,7 @@
 
 import { joinFiles, ENTRY } from "./files.mjs";
 
-const REACT = ["useState", "useEffect", "useLayoutEffect", "useReducer", "useMemo", "useCallback", "useRef"];
+const REACT = ["useState", "useEffect", "useLayoutEffect", "useReducer", "useMemo", "useCallback", "useRef", "useTransition", "useDeferredValue", "useSyncExternalStore", "useActionState", "useOptimistic", "useImperativeHandle"];
 // The package the analyzer cannot see into (react-run.mjs).
 const EXT = ["defer", "runNow", "format", "absent"];
 
@@ -54,6 +54,10 @@ function printHelper(h, exported) {
       return `${ex}function ${h.name}(init) {\n  const [v, setV] = useState(init);\n  return [v, setV];\n}`;
     case "yielder":
       return `${ex}function* ${h.name}(f) {\n  yield f;\n}`;
+    case "box":
+      return `${ex}const ${h.name} = (go) => ({ go });`;
+    case "subscribe":
+      return `${ex}const ${h.name} = () => () => {};`;
     case "kick": {
       const next = h.capped ? "Math.min(c + 1, 3)" : "c + 1";
       return `${ex}function ${h.name}(on?) {\n  const [k, setK] = useState(0);\n  useEffect(() => {\n    if (on) setK((c) => ${next});\n  });\n  return k;\n}`;
@@ -85,10 +89,28 @@ function item(it) {
       return `const [${it.name}, ${it.dispatch}] = useReducer(${it.reducer}, ${expr(it.init)});`;
     case "ref":
       return `const ${it.name} = useRef(${expr(it.init)});`;
+    case "usetransition":
+      return `const [${it.pending}, ${it.start}] = useTransition();`;
+    case "deferred":
+      return `const ${it.name} = useDeferredValue(${expr(it.value)});`;
+    case "store":
+      return `const ${it.name} = useSyncExternalStore(${it.subscribe ?? "() => () => {}"}, () => ${expr(it.snapshot, ARROW_BODY)});`;
+    case "action":
+      return `const [${it.name}, ${it.dispatch}, ${it.pending}] = useActionState(${it.action}, ${expr(it.init)});`;
+    case "optimistic":
+      return `const [${it.name}, ${it.add}] = useOptimistic(${expr(it.base)}, ${it.reducer});`;
+    case "handle": {
+      const body = [...it.body.map(stmt), "return {};"].map((s) => indent(s, 1)).join("\n");
+      const tail = it.deps === null ? "" : `, ${deps(it.deps)}`;
+      const call = `useImperativeHandle(${it.ref ?? "undefined"}, () => {\n${body}\n}${tail});`;
+      return it.ref ? `const ${it.ref} = useRef(null);\n${call}` : call;
+    }
     case "memo":
       return `const ${it.name} = useMemo(() => ${expr(it.body, ARROW_BODY)}, ${deps(it.deps)});`;
     case "callback":
       return `const ${it.name} = useCallback((${it.param}) => ${block(it.body, 0)}, ${deps(it.deps)});`;
+    case "held":
+      return held(it.via, it.name, `${it.box}((${it.param}) => ${block(it.body, 0)})`);
     case "alias":
       return `const ${it.name} = ${it.of};`;
     case "kick": {
@@ -115,6 +137,22 @@ function item(it) {
     }
     default:
       return stmt(it);
+  }
+}
+
+/** The function `name` the hook `via` keeps from the call `made` in its argument (#561). */
+function held(via, name, made) {
+  switch (via) {
+    case "ref":
+      return `const { go: ${name} } = useRef(${made}).current;`;
+    case "state":
+      return `const [{ go: ${name} }] = useState(${made});`;
+    case "reducer":
+      return `const [{ go: ${name} }] = useReducer((s) => s, ${made});`;
+    case "callback":
+      return `const ${name} = useCallback(${made}.go, []);`;
+    default:
+      throw new Error(`print: held ${via}`);
   }
 }
 
@@ -170,6 +208,8 @@ export function stmt(s) {
       return `${s.operand ? "0 + " : ""}${s.helper}(${s.target}, ${expr(s.arg)});`;
     case "call":
       return `${callCall(s)};`;
+    case "transition":
+      return `${s.start}(() => ${block(s.body, 0)});`;
     case "if":
       return s.else.length
         ? `if (${expr(s.cond)}) ${block(s.then, 0)} else ${block(s.else, 0)}`
@@ -199,6 +239,10 @@ export function stmt(s) {
       const run = s.cond ? `{\n  if (${expr(s.cond)}) ${block(s.body, 1)}\n}` : block(s.body, 0);
       return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: later(s.via, run, `t = ${expr(s.value)};`) }], 0);
     }
+    case "twicelet": {
+      const run = s.cond ? `{\n  if (${expr(s.cond)}) ${block(s.body, 1)}\n}` : block(s.body, 0);
+      return block([{ kind: "raw", text: twice(s.via, run, expr(s.init), expr(s.value)) }], 0);
+    }
     case "incr":
       return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);
     case "raw":
@@ -221,8 +265,34 @@ function later(via, run, write) {
       return `const g = (function* () {\n  ${run}\n  yield 0;\n})();\n${write}\ng.next();`;
     case "call":
       return `const k = () => ${run};\n${write}\nk();`;
+    case "throw":
+      return `const k = () => ${run};\n${write}\ntry {\n  throw k;\n} catch (e: any) {\n  e();\n}`;
+    case "raise":
+      return `const k = () => ${run};\nconst raise = (e: any) => {\n  throw e;\n};\n${write}\ntry {\n  raise({ k });\n} catch ({ k: c }: any) {\n  c();\n}`;
     default:
       throw new Error(`print: later ${via}`);
+  }
+}
+
+/**
+ * The block `run`, reading as `t` what the first of two calls of one function
+ * was given, after the second call was given `other` (#553).
+ */
+function twice(via, run, first, other) {
+  const calls = `const a = mk(${first});\nmk(${other});`;
+  switch (via) {
+    case "closure":
+      return `const mk = (t: any) => () => ${run};\n${calls}\na();`;
+    case "curried":
+      return `const mk = (t: any) => () => () => ${run};\n${calls}\na()();`;
+    case "object":
+      return `const mk = (t: any) => ({ t });\n${calls}\nconst { t } = a;\n${run}`;
+    case "array":
+      return `const mk = (t: any) => [t];\n${calls}\nconst [t] = a;\n${run}`;
+    case "instance":
+      return `class K {\n  t: any;\n  constructor(t: any) {\n    this.t = t;\n  }\n}\nconst mk = (t: any) => new K(t);\n${calls}\nconst { t } = a;\n${run}`;
+    default:
+      throw new Error(`print: twice ${via}`);
   }
 }
 

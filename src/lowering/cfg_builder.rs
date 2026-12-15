@@ -228,6 +228,9 @@ pub(super) struct BlockBuilder {
     /// Where control goes when the statement being lowered throws: the
     /// handler of the innermost enclosing `try`, if any (#522).
     handler: Option<BlockId>,
+    /// The name the value of a `throw` is bound to on its way to `handler`,
+    /// which the `catch` there reads as its parameter (#562).
+    thrown: Option<String>,
     /// What the enclosing scopes run when control leaves them, innermost
     /// last (#530).
     cleanups: Vec<Cleanup>,
@@ -276,6 +279,7 @@ impl BlockBuilder {
             loop_stack: Vec::new(),
             pending_label: None,
             handler: None,
+            thrown: None,
             cleanups: Vec::new(),
             functions: HashSet::new(),
             ctx: ctx.clone(),
@@ -779,8 +783,17 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
             builder.start_block(exit_block);
         }
         Statement::ThrowStatement(th) => {
-            let expr = lower_expr(&th.argument, builder);
-            builder.push_stmt(Stmt::ExprStmt(expr, builder.span_at(th.span.start)));
+            let value = lower_expr(&th.argument, builder);
+            let span = builder.span_at(th.span.start);
+            let hand = match builder.thrown.clone() {
+                Some(var) => Stmt::Assign {
+                    var,
+                    rhs: value,
+                    span,
+                },
+                None => Stmt::ExprStmt(handed_out(builder.next_call_id(), value), span),
+            };
+            builder.push_stmt(hand);
             if builder.handler.is_none() {
                 builder.run_cleanups(0);
             }
@@ -912,6 +925,10 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
 /// writes are still found; what is lost is only its presence on the returning
 /// path, which costs `must`-strength (an Error demoted to a Warning) and never
 /// a finding.
+///
+/// The parameter of the `catch` is what a `throw` of the body raises, or
+/// anything, which a call may throw; a value no `catch` of this body takes
+/// is handed to code the analysis does not see (#562).
 fn lower_try(tr: &TryStatement, builder: &mut BlockBuilder) {
     let span = builder.span_at(tr.span.start);
     let try_block = builder.new_block();
@@ -919,6 +936,16 @@ fn lower_try(tr: &TryStatement, builder: &mut BlockBuilder) {
     // throwing arm goes straight there.
     let catch_block = builder.new_block();
     let after = builder.new_block();
+    let caught = tr.handler.as_ref().and_then(|handler| {
+        let param = handler.param.as_ref()?;
+        let var = builder.temp_at("__thrown", param.span);
+        builder.push_stmt(Stmt::Let {
+            var: var.clone(),
+            rhs: Expr::SummaryVal(SummaryValue::Top),
+            span,
+        });
+        Some((param, var))
+    });
 
     let branch = builder.seal_with(Terminator::Branch {
         cond: Expr::SummaryVal(crate::ir::expr::SummaryValue::Top),
@@ -931,6 +958,7 @@ fn lower_try(tr: &TryStatement, builder: &mut BlockBuilder) {
     builder.add_edge(branch, catch_block, EdgeKind::IfFalse);
 
     builder.start_block(try_block);
+    let outer = std::mem::replace(&mut builder.thrown, caught.as_ref().map(|(_, v)| v.clone()));
     builder.with_handler(Some(catch_block), |b| lower_stmts(&tr.block.body, b));
     if !builder.is_terminated() {
         let b = builder.seal_with(Terminator::Jump(after));
@@ -944,22 +972,16 @@ fn lower_try(tr: &TryStatement, builder: &mut BlockBuilder) {
             Some(_) => Some(after),
             None => builder.handler,
         };
+        builder.thrown = outer.clone().filter(|_| tr.finalizer.is_none());
         builder.with_handler(rethrow, |builder| {
-            // Bind the catch param (`catch (e)`) so `compute_free_vars` doesn't
-            // see it as a component-scope capture. The thrown value is
-            // unknowable → Top.
-            if let Some(param) = &handler.param {
+            if let Some((param, var)) = caught {
                 let pspan = builder.span_at(param.span.start);
-                lower_binding_pattern(
-                    &param.pattern,
-                    Expr::SummaryVal(crate::ir::expr::SummaryValue::Top),
-                    pspan,
-                    builder,
-                );
+                lower_binding_pattern(&param.pattern, Expr::Var(var), pspan, builder);
             }
             lower_stmts(&handler.body.body, builder);
         });
     }
+    builder.thrown = outer;
     if !builder.is_terminated() {
         let b = builder.seal_with(Terminator::Jump(after));
         builder.add_edge(b, after, EdgeKind::Unconditional);

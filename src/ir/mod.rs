@@ -29,6 +29,7 @@ pub use module::{ModuleFacts, ModuleTable, ProgramAccessors};
 pub use names::{SourceNames, is_lowering_temp, source_name};
 pub use remap::{
     Offsets, alloc_id_span, call_id_span, graft_spans, remap_cfg, remap_expr, remap_hooks,
+    respan_cfg, respan_hooks,
 };
 pub use source_range::{
     FileId, FileTable, SourceMap, SourceRange, compute_line_starts, offset_to_range,

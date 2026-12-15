@@ -741,3 +741,28 @@ fn a_dep_that_may_be_a_stable_object_stays_silent() {
         assert!(found.is_empty(), "{shape}: {found:?}");
     }
 }
+
+/// A member written into an object a ref keeps is found there by later
+/// renders: the function one render stored is no new one at the next.
+#[test]
+fn a_function_kept_in_a_ref_object_stays_silent() {
+    let found = messages(
+        r#"
+        import { useEffect, useRef } from "react";
+        function C({ onKey }) {
+            const kept = useRef({ onKey });
+            kept.current.onKey = onKey;
+            if (!kept.current.stable) {
+                kept.current.stable = (e) => kept.current.onKey(e);
+            }
+            const stable = kept.current.stable;
+            useEffect(() => {
+                window.addEventListener("keydown", stable);
+                return () => window.removeEventListener("keydown", stable);
+            }, [stable]);
+            return null;
+        }
+        "#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}

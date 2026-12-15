@@ -150,6 +150,14 @@ computed key and an accessor as they stop at a spread. That an object neither
 open nor holding `others` has no other own member rests on the heap's standing
 assumption that nothing the analysis cannot see mutates a placed object.
 
+**Amended (#553): an allocation replaces the cell only for the run that made
+it.** A cell stands for every object its site allocates. A cell records which
+run of the enclosing body allocated it (`Path`: the calls the run is nested
+in). The same run evaluating the literal again (the next pass, a loop's next
+turn) replaces the cell, since its env covers the earlier one; another run
+joins it, since both objects are alive. Keying cells by run instead would keep
+the two apart, but every relation of the analysis is keyed by the site.
+
 ## Consequences
 
 - `src/ir/types.rs` — `ExprId` newtype.

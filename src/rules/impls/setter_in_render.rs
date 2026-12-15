@@ -58,6 +58,10 @@ impl Rule for SetterInRender {
         Self::NAME
     }
 
+    fn reads_models(&self) -> bool {
+        true
+    }
+
     fn safe_check(&self, ctx: &RuleCtx) -> Option<crate::rules::SafeCheck> {
         let (result, component) = (ctx.program(), ctx.component());
         use crate::engine::HookKind;
@@ -430,6 +434,9 @@ impl SetterInRender {
             let handed = (!sync && !w.microtask)
                 .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                 .flatten();
+            if handed.is_some() && writes_model_slot(result, component, w) {
+                return None;
+            }
             let warned = is_warned(w.handover, ctx);
             let (rule_name, message) = match (w.owner, &wording.through, &handed) {
                 (owner, _, _) if w.microtask => (
@@ -647,6 +654,9 @@ impl SetterInRender {
                 let handed = (!sync && !w.microtask)
                     .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                     .flatten();
+                if handed.is_some() && writes_model_slot(result, component, w) {
+                    return None;
+                }
                 let warned = is_warned(w.handover, ctx);
                 let (rule_name, message) = match (w.owner, &handed) {
                     (owner, _) if w.microtask => (
@@ -837,6 +847,21 @@ fn row<E>(
         (None, Some(setter)) => hand_over_row(rule, setter, handover, warned, message),
         (None, None) => Diagnostic::warn(rule, message),
     }
+}
+
+/// The write is one of a model of React's own hook into its own slot: the
+/// program holds a function of React's, not a setter, and no setter name of
+/// the program says what is handed over.
+fn writes_model_slot(
+    result: &crate::engine::ProgramAnalysisResult,
+    component: crate::ir::ComponentId,
+    w: &SlotWriter,
+) -> bool {
+    let owner = w.owner.unwrap_or(component);
+    result.components[&owner]
+        .hook_provenance
+        .iter()
+        .any(|p| p.internal && p.label == w.slot)
 }
 
 /// A row of `setter` handed, or whose dispatching call sits in code handed,
@@ -1263,12 +1288,23 @@ fn render_pass_slots(
 /// stores what the slot holds (the eager bailout), settles: it stores the
 /// slot's own content, or one value known in advance while no other write
 /// that recurs at every render — in a render pass, or on a microtask a
-/// render or a memo body schedules — may move the slot away from it.
+/// render or a memo body schedules — may move the slot away from it. A
+/// reducer's dispatch has no eager bailout: React renders the component to
+/// run the reducer, and that render schedules the write again whatever the
+/// reducer returns (#526). In a parent, that render hands the component
+/// nothing new.
 fn microtask_settles(
     w: &SlotWriter,
     result: &crate::engine::ProgramAnalysisResult,
     component: crate::ir::ComponentId,
 ) -> bool {
+    let reduced = result.components[&component]
+        .hooks
+        .iter()
+        .any(|h| matches!(h, HookEntry::State { label, reducer: Some(_), .. } if *label == w.slot));
+    if w.owner.is_none() && reduced {
+        return false;
+    }
     let recurring = |o: &&SlotWriter| {
         o.slot == w.slot
             && (in_render_pass(o)

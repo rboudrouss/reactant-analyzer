@@ -12,6 +12,10 @@ impl Rule for WideningInfo {
         "widening-info"
     }
 
+    fn reads_models(&self) -> bool {
+        true
+    }
+
     fn check(&self, ctx: &RuleCtx) -> Vec<Diagnostic> {
         let (result, component) = (ctx.program(), ctx.component());
         let result = &result.components[&component];

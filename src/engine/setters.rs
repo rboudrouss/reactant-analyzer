@@ -1756,6 +1756,10 @@ pub struct InlineRegions {
     /// arguments call or construct resolve, as [`InlineRegion::from`] is for
     /// a render region. An entry with no row is the component's own.
     pub entry_files: HashMap<HookLabel, std::path::PathBuf>,
+    /// The call each name of the render holds the result of, for a call a
+    /// hook's entry keeps as written and whose render statement was spliced
+    /// (#561).
+    pub results: HashMap<crate::ir::types::Var, crate::ir::types::ExprId>,
 }
 
 impl InlineRegions {
@@ -4002,7 +4006,8 @@ impl<'a> SetterWalk<'a> {
                 // element's props brings `on*` members React calls as it
                 // calls written ones (#430): one listener of any event,
                 // holding what the relation says those members hold.
-                let event_prop = native && crate::lowering::hook_extractor::is_event_prop(name);
+                let event_prop =
+                    native && crate::lowering::hook_extractor::is_native_event_prop(name);
                 let spread = native && name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX);
                 let hears = match event_prop {
                     true => Events::of_prop(name),

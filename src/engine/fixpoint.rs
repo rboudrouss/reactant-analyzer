@@ -5,7 +5,7 @@ use crate::{
         AbstractDomain, AnalysisCtx, AnalyzeChildFn, FixpointCtx, Heap, InterCtx, Transfer,
         impls::{Stability, StateValue},
         interp::exec_fn_value,
-        stores::{AbstractEnv, MemoStore, StateStore},
+        stores::{AbstractEnv, MemoStore, Path, StateStore},
     },
     ir::{
         ComponentId,
@@ -715,11 +715,13 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let query = FixpointCtx {
         callbacks: &callback_bodies,
         hooks: &hooks,
+        hook_provenance: &hook_provenance,
         reducers: &reducers,
         dispatches: &dispatches,
         hook_args: &hook_args,
         hands_back: &hands_back,
         hook_reads: &hook_reads,
+        results: &inline_regions.results,
         module: &module_names,
         packages: &package_names,
         packages_intact: program.modules.packages_intact(),
@@ -733,16 +735,17 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         consts: &module_consts,
         cells: &program.contexts,
     };
-    // A `useCallback` value is placed where its recompute hands it back (a
-    // literal's closure at the hook's site, or the argument's sites, #320),
-    // which a name holding it may not follow (a rename through a body the
-    // heap does not see): its body may also run wherever an escaped closure
-    // may (#254).
+    // A `useCallback` literal is a closure as any other, at the hook's site
+    // (#320): it runs with the escaped ones where the heap says it escapes.
+    // One of any other argument may stand for a function nothing places.
     let escaped_bodies: Vec<(&[Var], &CFG)> = hooks
         .iter()
         .filter_map(|h| match h {
             HookEntry::Callback {
-                params, body_cfg, ..
+                params,
+                body_cfg,
+                literal: false,
+                ..
             } => Some((params.as_slice(), body_cfg)),
             _ => None,
         })
@@ -784,6 +787,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             let envs = analyze_cfg(transfer, cfg, entry, &mut ac);
             if let Some(label) = effect {
@@ -793,7 +797,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                     {
                         let mut ran = crate::domains::interp::Ran::default();
                         // React calls a cleanup with no argument.
-                        let none = crate::domains::interp::Args::exactly(&[]);
+                        let at = (comp_id.hook_site(label), crate::engine::calls::CLEANUP);
+                        let none = crate::domains::interp::Args::exactly(&[]).from(at);
                         let _ = exec_fn_value(transfer, ret, none, env, &mut ac, 0, &mut ran);
                         ac.record(|r| {
                             r.record_escape(
@@ -921,6 +926,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: true,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             let updates = hooks
                 .iter()
@@ -963,6 +969,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: true,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             for hook in &hooks {
                 if let HookEntry::Ref { label, init, .. } = hook {
@@ -1093,6 +1100,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: false,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             crate::domains::interp::run_escaped(transfer, &escaped_bodies, &env_exit, &mut ac);
             state_from_handlers = state_from_handlers.join(&out);
@@ -1187,7 +1195,12 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let final_state = state;
     let mut hook_calls = collect_hook_calls(&hooks, &render_cfg);
     for call in &mut hook_calls {
-        call.opaque &= !context_reads.contains_key(&call.label);
+        // React's `useContext` reads what the nearest provider gives, a
+        // value the analysis may not know: nothing it calls is unseen.
+        call.opaque &= !context_reads.contains_key(&call.label)
+            && !hook_provenance
+                .iter()
+                .any(|p| p.label == call.label && p.react && p.origin_hook == "useContext");
     }
     let effect_info = collect_effect_info(&hooks);
     let handler_info = collect_handler_info(&hooks);
@@ -2112,10 +2125,6 @@ fn expand_custom_hooks(
     comp_file: &std::path::Path,
     modules: &crate::engine::ModuleScope,
 ) {
-    let Some(reg) = hook_registry else {
-        return;
-    };
-
     // Ancestry by entry label; an entry with no row is the component's own.
     let mut ancestry: HashMap<HookLabel, Ancestry<crate::engine::hook_registry::HookKey>> =
         HashMap::new();
@@ -2145,14 +2154,18 @@ fn expand_custom_hooks(
         let custom_label = hooks[i].label();
         let chain = ancestry.get(&custom_label).cloned().unwrap_or_default();
 
-        // The call's own import settles the body, through re-exports; only
-        // an unimported name falls back to the name (ADR-013, #226).
-        let hook_ir_opt = reg.resolve_call(
-            &name,
-            callee,
-            import_source.as_deref(),
-            resolved_file.as_deref(),
-        );
+        // React's own hook is its model; any other call's import settles the
+        // body, through re-exports, and only an unimported name falls back to
+        // the name (ADR-013, #226).
+        let model = react_model(hook_provenance, custom_label, &name);
+        let hook_ir_opt = model.or_else(|| {
+            hook_registry?.resolve_call(
+                &name,
+                callee,
+                import_source.as_deref(),
+                resolved_file.as_deref(),
+            )
+        });
         // A receiver no import settles holds no package's hook a summary
         // could answer for: with no program hook of the name, it is code the
         // analysis does not see (#451).
@@ -2350,20 +2363,39 @@ fn expand_custom_hooks(
                 h
             })
             .collect();
+        let call_span = hooks[i].span();
+        let mut remapped = remapped;
+        if model.is_some() {
+            crate::ir::respan_hooks(&mut remapped, call_span);
+        }
 
         // Splice the hook's WHOLE body CFG at its call site (the HookMarker
         // binding), binding the return to the caller variable. Fixes the
         // multi-block-body FN (only the entry block used to survive) and the
         // destructuring rebind (the return is now actually bound).
         let body = remap_cfg(hook_ir.body_cfg.clone(), off);
-        let body = match callee {
+        let mut body = match callee {
             HookCallee::Either => or_unseen(
                 body,
                 Expr::HookMarker(custom_label, crate::ir::expr::MarkerVal::Unknown),
             ),
             _ => body,
         };
-        let marker = find_hook_marker(render_cfg, custom_label);
+        let mut marker = find_hook_marker(render_cfg, custom_label);
+        // A model's call keeps its row, and so its place in the render: the
+        // model is what runs there, after it.
+        if model.is_some() {
+            crate::ir::respan_cfg(&mut body, call_span);
+            if let Some((block_id, stmt_idx, _)) = &mut marker
+                && let Some(block) = render_cfg.blocks.get_mut(block_id)
+            {
+                let anchor = Expr::HookMarker(custom_label, crate::ir::expr::MarkerVal::Undefined);
+                block
+                    .stmts
+                    .insert(*stmt_idx, Stmt::ExprStmt(anchor, call_span));
+                *stmt_idx += 1;
+            }
+        }
         let bound_temp = marker.as_ref().and_then(|(_, _, v)| v.clone());
         if let Some((block_id, stmt_idx, bound_var)) = marker {
             let range = crate::ir::splice_callee_into_cfg(
@@ -2376,7 +2408,8 @@ fn expand_custom_hooks(
                     args: &call_args,
                     bound_var: bound_var.as_ref(),
                     rename: &rename,
-                    every_call_spliced: reg.spliced_only(hook_ir),
+                    every_call_spliced: model.is_some()
+                        || hook_registry.is_some_and(|r| r.spliced_only(hook_ir)),
                 },
             );
             // Provenance region (ADR-027 §4): the hook's render-level
@@ -2384,7 +2417,9 @@ fn expand_custom_hooks(
             // wrapper-mediated, chained to whatever region the call site
             // itself sat in.
             // (A bailed splice grafts nothing — nothing to record.)
-            if let Some(r) = range {
+            if let Some(r) = range
+                && model.is_none()
+            {
                 crate::engine::setters::InlineRegion::record(
                     &mut regions.render,
                     block_id,
@@ -2427,12 +2462,16 @@ fn expand_custom_hooks(
 
         // Provenance (ADR-019): the hook's body now lives inside this
         // component's CFG; spans in it point into the file it is written in.
-        origins.push(crate::engine::InlineOrigin {
-            name: name.clone(),
-            from: hook_ir.body_file().to_path_buf(),
-            kind: crate::engine::InlineKind::Hook,
-            bound: bound_temp,
-        });
+        // A model is no code of the program's: nothing in it has another
+        // place or other names than the call's.
+        if model.is_none() {
+            origins.push(crate::engine::InlineOrigin {
+                name: name.clone(),
+                from: hook_ir.body_file().to_path_buf(),
+                kind: crate::engine::InlineKind::Hook,
+                bound: bound_temp,
+            });
+        }
 
         // Provenance rows (ADR-023 step 1): the hook's own rows join the
         // component's table under the same label offset as its entries,
@@ -2443,6 +2482,8 @@ fn expand_custom_hooks(
             crate::ir::hooks::HookProvenance {
                 label: p.label + offset,
                 inlined: true,
+                internal: model.is_some(),
+                span: if model.is_some() { call_span } else { p.span },
                 ..p.clone()
             }
         }));
@@ -2455,16 +2496,24 @@ fn expand_custom_hooks(
         let inner = chain.enter(key);
         for h in &remapped {
             ancestry.insert(h.label(), inner.clone());
-            regions
-                .entry_files
-                .insert(h.label(), hook_ir.body_file().to_path_buf());
+            if model.is_none() {
+                regions
+                    .entry_files
+                    .insert(h.label(), hook_ir.body_file().to_path_buf());
+            }
         }
 
         // Replace the Custom entry with the hook's remapped sub-entries; an
         // `Either` call keeps it as its unseen side, after them.
+        // A model's call keeps its entry too, which hands no code anything.
         match &mut hooks[i] {
-            HookEntry::Custom { callee, .. } if *callee == HookCallee::Either => {
+            HookEntry::Custom { callee, args, .. }
+                if *callee == HookCallee::Either || model.is_some() =>
+            {
                 *callee = HookCallee::Unseen;
+                if model.is_some() {
+                    args.clear();
+                }
             }
             _ => {
                 hooks.remove(i);
@@ -2475,6 +2524,21 @@ fn expand_custom_hooks(
         }
         // Don't increment i re-examine position i (first inlined entry, may itself be Custom).
     }
+}
+
+/// The model of the hook the row `label` records, when React's own.
+fn react_model(
+    provenance: &[crate::ir::hooks::HookProvenance],
+    label: HookLabel,
+    name: &str,
+) -> Option<&'static crate::ir::hook_ir::HookIR> {
+    let row = provenance.iter().find(|p| p.label == label)?;
+    let package = match row.specifier.as_deref() {
+        _ if row.react => "react",
+        Some("react-dom") if row.file.is_none() => "react-dom",
+        _ => return None,
+    };
+    crate::registry::react_hooks::model(package, name)
 }
 
 /// What the options of a library hook call written in `file` may hold, as
@@ -2916,10 +2980,40 @@ struct InlineCtx<'a, 'm> {
     salt: &'a mut SpliceIds,
     /// The free names the splices renamed (#354).
     names: &'a mut SplicedNames<'m>,
+    /// The calls the hooks' entries keep ([`calls_kept_by`]).
+    kept: HashSet<crate::ir::types::ExprId>,
+    /// The names that hold the result of a spliced one.
+    results: &'a mut HashMap<Var, crate::ir::types::ExprId>,
     /// Set once the budget cut a call off anywhere. The caller turns it into
     /// the `analysis-limit` Info: a *silent* truncation is what lets a
     /// component publish assurances over code that was never read.
     truncated: bool,
+}
+
+/// The calls the entries of `hooks` keep as written, which run in render
+/// statements of their own (#193).
+fn calls_kept_by(hooks: &[HookEntry]) -> HashSet<crate::ir::types::ExprId> {
+    fn calls(e: &Expr, out: &mut HashSet<crate::ir::types::ExprId>) {
+        match e {
+            Expr::FnLit { .. } => return,
+            Expr::Call { id, .. } if *id != crate::ir::expr::SYNTHETIC_CALL => {
+                out.insert(*id);
+            }
+            _ => {}
+        }
+        e.for_each_child(&mut |c| calls(c, out));
+    }
+    let mut out = HashSet::new();
+    for hook in hooks {
+        for e in hook
+            .call_exprs()
+            .into_iter()
+            .chain(hook.callback_argument())
+        {
+            calls(e, &mut out);
+        }
+    }
+    out
 }
 
 /// Splice every statement-level call to a known utility into the caller's
@@ -2955,6 +3049,8 @@ fn expand_utility_calls(
         origins,
         salt,
         names,
+        kept: calls_kept_by(hooks),
+        results: &mut regions.results,
         truncated: false,
     };
     inline_in_cfg(render_cfg, &mut ctx, &mut regions.render);
@@ -3362,7 +3458,8 @@ impl ModuleFunctions<'_, '_> {
         let params: Vec<Var> = params.iter().map(renamed).collect();
         let body = crate::ir::rename_vars_cfg(body.clone(), &rename);
         let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
-        self.heap.alloc_fn(site, &params, &body, &captured, owner);
+        self.heap
+            .alloc_fn(site, &params, &body, &captured, owner, &Path::default());
     }
 }
 
@@ -3625,9 +3722,15 @@ fn inline_in_cfg(
             .find(|r| r.start <= block_id && block_id < r.end)
             .map(|r| r.from.clone())
             .unwrap_or_else(|| ctx.caller_file.to_path_buf());
-        let bound = match &cfg.blocks[&block_id].stmts[stmt_idx] {
-            Stmt::Let { var, .. } => Some(var.clone()),
-            _ => None,
+        let (bound, call) = match &cfg.blocks[&block_id].stmts[stmt_idx] {
+            Stmt::Let { var, rhs, .. } => (
+                Some(var.clone()),
+                match rhs.peel_ts() {
+                    Expr::Call { id, .. } => Some(*id),
+                    _ => None,
+                },
+            ),
+            _ => (None, None),
         };
         if let Some((range, exported, from)) = splice_one_call(
             cfg,
@@ -3638,6 +3741,9 @@ fn inline_in_cfg(
             ctx.salt,
             ctx.names,
         ) {
+            if let (Some(var), Some(id)) = (&bound, call.filter(|id| ctx.kept.contains(id))) {
+                ctx.results.insert(var.clone(), id);
+            }
             ctx.origins.push(crate::engine::InlineOrigin {
                 name: name.clone(),
                 from: from.clone(),

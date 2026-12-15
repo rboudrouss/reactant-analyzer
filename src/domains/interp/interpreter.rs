@@ -6,7 +6,10 @@ use crate::{
     domains::{
         AbstractDomain, AnalysisCtx, Stability, Transfer,
         impls::StateValue,
-        stores::{AbstractEnv, EnvVal, Heap, HeapValue, Members, Sites, member_key, resolve_locs},
+        stores::{
+            AbstractEnv, CallAt, EnvVal, Heap, HeapValue, Members, Path, Sites, member_key,
+            resolve_locs,
+        },
         transfer::returns_no_input,
     },
     engine::{
@@ -184,20 +187,25 @@ pub(crate) fn run_body<T: Transfer>(
 /// [`run_body`] for the body reached at `site`: its statements are that
 /// body's, whichever component's analysis runs it — a parent's closure a
 /// child calls is the parent's copy (#390). What a reader entering the body
-/// at `site` reads.
+/// at `site` reads. `path` is the run ([`Path`]): what the body returns is
+/// allocated by it too ([`returned_sites`]).
 pub(crate) fn run_body_at<T: Transfer>(
     transfer: &T,
     site: ExprId,
     body: &Arc<CFG>,
     entry_env: AbstractEnv<T::Domain>,
+    path: Path,
     ctx: &mut AnalysisCtx<T::Domain>,
     depth: usize,
-) -> Run<T::Domain> {
+) -> (T::Domain, Option<Sites>) {
     let at = crate::engine::calls::StmtAt::of_site(site, None);
-    let outer = std::mem::replace(&mut ctx.stmt, at);
+    let stmt = std::mem::replace(&mut ctx.stmt, at);
+    let caller = std::mem::replace(&mut ctx.path, path);
     let run = run_body(transfer, body, entry_env, ctx, depth);
-    ctx.stmt = outer;
-    run
+    ctx.stmt = stmt;
+    let sites = returned_sites(transfer, body, &run.exits, ctx);
+    ctx.path = caller;
+    (run.ret, sites)
 }
 
 /// What one run of [`run_cfg`] over a body leaves behind, besides the writes
@@ -804,7 +812,10 @@ fn run_accessor<T: Transfer>(
 ) -> bool {
     // Past the inlining budget the body is listed, not run.
     let mut ran = match depth >= MAX_INLINE_DEPTH {
-        true => Ran::listing(),
+        true => {
+            note_capped(ctx);
+            Ran::listing()
+        }
         false => Ran::default(),
     };
     let returned = exec_heap_fns(
@@ -1031,7 +1042,10 @@ fn call_members<T: Transfer>(
             // Past the inlining budget the methods are listed, not run, and
             // one that reads its receiver runs later with `this` unknown.
             let mut ran = match depth >= MAX_INLINE_DEPTH {
-                true => Ran::listing(),
+                true => {
+                    note_capped(ctx);
+                    Ran::listing()
+                }
                 false => Ran::default(),
             };
             returned = exec_heap_fns(
@@ -1291,18 +1305,28 @@ fn exec_stmt_core<T: Transfer>(
                 }
                 _ => alloc_literal(transfer, rhs, env, ctx),
             };
-            // What is written into a ref escapes too: it outlives the render,
-            // and a context value or a module binding may hand it where no
-            // row follows (#268).
-            if placed.as_ref().is_some_and(|s| ctx.heap.persists(s))
+            // What is written into a ref code the analysis does not see holds
+            // is that code's too (#268); any other ref is read where the
+            // program reads it (#551).
+            if placed.as_ref().is_some_and(|s| ctx.heap.unseen_ref(s))
                 && let Some(sites) = &rhs_sites
             {
                 ctx.heap.escape(sites);
             }
             let val = transfer.eval_expr(rhs, env, ctx);
-            let Some(sv) = val.as_state_value() else {
+            let Some(mut sv) = val.as_state_value() else {
                 return;
             };
+            // An object this render did not build (a ref's) is read at later
+            // renders, which find there what this one stored.
+            if sv.reference == Stability::PerRender
+                && transfer
+                    .eval_expr(obj, env, ctx)
+                    .as_state_value()
+                    .is_none_or(|o| o.reference != Stability::PerRender)
+            {
+                sv.reference = Stability::MayBeFresh;
+            }
             let new_val = EnvVal::located(rhs_sites, sv);
             // The member the write names: a field, or a constant key. Any
             // other key may be any member — the write joins into each, and
@@ -1454,10 +1478,11 @@ fn bind_rhs<T: Transfer>(
     if let Expr::HookMarker(label, MarkerVal::StableRef) = rhs {
         let id = ctx.component.hook_site(*label);
         if ctx.heap.get(id).is_none() {
+            let undefined = EnvVal::Val(StateValue::undefined());
             let members = Members {
                 persists: true,
                 plain: true,
-                ..Members::default()
+                ..Members::exactly(HashMap::from([("current".to_string(), undefined)]))
             };
             ctx.heap.insert(id, HeapValue::Obj(members));
         }
@@ -1510,6 +1535,9 @@ fn bind_rhs<T: Transfer>(
     if let Some(labels) = callbacks {
         env.bind_callbacks(var.to_string(), labels);
     }
+    if let Some(call) = ctx.query.result_of(var) {
+        ctx.returns.record(call, env.lookup_env_val(var).as_ref());
+    }
 }
 
 /// The allocation sites `expr` denotes, allocating the literals it is: the one
@@ -1536,7 +1564,8 @@ pub(crate) fn alloc_literal<T: Transfer>(
             params,
             body_cfg,
         } => {
-            ctx.heap.alloc_fn(*id, params, body_cfg, env, ctx.component);
+            ctx.heap
+                .alloc_fn(*id, params, body_cfg, env, ctx.component, &ctx.path);
             return Some(Sites::closed([*id]));
         }
         Expr::ObjectLit { id, fields } => {
@@ -1701,7 +1730,7 @@ pub(crate) fn alloc_literal<T: Transfer>(
         Expr::New { id, .. } => return ctx.returns.get(*id).and_then(|v| v.sites().cloned()),
         other => return resolve_locs(other, env, ctx.heap),
     };
-    ctx.heap.alloc_obj(id, members);
+    ctx.heap.alloc_obj(id, members, &ctx.path);
     Some(Sites::closed([id]))
 }
 
@@ -1728,7 +1757,8 @@ pub(crate) fn callback_sites<T: Transfer>(
                 .callback_body(*label)
                 .unwrap_or_else(|| Arc::new(body_cfg.clone()));
             let id = ctx.component.hook_site(*label);
-            ctx.heap.alloc_fn(id, params, &body, env, ctx.component);
+            ctx.heap
+                .alloc_fn(id, params, &body, env, ctx.component, &ctx.path);
             Some(Sites::closed([id]))
         }
         _ => alloc_literal(transfer, hook.callback_argument()?, env, ctx),
@@ -1919,6 +1949,39 @@ pub(crate) fn call_targets<T: Transfer>(
     }
 }
 
+/// Does a call of `fn_` only store `arg` in slots of this component, where
+/// [`write_one_slot`] places it (#471)? A function is called by React, a
+/// reducer no body stands for is code the analysis does not see, and another
+/// component's slot is read in its own heap.
+fn kept_in_slot<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    arg: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    let named = matches!(fn_, Expr::Var(name) if env.setter_labels(name).is_some());
+    let surely_setter = named
+        || transfer
+            .eval_expr(fn_, env, ctx)
+            .as_state_value()
+            .is_some_and(|v| v.surely_setter());
+    if !surely_setter || matches!(arg, Expr::FnLit { .. } | Expr::Spread(_)) {
+        return false;
+    }
+    let targets = call_targets(transfer, fn_, env, ctx);
+    if !targets.iter().all(|&(owner, label)| {
+        owner == ctx.component && !matches!(ctx.query.reducer(owner, label), Some(Reducer::Opaque))
+    }) {
+        return false;
+    }
+    let sites = alloc_literal(transfer, arg, env, ctx);
+    transfer
+        .eval_expr(arg, env, ctx)
+        .as_state_value()
+        .is_some_and(|v| !ctx.heap.may_be_function(&v, sites.as_ref()))
+}
+
 /// One evaluation of a call through `fn_`, for the call relation (ADR-047):
 /// the slots it wrote and what each stored, the bodies it ran (or stands
 /// for), whether the callee may be something neither names, and whether it
@@ -2043,9 +2106,10 @@ fn write_one_slot<T: Transfer>(
             // dispatches (#390).
             let at = crate::engine::calls::StmtAt::of_component(owner, None);
             let outer = std::mem::replace(&mut ctx.stmt, at);
+            let caller = std::mem::replace(&mut ctx.path, Path::SEVERAL);
             let run = run_body(transfer, &body, scope, ctx, depth + 1);
             let sites = returned_sites(transfer, &body, &run.exits, ctx);
-            ctx.stmt = outer;
+            (ctx.stmt, ctx.path) = (outer, caller);
             (run.ret, sites)
         }
         Some(Reducer::Opaque) => (T::Domain::top(), None),
@@ -2061,9 +2125,8 @@ fn write_one_slot<T: Transfer>(
                 let mut sub_env = handed_env(updater, env, ctx).into_owned();
                 let given = [current];
                 bind_params(&mut sub_env, params, Args::exactly(&given));
-                let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
-                let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
-                (run.ret, sites)
+                let path = ctx.path.clone();
+                run_body_at(transfer, *id, body_cfg, sub_env, path, ctx, depth + 1)
             }
             // Any other function React calls too, and what it returns no run
             // here bounds (#455).
@@ -2083,6 +2146,39 @@ fn write_one_slot<T: Transfer>(
     };
     ctx.write_slot(owner, label, next.clone(), sites);
     next
+}
+
+/// The depth a closure at `site` runs at, called at `depth`: one more, unless
+/// it is the callback of one of React's own hooks, whose frame is no code of
+/// the program.
+fn inlined_depth<D: AbstractDomain>(ctx: &AnalysisCtx<D>, site: ExprId, depth: usize) -> usize {
+    depth + usize::from(!ctx.query.is_model_site(ctx.component, site))
+}
+
+/// Record that the walk of this component left a body out at the depth cap.
+fn note_capped<D: AbstractDomain>(ctx: &mut AnalysisCtx<D>) {
+    if let Some(inter) = ctx.inter {
+        inter
+            .stats
+            .borrow_mut()
+            .callback_depth_capped
+            .insert(inter.component);
+    }
+}
+
+/// A call of a setter handed values that run nothing: a slot write, which
+/// lands past the depth cap too, and no body to leave out.
+fn plain_setter_call<D: AbstractDomain>(expr: &Expr, env: &AbstractEnv<D>) -> bool {
+    fn plain(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(_) | Expr::Var(_) | Expr::StateVal(_) | Expr::SummaryVal(_) => true,
+            Expr::BinOp { lhs, rhs, .. } => plain(lhs) && plain(rhs),
+            Expr::UnaryOp { arg, .. } => plain(arg),
+            _ => false,
+        }
+    }
+    matches!(expr, Expr::Call { fn_, args, .. }
+        if classify_callee(fn_, env, || false) == TriggerClass::Setter && args.iter().all(plain))
 }
 
 /// Per-expression effect walk: every call in `expr` runs its effects — the
@@ -2112,12 +2208,11 @@ fn exec_callbacks_depth<T: Transfer>(
     depth: usize,
 ) -> Option<EnvVal<T::Domain>> {
     let capped = depth >= MAX_INLINE_DEPTH;
-    if capped && let Some(inter) = ctx.inter {
-        inter
-            .stats
-            .borrow_mut()
-            .callback_depth_capped
-            .insert(inter.component);
+    if capped
+        && matches!(expr, Expr::Call { .. } | Expr::New { .. })
+        && !plain_setter_call(expr, env)
+    {
+        note_capped(ctx);
     }
     match expr {
         Expr::Call { id, fn_, args } => {
@@ -2185,11 +2280,12 @@ fn exec_callbacks_depth<T: Transfer>(
                 // member chain (B5: `setTimeout(tick)`, `setTimeout(api.tick)`)
                 // through the heap closures it resolves to — with what the
                 // callee passes it, and what it returns goes back to the
-                // callee. Any other argument — of a setter, whose updater
-                // also runs in the slot write below, of a subscription, of an
+                // callee. Any other argument — an updater, which also runs
+                // in the slot write below, one of a subscription, of an
                 // unknown callee, or past the inlining budget — is handed to
                 // code the analysis does not run (#254), unless the callee is
-                // closed: its bodies, run below, are all that receives it.
+                // closed: its bodies, run below, are all that receives it;
+                // or is a setter, which stores it ([`kept_in_slot`]).
                 if runs_args && i < positional {
                     let given = callback_args(transfer, fn_, i, env, ctx);
                     let mut ran = Ran::default();
@@ -2197,7 +2293,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     let returned = exec_fn_value(
                         transfer,
                         arg,
-                        Args::at_least(&given),
+                        Args::at_least(&given).from((*id, i)),
                         &handed_env(arg, env, ctx),
                         ctx,
                         depth,
@@ -2248,7 +2344,9 @@ fn exec_callbacks_depth<T: Transfer>(
                     }
                 }
                 if (!(runs_args && i < positional) || named.program) && !inert {
-                    let sites = match closed && !matches!(arg, Expr::Spread(_)) {
+                    let held = closed && !matches!(arg, Expr::Spread(_))
+                        || kept_in_slot(transfer, fn_, arg, env, ctx);
+                    let sites = match held {
                         true => alloc_literal(transfer, arg, env, ctx),
                         false => escape_at(transfer, arg, env, ctx, Some((*id, i))),
                     };
@@ -2304,7 +2402,8 @@ fn exec_callbacks_depth<T: Transfer>(
                         Some(tail) => Args::then_any(&passed, tail),
                         None => Args::exactly(&passed),
                     };
-                    let bound = bound.on(receiver.as_ref());
+                    let at = (*id, crate::engine::calls::CALLEE);
+                    let bound = bound.on(receiver.as_ref()).from(at);
                     returned = exec_fn_value(transfer, fn_, bound, env, ctx, depth, &mut ran);
                     // The listing came before the arguments ran: one that
                     // changed what the callee reads (`o.m(o.m = g)`) left the
@@ -2475,7 +2574,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     .lookup_env_val(THIS)
                     .unwrap_or_else(|| EnvVal::Val(T::Domain::top())),
                 false => {
-                    ctx.heap.alloc_obj(*id, Members::default());
+                    ctx.heap.alloc_obj(*id, Members::default(), &ctx.path);
                     let fresh =
                         T::Domain::from_state_value(StateValue::reference(Stability::PerRender));
                     EnvVal::located(Some(Sites::closed([*id])), fresh)
@@ -2540,9 +2639,9 @@ fn exec_callbacks_depth<T: Transfer>(
                         continue;
                     }
                     // A spread hands React its operand's own members, and
-                    // React calls the `on*` ones (#430): those of the
-                    // objects the heap places, when it places every member
-                    // the operand may hold; else the whole value.
+                    // React calls the `on*` ones and `ref` (#430): those of
+                    // the objects the heap places, when it places every
+                    // member the operand may hold; else the whole value.
                     match name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX) {
                         true => match spread_handlers(transfer, val, env, ctx) {
                             Some(handlers) => {
@@ -2579,8 +2678,8 @@ fn exec_callbacks_depth<T: Transfer>(
     }
 }
 
-/// The `on*` members a spread of `operand` on a host element hands React
-/// (#430), when the heap places every member the operand may hold: each of
+/// The `on*` members and the `ref` a spread of `operand` on a host element
+/// hands React (#430), when the heap places every member the operand may hold: each of
 /// its sites is an object whose members are exactly the named ones (not
 /// open, no member under an unknown name, not held by code the analysis
 /// does not see, no synthetic key — a spread, a computed key, an accessor).
@@ -2607,7 +2706,9 @@ fn spread_handlers<T: Transfer>(
             if crate::ir::expr::is_synthetic_key(name) {
                 return None;
             }
-            if crate::lowering::hook_extractor::is_event_prop(name) && !handlers.contains(name) {
+            if (crate::lowering::hook_extractor::is_native_event_prop(name) || name == "ref")
+                && !handlers.contains(name)
+            {
                 handlers.push(name.clone());
             }
         }
@@ -2979,7 +3080,7 @@ fn named_callee<T: Transfer>(
         match ctx.heap.get(*id) {
             Some(HeapValue::Obj(o)) if o.named.contains_key(field.as_str()) => {
                 named.program = true;
-                named.builtin |= o.unseen || o.persists;
+                named.builtin |= o.unseen;
             }
             _ => named.builtin = true,
         }
@@ -3187,8 +3288,11 @@ pub(crate) fn seed_ref<T: Transfer>(
 ) {
     let id = ctx.component.hook_site(label);
     let sites = alloc_literal(transfer, init, env, ctx);
-    // What a ref holds escapes, as a write into `current` does.
-    if let Some(sites) = &sites {
+    // What a ref holds escapes where the ref did, as a write into `current`
+    // does.
+    if let Some(sites) = &sites
+        && ctx.heap.unseen_ref(&Sites::closed([id]))
+    {
         ctx.heap.escape(sites);
     }
     let Some(val) = transfer.eval_expr(init, env, ctx).as_state_value() else {
@@ -3226,7 +3330,7 @@ pub(crate) fn seed_slot<T: Transfer>(
         false => given,
         true => {
             let mut ran = Ran::default();
-            let none = Args::exactly(&[]);
+            let none = Args::exactly(&[]).from((ctx.component.hook_site(label), 0));
             let returned = match exec_fn_value(transfer, init, none, env, ctx, 0, &mut ran) {
                 Some(r) => EnvVal::located(
                     r.sites().cloned(),
@@ -3324,7 +3428,7 @@ fn run_escaped_rounds<T: Transfer>(
             let returned = exec_heap_fns(
                 transfer,
                 Sites::closed([id]),
-                Args::unknown(),
+                Args::unknown().from((id, 0)),
                 env,
                 ctx,
                 0,
@@ -3405,6 +3509,9 @@ pub(crate) struct Args<'a, D> {
     /// (`r.m(…)`, an accessor's read or write of `r`), `None` for any other
     /// call, whose `this` is ⊤.
     pub this: Option<&'a EnvVal<D>>,
+    /// The one call that hands them, at the position it runs the body from
+    /// ([`Path::through`]).
+    pub from: Option<CallAt>,
 }
 
 impl<D> Clone for Args<'_, D> {
@@ -3423,6 +3530,7 @@ impl<'a, D> Args<'a, D> {
             more: false,
             tail: None,
             this: None,
+            from: None,
         }
     }
 
@@ -3433,6 +3541,7 @@ impl<'a, D> Args<'a, D> {
             more: true,
             tail: None,
             this: None,
+            from: None,
         }
     }
 
@@ -3443,6 +3552,7 @@ impl<'a, D> Args<'a, D> {
             more: true,
             tail: Some(tail),
             this: None,
+            from: None,
         }
     }
 
@@ -3455,6 +3565,14 @@ impl<'a, D> Args<'a, D> {
     pub fn on(self, receiver: Option<&'a EnvVal<D>>) -> Self {
         Args {
             this: receiver,
+            ..self
+        }
+    }
+
+    /// These arguments, handed by the call at `at`.
+    pub fn from(self, at: CallAt) -> Self {
+        Args {
+            from: Some(at),
             ..self
         }
     }
@@ -3823,9 +3941,9 @@ pub(crate) fn exec_fn_value<T: Transfer>(
             }
             let mut sub_env = env.clone();
             bind_params(&mut sub_env, params, args);
-            let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
-            let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
-            Some(run.ret)
+            let path = ctx.path.through(args.from);
+            let (ret, sites) = run_body_at(transfer, *id, body_cfg, sub_env, path, ctx, depth + 1);
+            Some(ret)
                 .filter(|v| !v.is_bottom())
                 .map(|v| EnvVal::located(sites, v))
         }
@@ -3867,8 +3985,10 @@ pub(crate) fn exec_fn_value<T: Transfer>(
                             }
                             let mut env = env.clone();
                             bind_params(&mut env, params.as_deref().unwrap_or_default(), args);
-                            let ret =
-                                run_body_at(transfer, site, &body_cfg, env, ctx, depth + 1).ret;
+                            let inside = inlined_depth(ctx, site, depth);
+                            let path = ctx.path.through(args.from);
+                            let (ret, _) =
+                                run_body_at(transfer, site, &body_cfg, env, path, ctx, inside);
                             returned = Some(returned.map_or(ret.clone(), |r| r.join(&ret)));
                         }
                         None => open = true,
@@ -4056,14 +4176,15 @@ fn exec_heap_fns<T: Transfer>(
                 continue;
             }
             bind_params(&mut sub_env, &params, args);
-            let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, depth + 1);
-            let sites = returned_sites(transfer, &body_cfg, &run.exits, ctx);
-            record_returned(id, &body_cfg, sites.as_ref(), &run.ret, ctx);
+            let inside = inlined_depth(ctx, id, depth);
+            let path = ctx.path.through(args.from);
+            let (ret, sites) = run_body_at(transfer, id, &body_cfg, sub_env, path, ctx, inside);
+            record_returned(id, &body_cfg, sites.as_ref(), &ret, ctx);
             placed = Some(match placed {
                 None => sites,
                 Some(acc) => Sites::join_opt(acc.as_ref(), sites.as_ref()),
             });
-            returned = returned.join(&run.ret);
+            returned = returned.join(&ret);
         } else {
             open = true;
             ran.objects |= matches!(ctx.heap.get(id), Some(HeapValue::Obj(_)));
