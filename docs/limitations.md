@@ -296,7 +296,10 @@ that writes it (see *Cross-file limits*).
   writes into that store, so a `useSyncExternalStore` call is an `analysis-limit` Info and a loop
   through its snapshot is reported only where `getSnapshot` is known to return a new reference; the
   pending submission `useFormStatus` reads, which may differ at any render; `use`, read as an
-  ordinary call. `useId` is a string of unknown content
+  ordinary call. A `ref` the analysis cannot resolve (a prop) given to `useImperativeHandle` may be
+  a callback that calls the handle at commit, so its methods are followed there. A dispatcher of
+  React's (`startTransition`, an action's `dispatch`, `addOptimistic`) handed to code the analysis
+  does not follow is not reported as a hand-over. `useId` is a string of unknown content
   [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
 - Cross-component rules need the parent to be reached top-down. A parent analyzed only intra leaves
   `cross-component-infinite-loop` silent [#20](https://github.com/rboudrouss/reactant-analyzer/issues/20).
