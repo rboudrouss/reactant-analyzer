@@ -19,7 +19,7 @@
 //! value domain (`stability::join_idempotent_commutative`, `widen_equals_join`).
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -45,6 +45,42 @@ pub type ReachedFn = (ExprId, Arc<CFG>);
 /// The one member of a state slot's object ([`Heap::hold_in_slot`]), a key
 /// no source spells.
 const SLOT_KEY: &str = "[slot]";
+
+/// What a closure captures of its free names, read in one env: their values,
+/// their sites and their slot certificates ([`HeapValue::Fn`]).
+#[derive(Default)]
+struct Captures {
+    values: HashMap<Symbol, StateValue>,
+    locs: HashMap<Symbol, Sites>,
+    slots: HashMap<Symbol, HookLabel>,
+}
+
+impl Captures {
+    fn of<D: AbstractDomain>(free: &HashSet<Symbol>, env: &AbstractEnv<D>) -> Self {
+        Self {
+            values: free
+                .iter()
+                .filter(|v| env.contains(v))
+                .filter_map(|v| env.lookup(v).as_state_value().map(|sv| (v.clone(), sv)))
+                .collect(),
+            locs: free
+                .iter()
+                .filter_map(|v| {
+                    let sites = env.lookup_env_val(v)?.sites()?.clone();
+                    Some((v.clone(), sites))
+                })
+                .collect(),
+            slots: free
+                .iter()
+                .filter_map(|v| env.slot_label(v).map(|l| (v.clone(), l)))
+                .collect(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.locs.is_empty() && self.slots.is_empty()
+    }
+}
 
 /// Value stored at a heap location (indexed by `ExprId` allocation site).
 #[derive(Debug, Clone)]
@@ -892,35 +928,77 @@ impl Heap {
         env: &AbstractEnv<D>,
         owner: ComponentId,
     ) {
-        let free = compute_free_vars(body_cfg);
-        let captured = free
-            .iter()
-            .filter(|v| env.contains(v))
-            .filter_map(|v| env.lookup(v).as_state_value().map(|sv| (v.clone(), sv)))
-            .collect();
-        let captured_locs = free
-            .iter()
-            .filter_map(|v| {
-                let sites = env.lookup_env_val(v)?.sites()?.clone();
-                Some((v.clone(), sites))
-            })
-            .collect();
-        let captured_slots = free
-            .iter()
-            .filter_map(|v| env.slot_label(v).map(|l| (v.clone(), l)))
-            .collect();
+        let Captures {
+            values,
+            locs,
+            slots,
+        } = Captures::of(&compute_free_vars(body_cfg), env);
         self.insert(
             id,
             HeapValue::Fn {
                 params: params.to_vec(),
                 body_cfg: Arc::clone(body_cfg),
-                captured,
-                captured_locs,
+                captured: values,
+                captured_locs: locs,
                 owner,
-                captured_slots,
+                captured_slots: slots,
                 event: false,
             },
         );
+    }
+
+    /// Another component is about to receive what `roots` reach. A closure of
+    /// `owner` among it captures variables, and a name bound after it was
+    /// created is one it holds nothing of: it takes what `env`, `owner`'s at
+    /// the hand-over, binds it to.
+    pub fn capture_later_bindings<D: AbstractDomain>(
+        &mut self,
+        roots: impl IntoIterator<Item = ExprId>,
+        env: &AbstractEnv<D>,
+        owner: ComponentId,
+    ) {
+        let mut stack: Vec<ExprId> = roots.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let later = match self.get(id) {
+                Some(HeapValue::Fn {
+                    body_cfg,
+                    captured,
+                    captured_locs,
+                    owner: of,
+                    ..
+                }) if *of == owner => {
+                    let mut free = compute_free_vars(body_cfg);
+                    free.retain(|v| !captured.contains_key(v) && !captured_locs.contains_key(v));
+                    Captures::of(&free, env)
+                }
+                _ => Captures::default(),
+            };
+            if !later.is_empty()
+                && let Some(HeapValue::Fn {
+                    captured,
+                    captured_locs,
+                    captured_slots,
+                    ..
+                }) = self.get_mut(id)
+            {
+                captured.extend(later.values);
+                captured_locs.extend(later.locs);
+                captured_slots.extend(later.slots);
+            }
+            match self.get(id) {
+                Some(HeapValue::Obj(obj)) => {
+                    stack.extend(obj.values().filter_map(EnvVal::locs).flatten().copied());
+                }
+                Some(HeapValue::Fn { captured_locs, .. }) => {
+                    stack.extend(captured_locs.values().flat_map(|s| s.ids.iter().copied()));
+                }
+                None => {}
+            }
+        }
     }
 
     /// At `id`, the function React's `useEffectEvent` hands back for the

@@ -6,6 +6,7 @@ pub mod component_detector;
 mod const_scan;
 mod detector;
 pub mod expr_lower;
+mod hoisting;
 pub mod hook_detector;
 pub mod hook_extractor;
 pub mod import_resolution;
