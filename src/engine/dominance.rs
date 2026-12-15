@@ -315,6 +315,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         }
     }
 
@@ -384,6 +385,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         }
     }
 

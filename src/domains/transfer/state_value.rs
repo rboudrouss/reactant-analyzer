@@ -1509,7 +1509,9 @@ fn eval_unary(op: &UnaryOp, val: StateValue) -> StateValue {
             None => coerce_to_number(&val).unwrap_or_else(StateValue::top),
         },
         // A string or a symbol, which the domain does not model.
-        UnaryOp::ToKey | UnaryOp::Unknown => StateValue::top(),
+        UnaryOp::ToKey | UnaryOp::Iterate | UnaryOp::Dispose | UnaryOp::Unknown => {
+            StateValue::top()
+        }
     }
 }
 
@@ -2184,6 +2186,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
         let mut env = AbstractEnv::new();
         env.extend("r1".to_string(), StateValue::reference(Stability::Stable));
@@ -2283,6 +2286,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
 
         let mut heap = Heap::new();
@@ -2336,6 +2340,7 @@ mod tests {
                 to: 0,
                 kind: EdgeKind::Back,
             }],
+            constructs: true,
         };
 
         let mut entry_env = AbstractEnv::new();
@@ -2420,6 +2425,7 @@ mod tests {
                     kind: EdgeKind::Back,
                 },
             ],
+            constructs: true,
         }
     }
 
@@ -2576,6 +2582,7 @@ mod tests {
                     kind: EdgeKind::IfFalse,
                 },
             ],
+            constructs: true,
         };
 
         let mut heap = Heap::new();
@@ -2682,6 +2689,7 @@ mod tests {
                     kind: EdgeKind::Back,
                 },
             ],
+            constructs: true,
         };
 
         let mut heap = Heap::new();

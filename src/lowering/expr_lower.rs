@@ -167,11 +167,12 @@ pub(super) fn lower_class(class: &Class, builder: &mut BlockBuilder) -> Expr {
                 computed_key(&m.key, builder);
                 if let Some(body) = m.value.body.as_deref() {
                     let kind = FnKind::of(m.value.r#async, m.value.generator);
-                    let (params, body_cfg) = if m.r#static {
+                    let (params, mut body_cfg) = if m.r#static {
                         build_fn_body_cfg(&m.value.params, body, kind, false, &ctx)
                     } else {
                         build_member_body_cfg(&m.value.params, body, kind, &instance)
                     };
+                    body_cfg.constructs = false;
                     let fn_id = builder.next_expr_id();
                     let body = Expr::FnLit {
                         id: fn_id,
@@ -221,38 +222,45 @@ pub(super) fn lower_class(class: &Class, builder: &mut BlockBuilder) -> Expr {
                     inits.push((field_key(&a.key), a.value.as_ref(), a.span));
                 }
             }
-            // `static { … }` runs at definition time. Kept as a zero-arg body
-            // rather than lowered inline: over-approximating *when* it runs
-            // loses nothing, while splicing its blocks into a half-built
-            // expression would.
+            // `static { … }` runs where the class is evaluated (#530): a call
+            // of a zero-arg body there, rather than its blocks spliced into a
+            // half-built expression.
             ClassElement::StaticBlock(b) => {
-                let fn_id = builder.next_expr_id();
-                fields.push((
-                    synthetic_key(builder, "[static]"),
-                    Expr::FnLit {
-                        id: fn_id,
-                        params: vec![],
-                        body_cfg: Arc::new(build_stmts_cfg(&b.body, &ctx.static_member())),
-                    },
-                ));
+                let body = Expr::FnLit {
+                    id: builder.next_expr_id(),
+                    params: vec![],
+                    body_cfg: Arc::new(build_stmts_cfg(&b.body, &ctx.static_member())),
+                };
+                let run = Expr::Call {
+                    id: builder.next_call_id(),
+                    fn_: Box::new(body),
+                    args: vec![],
+                };
+                fields.push((synthetic_key(builder, "[static]"), run));
             }
             // A type-only index signature erases before anything runs.
             ClassElement::TSIndexSignature(_) => {}
         }
     }
 
-    // `class X extends base()` — the superclass expression runs too, where
-    // the class is defined; a `super(…)` constructs the class it names, read
-    // as written when that is a name or a member chain, and as a class the
-    // analysis does not see otherwise.
+    // `class X extends base()` — the superclass expression runs once, where
+    // the class is defined, and a `super(…)` constructs what it evaluated
+    // to (#530).
     let parent = class.super_class.as_ref().map(|super_class| {
         let lowered = lower_expr(super_class, builder);
-        let parent = if is_name_chain(&lowered) {
-            lowered.clone()
-        } else {
-            opaque()
+        let parent = match is_name_chain(&lowered) {
+            true => lowered,
+            false => {
+                let base = format!("__base_{}", class.span.start);
+                builder.push_stmt(Stmt::Let {
+                    var: base.clone(),
+                    rhs: lowered,
+                    span: builder.span_at(class.span.start),
+                });
+                Expr::Var(base)
+            }
         };
-        fields.push((synthetic_key(builder, "[extends]"), lowered));
+        fields.push((synthetic_key(builder, "[extends]"), parent.clone()));
         parent
     });
 
@@ -653,7 +661,12 @@ pub(super) fn lower_expr(expr: &Expression, builder: &mut BlockBuilder) -> Expr 
                                 synthetic_key(builder, COMPUTED_KEY_PREFIX)
                             }
                         };
-                        let value = lower_expr(&p.value, builder);
+                        let mut value = lower_expr(&p.value, builder);
+                        if (p.method || p.kind != PropertyKind::Init)
+                            && let Expr::FnLit { body_cfg, .. } = &mut value
+                        {
+                            Arc::make_mut(body_cfg).constructs = false;
+                        }
                         fields.push((key, value));
                     }
                     // `{ ...opts }` forwards every one of `opts`' fields. Keep
@@ -1580,6 +1593,7 @@ fn commit_calls(
                 ))
                 .collect(),
                 edges: Vec::new(),
+                constructs: true,
             };
             let commit = Expr::FnLit {
                 id: builder.next_expr_id(),
@@ -1876,6 +1890,7 @@ pub(super) fn lower_assignment_target(
                 rhs,
                 span,
             });
+            builder.push_stmt(super::cfg_builder::iterate(&temp, span));
             for (i, elem) in arr.elements.iter().enumerate() {
                 let Some(elem) = elem else { continue };
                 let elem_rhs = Expr::IndexAccess {
@@ -1889,6 +1904,15 @@ pub(super) fn lower_assignment_target(
             if let Some(rest) = &arr.rest {
                 let copy = rest_copy(Expr::Var(temp.clone()), true, builder);
                 lower_assignment_target(&rest.target, copy, None, builder);
+            }
+            let binds_names = arr.elements.iter().flatten().all(|e| {
+                matches!(
+                    e,
+                    AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(_)
+                )
+            });
+            if !binds_names {
+                builder.push_stmt(super::cfg_builder::iterate(&temp, span));
             }
         }
         AssignmentTarget::ObjectAssignmentTarget(obj) => {
@@ -2159,6 +2183,7 @@ pub(super) fn empty_cfg() -> CFG {
         entry: 0,
         blocks,
         edges: vec![],
+        constructs: true,
     }
 }
 

@@ -228,14 +228,31 @@ pub(super) struct BlockBuilder {
     /// Where control goes when the statement being lowered throws: the
     /// handler of the innermost enclosing `try`, if any (#522).
     handler: Option<BlockId>,
+    /// What the enclosing scopes run when control leaves them, innermost
+    /// last (#530).
+    cleanups: Vec<Cleanup>,
     /// The names this body has bound to a function declaration.
     functions: HashSet<String>,
     pub(super) ctx: LowerCtx,
 }
 
+/// What the language runs when control leaves a scope, by its end or by a
+/// jump out of it: a `using` disposes of its value, a `for…of` closes its
+/// iterator (#530).
+struct Cleanup {
+    run: Stmt,
+    /// Where a throw in the scope goes: a block that runs the cleanup on its
+    /// way to `handler`.
+    on_throw: Option<BlockId>,
+    /// The handler enclosing the scope.
+    handler: Option<BlockId>,
+}
+
 /// One enclosing `break`/`continue` target.
 struct LoopFrame {
     label: Option<String>,
+    /// How many cleanups enclose the statement: a `break` runs the others.
+    cleanups: usize,
     break_to: BlockId,
     /// `None` for a `switch`: `continue` skips past it to the enclosing loop.
     continue_to: Option<BlockId>,
@@ -256,6 +273,7 @@ impl BlockBuilder {
             loop_stack: Vec::new(),
             pending_label: None,
             handler: None,
+            cleanups: Vec::new(),
             functions: HashSet::new(),
             ctx: ctx.clone(),
         }
@@ -266,6 +284,7 @@ impl BlockBuilder {
         let label = self.pending_label.take();
         self.loop_stack.push(LoopFrame {
             label,
+            cleanups: self.cleanups.len(),
             break_to,
             continue_to,
             labelled_only: false,
@@ -277,6 +296,7 @@ impl BlockBuilder {
     pub(super) fn push_label(&mut self, label: &str, break_to: BlockId) {
         self.loop_stack.push(LoopFrame {
             label: Some(label.to_string()),
+            cleanups: self.cleanups.len(),
             break_to,
             continue_to: None,
             labelled_only: true,
@@ -287,16 +307,99 @@ impl BlockBuilder {
         self.loop_stack.pop();
     }
 
-    /// Where a `break [label]` goes. `None` only for a `break` with no
-    /// enclosing breakable, or an unknown label — neither is valid JavaScript.
-    pub(super) fn break_target(&self, label: Option<&str>) -> Option<BlockId> {
-        self.frame(label, false).map(|f| f.break_to)
+    /// Where a `break [label]` goes, and how many cleanups enclose what it
+    /// leaves. `None` only for a `break` with no enclosing breakable, or an
+    /// unknown label — neither is valid JavaScript.
+    fn break_target(&self, label: Option<&str>) -> Option<(BlockId, usize)> {
+        self.frame(label, false).map(|f| (f.break_to, f.cleanups))
     }
 
     /// Where a `continue [label]` goes: the innermost enclosing *loop*,
     /// skipping any `switch` in between.
-    pub(super) fn continue_target(&self, label: Option<&str>) -> Option<BlockId> {
-        self.frame(label, true).and_then(|f| f.continue_to)
+    fn continue_target(&self, label: Option<&str>) -> Option<(BlockId, usize)> {
+        self.frame(label, true)
+            .and_then(|f| Some((f.continue_to?, f.cleanups)))
+    }
+
+    /// Enter a scope that runs `run` when control leaves it. `on_throw`: a
+    /// throw no `try` of this body catches runs it too, as one a `try`
+    /// catches always does.
+    fn enter_cleanup(&mut self, run: Stmt, on_throw: bool) {
+        let handler = self.handler;
+        let on_throw = (on_throw || handler.is_some()).then(|| self.new_block());
+        self.handler = on_throw.or(handler);
+        self.cleanups.push(Cleanup {
+            run,
+            on_throw,
+            handler,
+        });
+    }
+
+    /// Run the cleanups past the first `keep`, innermost first, where
+    /// control leaves their scopes.
+    fn run_cleanups(&mut self, keep: usize) {
+        for at in (keep..self.cleanups.len()).rev() {
+            let Cleanup { run, handler, .. } = &self.cleanups[at];
+            let (run, handler) = (run.clone(), *handler);
+            self.with_handler(handler, |b| b.push_stmt(run));
+        }
+    }
+
+    /// Leave the scopes of the cleanups past the first `keep`, each run on
+    /// the way of a throw out of its scope.
+    fn leave_cleanups(&mut self, keep: usize) {
+        for cleanup in self.cleanups.split_off(keep).into_iter().rev() {
+            self.handler = cleanup.handler;
+            let Some(block) = cleanup.on_throw else {
+                continue;
+            };
+            let stmts = std::mem::take(&mut self.current_stmts);
+            let (current, terminated) = (self.current, self.terminated);
+            self.start_block(block);
+            self.push_stmt(cleanup.run);
+            match cleanup.handler {
+                Some(to) => {
+                    let from = self.seal_with(Terminator::Jump(to));
+                    self.add_edge(from, to, EdgeKind::Unconditional);
+                }
+                None => {
+                    self.seal_with(Terminator::Unreachable);
+                }
+            }
+            self.current_stmts = stmts;
+            (self.current, self.terminated) = (current, terminated);
+        }
+    }
+
+    /// End the scopes of the cleanups past the first `keep`: control runs
+    /// off their end.
+    fn end_cleanups(&mut self, keep: usize) {
+        self.run_cleanups(keep);
+        self.leave_cleanups(keep);
+    }
+
+    /// Return `value`, evaluated before the cleanups run.
+    fn return_value(
+        &mut self,
+        value: Expr,
+        at: oxc_span::Span,
+        span: Option<crate::ir::SourceRange>,
+    ) {
+        let value = match value {
+            value if self.cleanups.is_empty() || self.terminated => value,
+            value @ (Expr::Lit(_) | Expr::FnLit { .. }) => value,
+            value => {
+                let var = self.temp_at("__ret", at);
+                self.push_stmt(Stmt::Let {
+                    var: var.clone(),
+                    rhs: value,
+                    span,
+                });
+                Expr::Var(var)
+            }
+        };
+        self.run_cleanups(0);
+        self.seal_with(Terminator::Return(value, span));
     }
 
     fn frame(&self, label: Option<&str>, continuable: bool) -> Option<&LoopFrame> {
@@ -423,6 +526,7 @@ impl BlockBuilder {
         self.add_edge(from, go, EdgeKind::IfTrue);
         self.add_edge(from, stop, EdgeKind::IfFalse);
         self.start_block(stop);
+        self.run_cleanups(0);
         self.seal_with(Terminator::Return(Expr::Lit(Prim::Unit), None));
         self.start_block(go);
     }
@@ -478,6 +582,7 @@ impl BlockBuilder {
             entry,
             blocks: self.blocks,
             edges: self.edges,
+            constructs: true,
         }
     }
 
@@ -499,7 +604,7 @@ impl BlockBuilder {
     /// The temp a `for…of` reads the iterated value `at` into once, apart
     /// from [`Self::fresh_temp`] for the reason [`Self::switch_temp`] is.
     pub(super) fn iter_temp(&mut self, at: oxc_span::Span) -> String {
-        self.temp_at("__of", at)
+        self.temp_at(crate::ir::names::ITERATED, at)
     }
 
     pub(super) fn temp_at(&mut self, prefix: &str, at: oxc_span::Span) -> String {
@@ -533,6 +638,7 @@ pub fn build_stmts_cfg(stmts: &[Statement], ctx: &LowerCtx) -> CFG {
 /// The statements of one scope. A function declaration among them is bound
 /// where [`hoisting::schedule`] says, and its statement does nothing (#529).
 fn lower_stmts(stmts: &[Statement], builder: &mut BlockBuilder) {
+    let enclosing = builder.cleanups.len();
     let mut functions = hoisting::schedule(stmts).into_iter().peekable();
     for (at, stmt) in stmts.iter().enumerate() {
         if builder.is_terminated() {
@@ -545,6 +651,7 @@ fn lower_stmts(stmts: &[Statement], builder: &mut BlockBuilder) {
             lower_stmt(stmt, builder);
         }
     }
+    builder.end_cleanups(enclosing);
 }
 
 fn lower_function_declaration(func: &Function, builder: &mut BlockBuilder) {
@@ -589,7 +696,8 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
                 .as_ref()
                 .map(|e| lower_expr(e, builder))
                 .unwrap_or(Expr::Lit(Prim::Unit));
-            builder.seal_with(Terminator::Return(expr, builder.span_at(ret.span.start)));
+            let at = ret.argument.as_ref().map_or(ret.span, |e| e.span());
+            builder.return_value(expr, at, builder.span_at(ret.span.start));
         }
         Statement::IfStatement(if_) => {
             lower_if(&if_.test, &if_.consequent, if_.alternate.as_ref(), builder);
@@ -652,6 +760,9 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
         Statement::ThrowStatement(th) => {
             let expr = lower_expr(&th.argument, builder);
             builder.push_stmt(Stmt::ExprStmt(expr, builder.span_at(th.span.start)));
+            if builder.handler.is_none() {
+                builder.run_cleanups(0);
+            }
             builder.seal_with(Terminator::Unreachable);
         }
         Statement::TryStatement(tr) => lower_try(tr, builder),
@@ -889,9 +1000,10 @@ fn lower_if(
 /// target the statement is not valid JavaScript (a stray `break`, or a label
 /// that names no enclosing loop); keep the old `Unreachable` rather than invent
 /// an edge.
-fn jump_out(builder: &mut BlockBuilder, target: Option<BlockId>, kind: EdgeKind) {
+fn jump_out(builder: &mut BlockBuilder, target: Option<(BlockId, usize)>, kind: EdgeKind) {
     match target {
-        Some(to) => {
+        Some((to, enclosing)) => {
+            builder.run_cleanups(enclosing);
             let from = builder.seal_with(Terminator::Jump(to));
             builder.add_edge(from, to, kind);
         }
@@ -942,6 +1054,7 @@ fn lower_for(
     builder: &mut BlockBuilder,
 ) {
     // Lower init in current block
+    let enclosing = builder.cleanups.len();
     if let Some(init) = init {
         match init {
             ForStatementInit::VariableDeclaration(vd) => {
@@ -1002,6 +1115,7 @@ fn lower_for(
     builder.add_edge(u, header, EdgeKind::Back);
 
     builder.start_block(exit_block);
+    builder.end_cleanups(enclosing);
 }
 
 /// Simplified for-in / for-of: single loop with unknown bound.
@@ -1031,6 +1145,7 @@ fn lower_iter_loop(
     // the temp every iteration reads its element off.
     let iterated = lower_expr(right, builder);
     let iter_span = builder.span_at(right.span().start);
+    let mut step = None;
     let element = if let Some(awaits) = of {
         let held = builder.iter_temp(right.span());
         builder.push_stmt(Stmt::Let {
@@ -1038,6 +1153,7 @@ fn lower_iter_loop(
             rhs: iterated,
             span: iter_span,
         });
+        step = Some(iterate(&held, iter_span));
         let element = Expr::IndexAccess {
             arr: Box::new(Expr::Var(held)),
             idx: Box::new(Expr::SummaryVal(SummaryValue::Top)),
@@ -1058,7 +1174,12 @@ fn lower_iter_loop(
     let pre = builder.seal_with(Terminator::Jump(header));
     builder.add_edge(pre, header, EdgeKind::Unconditional);
 
+    // A `for…of` asks its iterator for the next element before each
+    // iteration, and closes it where the body leaves the loop (#530).
     builder.start_block(header);
+    if let Some(step) = &step {
+        builder.push_stmt(step.clone());
+    }
     let h = builder.seal_with(Terminator::Branch {
         cond: Expr::Lit(Prim::Bool(true)),
         then_: body_block,
@@ -1070,11 +1191,18 @@ fn lower_iter_loop(
     builder.add_edge(h, exit_block, EdgeKind::IfFalse);
 
     builder.start_block(body_block);
+    let enclosing = builder.cleanups.len();
+    builder.push_loop(exit_block, Some(header));
+    if let Some(step) = step {
+        builder.enter_cleanup(step, false);
+    }
+    let iteration = builder.cleanups.len();
     match left {
         ForStatementLeft::VariableDeclaration(decl) => {
             for d in &decl.declarations {
                 let span = builder.span_at(d.span.start);
                 lower_binding_pattern(&d.id, element.clone(), span, builder);
+                schedule_disposal(d, builder);
             }
         }
         // Pre-declared target (`for (x of arr)`, `for (o.f of arr)`,
@@ -1086,13 +1214,14 @@ fn lower_iter_loop(
             }
         }
     }
-    builder.push_loop(exit_block, Some(header));
     lower_stmt(body, builder);
-    builder.pop_loop();
+    builder.end_cleanups(iteration);
     if !builder.is_terminated() {
         let b = builder.seal_with(Terminator::Jump(header));
         builder.add_edge(b, header, EdgeKind::Back);
     }
+    builder.leave_cleanups(enclosing);
+    builder.pop_loop();
 
     builder.start_block(exit_block);
 }
@@ -1209,6 +1338,21 @@ fn lower_var_declarator(vd: &VariableDeclarator, builder: &mut BlockBuilder) {
     };
     let span = builder.span_at(vd.span.start);
     lower_binding_pattern(&vd.id, rhs, span, builder);
+    schedule_disposal(vd, builder);
+}
+
+/// A `using` declaration disposes of its value where control leaves the
+/// scope it stands in (#530).
+fn schedule_disposal(vd: &VariableDeclarator, builder: &mut BlockBuilder) {
+    if matches!(
+        vd.kind,
+        VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+    ) && let Some(id) = vd.id.get_binding_identifier()
+    {
+        let op = crate::ir::expr::UnaryOp::Dispose;
+        let run = implicit(op, id.name.as_str(), builder.span_at(vd.span.start));
+        builder.enter_cleanup(run, true);
+    }
 }
 
 /// Recursively lower a binding pattern into Let stmts.
@@ -1233,6 +1377,7 @@ fn lower_binding_pattern(
                 rhs,
                 span,
             });
+            builder.push_stmt(iterate(&temp, span));
             for (i, elem) in arr.elements.iter().enumerate() {
                 let Some(elem) = elem else { continue };
                 let elem_rhs = Expr::IndexAccess {
@@ -1251,6 +1396,16 @@ fn lower_binding_pattern(
                 let rest_span = builder.span_at(rest.span.start).or(span);
                 let copy = rest_copy(Expr::Var(temp.clone()), true, builder);
                 lower_binding_pattern(&rest.argument, copy, rest_span, builder);
+            }
+            // A step may read what the code of a nested pattern or a default
+            // before it wrote (#530).
+            let binds_names = arr
+                .elements
+                .iter()
+                .flatten()
+                .all(|e| matches!(e, BindingPattern::BindingIdentifier(_)));
+            if !binds_names {
+                builder.push_stmt(iterate(&temp, span));
             }
         }
         BindingPattern::ObjectPattern(obj) => {
@@ -1532,6 +1687,17 @@ impl FnKind {
     }
 }
 
+/// The iteration of what `var` holds, where the language iterates it with
+/// no expression of its own: a `for…of`, an array pattern (#530).
+pub(super) fn iterate(var: &str, span: Option<crate::ir::SourceRange>) -> Stmt {
+    implicit(crate::ir::expr::UnaryOp::Iterate, var, span)
+}
+
+fn implicit(op: crate::ir::expr::UnaryOp, var: &str, span: Option<crate::ir::SourceRange>) -> Stmt {
+    let arg = Box::new(Expr::Var(var.to_string()));
+    Stmt::ExprStmt(Expr::UnaryOp { op, arg }, span)
+}
+
 /// `value` handed to code the analysis does not see, which hands back a
 /// value it does not know: the call of an unknown function with `value` as
 /// its argument, so every setter or closure it holds escapes (#254). What a
@@ -1666,7 +1832,9 @@ fn build_body_cfg(
         builder.may_stop();
     }
     lower_stmts(&body.statements, &mut builder);
-    (param_names, hand_back(builder.into_cfg(0), kind, ctx))
+    let mut cfg = hand_back(builder.into_cfg(0), kind, ctx);
+    cfg.constructs = !arrow && kind == FnKind::Plain;
+    (param_names, cfg)
 }
 
 /// The construction body of a class (#335), under `ctx`
@@ -1877,7 +2045,9 @@ fn expr_body_cfg(
             builder.seal_with(Terminator::Return(expr, builder.span_at(es.span.start)));
         }
     }
-    (param_names, hand_back(builder.into_cfg(0), kind, ctx))
+    let mut cfg = hand_back(builder.into_cfg(0), kind, ctx);
+    cfg.constructs = false;
+    (param_names, cfg)
 }
 
 #[cfg(test)]

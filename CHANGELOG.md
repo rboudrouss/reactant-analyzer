@@ -509,6 +509,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
+  a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
+  an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's
+  `static {}` block and a parent given by an expression (`extends make()`). Each runs where the
+  operation stands, with its operand as `this`: a `for…of` steps its iterator before each
+  iteration, and a `using` disposes of its value where control leaves the block, by its end, a
+  `break`, a `continue`, a `return` or a throw (#530).
 - A parameter of an inlined hook that no argument reaches was left unbound, so its default
   (`function useItems({ opts } = {})`) read as an assignment of a free name: a value computed
   from it read as one that may differ at any render. It is `undefined` now, which its default

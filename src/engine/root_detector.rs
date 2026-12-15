@@ -282,6 +282,7 @@ mod tests {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks: vec![],
             hook_provenance: vec![],

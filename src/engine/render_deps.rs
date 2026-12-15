@@ -46,7 +46,7 @@ use crate::engine::{
 use crate::ir::{
     cfg::{CFG, Terminator},
     expr::{
-        Accessor, ElementOrigin, Expr, MarkerVal, Prim, SPREAD_KEY_PREFIX, SummaryValue,
+        Accessor, ElementOrigin, Expr, MarkerVal, Prim, SPREAD_KEY_PREFIX, SummaryValue, UnaryOp,
         accessor_of, mutation_receiver,
     },
     free_vars::{collect_used_vars, compute_free_vars},
@@ -894,7 +894,7 @@ impl<'a> Analyzer<'a> {
                     }
                     Stmt::ExprStmt(e, _) => {
                         self.collect(e, &env, &ctx);
-                        if root {
+                        if root && !destructures(e) {
                             let mut used = self.eval(e, &env).deps;
                             used.union_with(&p);
                             self.out.genuine.union_with(&used);
@@ -1500,6 +1500,20 @@ pub(crate) fn written_roots(params: &[Var], body: &CFG) -> HashSet<Var> {
     body.for_each_expr(&mut |e| exprs(e, &mut roots));
     roots.retain(|r| !bound.contains(r));
     roots
+}
+
+/// The iteration of an array pattern's source (#530), which is used where the
+/// names the pattern binds are. A `for…of` uses what it iterates: its body
+/// runs as many times as that has entries.
+fn destructures(e: &Expr) -> bool {
+    let Expr::UnaryOp {
+        op: UnaryOp::Iterate,
+        arg,
+    } = e
+    else {
+        return false;
+    };
+    !matches!(arg.as_ref(), Expr::Var(v) if v.starts_with(crate::ir::names::ITERATED))
 }
 
 /// The free variables a function body reaches only behind a test of its own

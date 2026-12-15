@@ -97,7 +97,15 @@ that writes it (see *Cross-file limits*).
   class, an object a spread of something unplaced filled, a library's object — may inherit one it
   does not see, which is handed the object, as a method call's receiver is (a Warning React may
   not confirm: `` `${{ ...props.a, onClick }}` `` reports what `onClick` writes). A value the
-  analysis does not place came from code that holds it already. React converts an element's props
+  analysis does not place came from code that holds it already. The other calls the language
+  makes where an operation stands run the same way
+  [#530](https://github.com/rboudrouss/reactant-analyzer/issues/530): the iteration of a spread
+  element or argument, a `for…of` and an array pattern (`Symbol.iterator`, the `next`, `return`
+  and `throw` of what it returns, the `done` and `value` of what a step returns), the
+  `Symbol.hasInstance` of the right operand of `instanceof`, the `Symbol.dispose` of a `using`
+  declaration's value, and the own getters an object spread reads. `Symbol.species`, which an
+  array method reads off its receiver's class, is not run: an instance does not reach its class
+  [#538](https://github.com/rboudrouss/reactant-analyzer/issues/538). React converts an element's props
   too [#371](https://github.com/rboudrouss/reactant-analyzer/issues/371): the JSX runtime an
   element's `key` (a component's included, and a key a spread brings), React DOM every prop of a
   host element it writes to the DOM — all but the `on*` handlers, the `ref` and the children,
@@ -212,8 +220,8 @@ that writes it (see *Cross-file limits*).
   hand-on to code it does not follow is a hand-over at that inner call
   [#485](https://github.com/rboudrouss/reactant-analyzer/issues/485); an argument a rest parameter
   takes, or one past the parameters, is the body's `arguments`, at a spliced call too
-  [#435](https://github.com/rboudrouss/reactant-analyzer/issues/435). A spread argument still hands
-  its source over at the call, its iterator being code the analysis does not run, and so does any
+  [#435](https://github.com/rboudrouss/reactant-analyzer/issues/435). A spread argument runs its
+  source's iterator at the call (#530, above) and still hands the source over there, and so does any
   argument of a body that calls `eval` directly, which reads its parameters by a name the analysis
   does not see [#500](https://github.com/rboudrouss/reactant-analyzer/issues/500). A setter
   or a closure called through a call that returns it (`get()(x)`, `makeSetter()(x)`,
@@ -499,7 +507,13 @@ that writes it (see *Cross-file limits*).
   `new` whose methods, accessors and field initializers are the class's bodies, `this` bound to the
   instance; a parent the program defines constructs the same instance through `super(…)`, and a
   constructor's `return` of an object is what the `new` evaluates to
-  [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). What stays as before:
+  [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). A `new` of a `function`
+  the heap places runs its body, `this` unbound (a `new` of an arrow, a method, an `async` function
+  or a generator throws and runs nothing,
+  [#540](https://github.com/rboudrouss/reactant-analyzer/issues/540)); a callee no
+  name places (`new (make())()`) and a parent given by an expression (`extends make()`) are
+  constructed as what they evaluate to; a `static {}` block runs where the class is defined
+  [#530](https://github.com/rboudrouss/reactant-analyzer/issues/530). What stays as before:
   a `new` of a class the analysis does not see (a library's, a global's) is a new reference whose
   members are ⊤, handed its arguments [#311](https://github.com/rboudrouss/reactant-analyzer/issues/311);
   a class that extends one is open (any member) and that parent holds the instance; a static

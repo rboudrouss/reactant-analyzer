@@ -183,6 +183,7 @@ pub fn splice_callee_into_cfg(
         entry: callee_entry_orig,
         blocks: callee_block_map,
         edges: callee_edges,
+        constructs: _,
     } = rename_vars_cfg(callee, rename);
     let renamed_params: Vec<Var> = params.iter().map(|p| rename_one(rename, p)).collect();
 
@@ -739,6 +740,7 @@ pub fn rename_vars_cfg(cfg: CFG, ren: &HashMap<Var, Var>) -> CFG {
         entry: cfg.entry,
         blocks,
         edges: cfg.edges,
+        constructs: cfg.constructs,
     }
 }
 
@@ -1237,6 +1239,7 @@ fn subst_vars_cfg(cfg: CFG, subst: &HashMap<Var, Expr>) -> CFG {
         entry: cfg.entry,
         blocks,
         edges: cfg.edges,
+        constructs: cfg.constructs,
     }
 }
 
@@ -1272,6 +1275,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         }
     }
 
@@ -1365,6 +1369,7 @@ mod tests {
             entry: 3, // no such block
             blocks: std::collections::BTreeMap::new(),
             edges: vec![],
+            constructs: true,
         };
         let x = "x".to_string();
         let mut caller = caller(vec![
@@ -1406,6 +1411,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let mut caller = caller(vec![let_("x", Expr::HookMarker(0, MarkerVal::Unknown))]);
         let before = format!("{caller:?}");
@@ -1441,6 +1447,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 7, &HashSet::new());
         let x = "x".to_string();
@@ -1491,6 +1498,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 3, &HashSet::new());
         assert_eq!(rename.get("x").map(String::as_str), Some("x#3"));
@@ -1521,6 +1529,7 @@ mod tests {
                 to: 1,
                 kind: EdgeKind::Unconditional,
             }],
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 1, &HashSet::new());
         let mut caller = caller(vec![Stmt::ExprStmt(
@@ -1567,6 +1576,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges: vec![],
+            constructs: true,
         };
         let params = vec!["p".to_string()];
         let rename = callee_rename_map(&callee, &[], &params, 2, &HashSet::new());
@@ -1697,6 +1707,7 @@ mod tests {
             entry: 0,
             blocks: cblocks,
             edges,
+            constructs: true,
         };
         let rename = callee_rename_map(&callee, &[], &[], 4, &HashSet::new());
         let temp = temp.to_string();
@@ -1925,6 +1936,7 @@ mod tests {
                 entry: 0,
                 blocks: inner_blocks,
                 edges: vec![],
+                constructs: true,
             }),
         };
         let renamed = rename_vars_expr(lambda, &ren);
