@@ -604,7 +604,7 @@ impl BlockBuilder {
     /// The temp a `for…of` reads the iterated value `at` into once, apart
     /// from [`Self::fresh_temp`] for the reason [`Self::switch_temp`] is.
     pub(super) fn iter_temp(&mut self, at: oxc_span::Span) -> String {
-        self.temp_at("__of", at)
+        self.temp_at(crate::ir::names::ITERATED, at)
     }
 
     pub(super) fn temp_at(&mut self, prefix: &str, at: oxc_span::Span) -> String {

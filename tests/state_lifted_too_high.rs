@@ -66,6 +66,14 @@ fn state_inside_an_inlined_custom_hook_is_seen() {
     assert!(message(&ds[0]).contains("state `search` is only used inside `<FilterSelect>`"));
 }
 
+/// Taking a hook's pair apart is no use of the state it holds (#530).
+#[test]
+fn a_state_destructured_off_a_hook_is_seen() {
+    let ds = findings("hook_pair.tsx", &[]);
+    assert_eq!(ds.len(), 1, "{ds:#?}");
+    assert!(message(&ds[0]).contains("state `copied` is only used inside `<Item>`"));
+}
+
 /// The wrapper the real fix (dub#3633) introduced re-renders only itself: one
 /// wasted render is under the default threshold, and reported when asked.
 #[test]
@@ -126,6 +134,7 @@ fn owners_that_use_the_state_are_silent() {
         "handler_reads.tsx",
         "host_in_children.tsx",
         "component_from_hook.tsx",
+        "owner_counts_entries.tsx",
     ] {
         assert!(findings(f, &[]).is_empty(), "{f}");
     }

@@ -105,15 +105,18 @@ pub(crate) fn is_argument_temp(var: &str) -> bool {
     var.starts_with("__arg")
 }
 
+/// The prefix of the temp a `for…of` reads the iterated value into.
+pub(crate) const ITERATED: &str = "__of";
+
 /// The prefixes of the names lowering mints: an expression's value (`__t`,
 /// `__sw`, `__of`), a call's (`__call_`, `__hook_`, `__hookarg_`), a
 /// destructured value, element or default (`__dstr_`, `__arr_`, `__obj_`,
 /// `__dflt_`), a destructured parameter (`__p`), an inlined body's argument
-/// (`__arg`), what a constructor's `return` names (`__ret`, #335).
+/// (`__arg`), what a `return` names (`__ret`).
 const TEMP_PREFIXES: &[&str] = &[
     "__t",
     "__sw",
-    "__of",
+    ITERATED,
     "__ret",
     "__call_",
     "__hookarg_",
