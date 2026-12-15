@@ -385,6 +385,55 @@ fn dep_covered_capture_silent() {
 }
 
 #[test]
+fn a_local_alias_of_a_covered_value_is_silent() {
+    for (alias, deps) in [
+        ("const s = n;", "[n]"),
+        ("const s = n; const t = s;", "[n]"),
+        ("const s = box.at;", "[box.at]"),
+        ("const s = box.at;", "[box]"),
+    ] {
+        let read = if alias.contains("t =") { "t" } else { "s" };
+        let d = diags(&aliased(alias, deps, read));
+        assert!(d.is_empty(), "{alias} {deps}: {d:?}");
+    }
+}
+
+#[test]
+fn a_local_alias_of_an_uncovered_value_warns_on_the_value() {
+    for (alias, deps, named) in [
+        ("const s = n;", "[]", "`n`"),
+        ("const s = n;", "[box]", "`n`"),
+        ("const s = box.at;", "[box.to]", "`box.at`"),
+    ] {
+        let d = diags(&aliased(alias, deps, "s"));
+        assert_eq!(d.len(), 1, "{alias} {deps}: {d:?}");
+        assert!(d[0].message.contains(named), "{}", d[0].message);
+    }
+    // Assigned again, the local is no other name of `n`.
+    let d = diags(&aliased("let s = box.at; if (n) s = n;", "[n]", "s"));
+    assert_eq!(d.len(), 1, "{d:?}");
+}
+
+/// An effect under `deps` whose timer reads `read`, after `alias`.
+fn aliased(alias: &str, deps: &str, read: &str) -> String {
+    format!(
+        r#"
+        import {{ useState, useEffect }} from "react";
+        function C() {{
+          const [n, setN] = useState(0);
+          const [box, setBox] = useState({{ at: 0, to: 0 }});
+          useEffect(() => {{
+            {alias}
+            const id = setTimeout(() => console.log({read}), 10);
+            return () => clearTimeout(id);
+          }}, {deps});
+          return <i onClick={{() => {{ setN(n + 1); setBox({{ at: n, to: n }}); }}}}>{{n}}</i>;
+        }}
+        "#
+    )
+}
+
+#[test]
 fn callback_var_covered_by_deps_silent() {
     // The registered function itself is a dep: a render-scope closure gets a
     // new identity every render, so the effect re-registers a fresh capture.

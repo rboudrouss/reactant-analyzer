@@ -7,7 +7,10 @@ use crate::{
         SourceRange,
         cfg::CFG,
         expr::Expr,
-        free_vars::{AccessPath, compute_free_paths_indexed, dep_paths_indexed, path_covered},
+        free_vars::{
+            AccessPath, compute_free_paths_indexed, dep_paths_indexed, path_covered,
+            through_aliases,
+        },
         hooks::{Arity, HookEntry},
         types::{HookLabel, Var},
     },
@@ -50,7 +53,8 @@ use crate::rules::{
 ///
 /// Stays silent when (each kill is a proof, not a heuristic):
 /// - the captured path is covered by the deps array (the effect re-runs and
-///   re-registers when the value changes) — includes the *identity* form:
+///   re-registers when the value changes), read by its name or through the
+///   effect's own `const s = x.a` — includes the *identity* form:
 ///   the registered callback variable itself is a dep (`[tick]` where `tick`
 ///   is re-created when its captures change);
 /// - the capture reads `ref.current` or any `Stable` value (the canonical
@@ -62,7 +66,17 @@ use crate::rules::{
 ///   slot provably never changes, so the capture can never go stale.
 pub struct StaleClosure;
 
-/// Resolve the registered callback expression to `(params, body)`.
+/// The function a registration is given.
+struct Registered<'a> {
+    /// The name it was found through.
+    via: Option<&'a str>,
+    params: &'a [Var],
+    body: &'a CFG,
+    /// The effect creates it: its names are the effect body's.
+    in_effect: bool,
+}
+
+/// Resolve the registered callback expression to the function it denotes.
 /// `None` = opaque (imported fn, conditional re-binding) — skipped, matching
 /// the certainty bar of `missing-deps`' `fn_lit_binding`.
 ///
@@ -78,11 +92,17 @@ fn resolve_callback<'a>(
     render_cfg: &'a CFG,
     memo_vars: &HashMap<Var, HookLabel>,
     callback_hooks: &HashMap<HookLabel, (&'a [Var], &'a CFG)>,
-) -> Option<(Option<&'a str>, &'a [Var], &'a CFG)> {
+) -> Option<Registered<'a>> {
+    let found = |via, (params, body), in_effect| Registered {
+        via,
+        params,
+        body,
+        in_effect,
+    };
     match cb.peel_ts() {
         Expr::FnLit {
             params, body_cfg, ..
-        } => Some((None, params, body_cfg)),
+        } => Some(found(None, (params, body_cfg), true)),
         Expr::Var(v) => {
             let as_path = AccessPath {
                 root: v.clone(),
@@ -91,22 +111,16 @@ fn resolve_callback<'a>(
             if path_covered(&as_path, declared) {
                 return None; // identity-covered: re-registered on change
             }
-            if let Some((params, body)) = fn_lit_binding(v, effect_body) {
-                return Some((Some(v.as_str()), params, body));
+            if let Some(function) = fn_lit_binding(v, effect_body) {
+                return Some(found(Some(v), function, true));
             }
-            if let Some((params, body)) = fn_lit_binding(v, render_cfg) {
-                return Some((Some(v.as_str()), params, body));
-            }
-            if let Some(label) = memo_vars.get(v.as_str())
-                && let Some((params, body)) = callback_hooks.get(label)
-            {
-                return Some((Some(v.as_str()), params, body));
-            }
-            None
+            fn_lit_binding(v, render_cfg)
+                .or_else(|| callback_hooks.get(memo_vars.get(v)?).copied())
+                .map(|function| found(Some(v), function, false))
         }
         Expr::CallbackVal(label) => callback_hooks
             .get(label)
-            .map(|(params, body)| (None, *params, *body)),
+            .map(|function| found(None, *function, false)),
         _ => None,
     }
 }
@@ -317,20 +331,28 @@ impl Rule for StaleClosure {
             let mut best: BTreeMap<String, PathFinding> = BTreeMap::new();
 
             for reg in &regs {
-                let Some((via, params, cb_body)) = resolve_callback(
+                let Some(Registered {
+                    via,
+                    params,
+                    body: cb_body,
+                    in_effect,
+                }) = resolve_callback(
                     &reg.callback,
                     &declared,
                     body_cfg,
                     render_cfg,
                     &memo_vars,
                     &callback_hooks,
-                ) else {
+                )
+                else {
                     continue;
                 };
-                let mut caps: Vec<AccessPath> = compute_free_paths_indexed(cb_body)
-                    .into_iter()
-                    .filter(|p| !params.contains(&p.root))
-                    .collect();
+                let mut read = compute_free_paths_indexed(cb_body);
+                read.retain(|p| !params.contains(&p.root));
+                if in_effect {
+                    read = through_aliases(read, body_cfg);
+                }
+                let mut caps: Vec<AccessPath> = read.into_iter().collect();
                 caps.sort_by_key(|p| p.to_string());
 
                 for path in caps {
