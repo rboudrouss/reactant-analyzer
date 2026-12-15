@@ -48,6 +48,10 @@ pub struct ModuleFacts {
     /// type the analysis cannot place (`<Comp/>` with `Comp = c ? A : B`), a
     /// library or a lazy import may mount.
     pub value_refs: Vec<ValueRef>,
+    /// Every read of a definition in this module, once per occurrence, an
+    /// export clause and a type aside: a call naming it, an element's tag,
+    /// an alias, a member, an argument (#296).
+    pub reads: Vec<ValueRef>,
     /// The member names an accessor this module writes defines (#334).
     pub accessors: AccessorNames,
     /// Every name the module binds at its top level, whatever the form (a
@@ -64,6 +68,9 @@ pub struct ModuleFacts {
     /// the name the package exports it under)`, `default` for a default
     /// import and `*` for a namespace (#499).
     pub package_imports: Vec<(String, String, String)>,
+    /// What the module re-exports straight from a package: `(specifier, the
+    /// name the package exports it under)`, `*` for `export *` (#296).
+    pub package_re_exports: Vec<(String, String)>,
     /// The first write of the module whose receiver is rooted at one of its
     /// package imports and that may install code there (`None`: none): a
     /// write that may make program code part of a package's export

@@ -1,17 +1,23 @@
 //! The store (#298, ADR-046): every library store and the URL together are
 //! one program-wide pseudo-slot, [`STORE_SLOT`], owned by
-//! [`ComponentId::STORE`] — a slot no component of the program owns. A whole
-//! [`SummaryValue::Held`] hook result reads it (`render_deps::Source::Store`,
-//! a versioned trigger row); a call that writes it is a may-write row of the
-//! slot-writer relation with `owner: Some(ComponentId::STORE)`
-//! (`setters::collect_slot_writers`), a foreign write the graph never kills.
+//! [`ComponentId::STORE`] — a slot no component of the program owns. A
+//! [`SummaryValue::Held`] hook result, or such a member of a shaped one,
+//! reads it (`render_deps::Source::Store`, a versioned trigger row); a call
+//! that writes it is a may-write row of the slot-writer relation with
+//! `owner: Some(ComponentId::STORE)` (`setters::collect_slot_writers`), a
+//! foreign write the graph never kills.
 //!
-//! Which calls write the store is decided here and nowhere else. The writers
-//! are the visible movers: a value a summary names a
-//! [`SummaryValue::StoreWriter`], or such a member of a shaped hook result,
-//! through the bindings; a bare `navigate` / `redirect`; a router, history,
-//! navigation or location method that changes the URL, under `window` or
-//! `document` too; a write of a `location` member; a `<Navigate/>` /
+//! A store writer is first a value: a [`SummaryValue::StoreWriter`] is a
+//! setter of `STORE_SLOT` in the domain, which the heap carries wherever it
+//! goes, so a call of it is the store's write where the call runs, as a
+//! state setter's is (#508); the writer walk turns a site on that slot into
+//! the store's row. The forms decided here are the spellings no summary
+//! names, and what the convergence proof's veto reads: a writer read off a
+//! shaped hook result or a method off one, through the bindings and the
+//! object literals they hold; a bare `navigate` / `redirect`; a router,
+//! history, navigation or location method that changes the URL, under
+//! `window` or `document` too; a TanStack Query client's writing method
+//! under its name; a write of a `location` member; a `<Navigate/>` /
 //! `<Redirect/>` element. A call the analysis cannot see into is assumed not
 //! to write the store, the assumption the convergence proof already made of
 //! it (#161, `docs/limitations.md`).
@@ -28,7 +34,7 @@ use crate::ir::{
     ComponentId, QualifiedSlot,
     bindings::local_bindings,
     cfg::CFG,
-    expr::{Expr, MarkerVal, Prim, SummaryValue},
+    expr::{Expr, MarkerVal, Prim, SummaryValue, members_after_last_spread},
     stmt::{MemberKey, Stmt},
     types::Var,
 };
@@ -63,6 +69,35 @@ const METHODS: &[&str] = &[
     "go",
 ];
 const BARE: &[&str] = &["navigate", "redirect"];
+/// The methods of a TanStack Query client that write its caches or the
+/// options its queries read (the `useQueryClient` table of
+/// `registry::summary`), read by name off any receiver: a client reaches
+/// the program outside the hook too (a module's, a loader's argument), and
+/// the method name is what every path to it keeps (#296).
+const CLIENT_METHODS: &[&str] = &[
+    "setQueryData",
+    "setQueriesData",
+    "removeQueries",
+    "resetQueries",
+    "cancelQueries",
+    "invalidateQueries",
+    "refetchQueries",
+    "ensureQueryData",
+    "ensureInfiniteQueryData",
+    "fetchQuery",
+    "prefetchQuery",
+    "fetchInfiniteQuery",
+    "prefetchInfiniteQuery",
+    "resumePausedMutations",
+    "getQueryCache",
+    "getMutationCache",
+    "setDefaultOptions",
+    "setQueryDefaults",
+    "setMutationDefaults",
+];
+/// A client method whose name many receivers share: read off a name no
+/// scope of the component binds (a module's or an imported client) only.
+const FREE_CLIENT_METHODS: &[&str] = &["clear"];
 const ELEMENTS: &[&str] = &["Navigate", "Redirect"];
 
 /// What a name may be bound to where a call is read: every right-hand side
@@ -104,13 +139,16 @@ pub(crate) fn call_writes<'e>(fn_: &'e Expr, bound: Bound<'e, '_>, forms: Forms)
     match fn_.peel_ts() {
         Expr::Var(v) => BARE.contains(&v.as_str()),
         Expr::FieldAccess { obj, field } => {
-            METHODS.contains(&field.as_str())
+            (METHODS.contains(&field.as_str())
                 && obj.root_var().is_some_and(|r| {
                     ROUTERS.contains(&r.as_str())
                         || (GLOBALS.contains(&r.as_str())
                             && (forms == Forms::Veto
                                 || first_member(obj).is_some_and(|m| ROUTERS.contains(&m))))
-                })
+                }))
+                || CLIENT_METHODS.contains(&field.as_str())
+                || (FREE_CLIENT_METHODS.contains(&field.as_str())
+                    && obj.root_var().is_some_and(|r| bound(r).is_empty()))
         }
         _ => false,
     }
@@ -134,25 +172,61 @@ pub(crate) fn member_write_writes(obj: &Expr, key: &MemberKey, forms: Forms) -> 
     })
 }
 
-/// Is `e` a spelling of a mover, through the bindings?
-fn mover<'e>(e: &'e Expr, bound: Bound<'e, '_>, depth: usize) -> bool {
+/// Is `e` a spelling of a mover, through the bindings? A member of one is
+/// too: a method called off a writer writes what it does (SWR's
+/// `cache.set`), and so is a member an object literal holds one under (a
+/// custom hook's `return { data, mutate }`).
+pub(crate) fn mover<'e>(e: &'e Expr, bound: Bound<'e, '_>, depth: usize) -> bool {
     if depth == 0 {
         return false;
     }
-    match e.peel_ts() {
+    resolved(e, bound).into_iter().any(|t| match t {
         Expr::HookMarker(_, MarkerVal::Summary(sv)) | Expr::SummaryVal(sv) => {
             matches!(sv, SummaryValue::StoreWriter { .. })
         }
-        Expr::Var(v) => bound(v).into_iter().any(|r| mover(r, bound, depth - 1)),
-        Expr::FieldAccess { obj, field } => matches!(
-            shape_member(obj, field, bound, depth - 1),
-            Some(SummaryValue::StoreWriter { .. })
-        ),
+        Expr::FieldAccess { obj, field } => member_moves(obj, field, bound, depth - 1),
         Expr::IndexAccess { arr, idx } => matches!(idx.peel_ts(), Expr::Lit(Prim::Int(i))
-            if matches!(shape_member(arr, &i.to_string(), bound, depth - 1),
-                Some(SummaryValue::StoreWriter { .. }))),
+            if member_moves(arr, &i.to_string(), bound, depth - 1)),
         _ => false,
+    })
+}
+
+/// Is member `field` of `obj` a mover: a writer member of a shaped hook
+/// result, a method of a writer, a writer an object literal holds there
+/// after the last entry that may write any member?
+fn member_moves<'e>(obj: &'e Expr, field: &str, bound: Bound<'e, '_>, depth: usize) -> bool {
+    resolved(obj, bound).into_iter().any(|t| match t {
+        Expr::HookMarker(_, MarkerVal::Summary(SummaryValue::Shape { members, .. })) => members
+            .iter()
+            .any(|(k, v)| k == field && matches!(v, SummaryValue::StoreWriter { .. })),
+        Expr::ObjectLit { fields, .. } => members_after_last_spread(fields)
+            .iter()
+            .rev()
+            .find(|(k, _)| k == field)
+            .is_some_and(|(_, v)| mover(v, bound, depth)),
+        other => mover(other, bound, depth),
+    })
+}
+
+/// What `e` may be once its names are followed through the bindings, as far
+/// as eight names deep: each expression no name stands for, once.
+pub(crate) fn resolved<'e>(e: &'e Expr, bound: Bound<'e, '_>) -> Vec<&'e Expr> {
+    let mut out: Vec<&'e Expr> = Vec::new();
+    let mut seen: Vec<*const Expr> = Vec::new();
+    let mut todo = vec![(e, 0usize)];
+    while let Some((x, d)) = todo.pop() {
+        let x = x.peel_ts();
+        if seen.contains(&std::ptr::from_ref(x)) {
+            continue;
+        }
+        seen.push(std::ptr::from_ref(x));
+        match x {
+            Expr::Var(v) if d < 8 => todo.extend(bound(v).into_iter().map(|r| (r, d + 1))),
+            Expr::Var(_) => {}
+            _ => out.push(x),
+        }
     }
+    out
 }
 
 /// Is the callee `fn_` a member a package's registry entry names, read off
@@ -209,7 +283,11 @@ pub(crate) fn body_writes<'e>(body: &'e CFG, render: &HashMap<&'e str, Vec<&'e E
         render: &HashMap<&'e str, Vec<&'e Expr>>,
     ) -> bool {
         match e {
-            Expr::Call { fn_, .. } if call_writes(fn_, bound, Forms::Veto) => return true,
+            Expr::Call { fn_, .. } | Expr::New { fn_, .. }
+                if call_writes(fn_, bound, Forms::Veto) =>
+            {
+                return true;
+            }
             Expr::CompApp { name, .. } if element_writes(name) => return true,
             Expr::FnLit { body_cfg, .. } => return body_writes(body_cfg, render),
             _ => {}

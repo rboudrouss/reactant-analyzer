@@ -136,6 +136,19 @@ function genComp(r, p, name, isApp) {
     comp.body.push({ kind: "local", name, value: { kind: "index", obj: v(holder), idx } });
     env.reads.push({ e: v(name), type });
   }
+  // A hook called here without its last argument, and with it through a
+  // route the analysis does not inline: an alias, `call`, `apply`, `bind`, a
+  // member of a table, a hook the component defines (#296).
+  if (r.chance(0.1)) {
+    let h = p.helpers.find((x) => x.kind === "kick");
+    if (!h) p.helpers.push((h = { kind: "kick", name: helperName(p, "useKick"), capped: r.chance(0.5) }));
+    comp.body.push({
+      kind: "kick",
+      hook: h.name,
+      on: genExpr(r, env, "bool", 1),
+      route: r.pick(["alias", "call", "apply", "bind", "table", "local"]),
+    });
+  }
   if (r.chance(0.15) && env.writers.some((w) => w.kind === "setter")) {
     const target = r.pick(env.writers.filter((w) => w.kind === "setter"));
     const name = `alias${comp.body.length}`;

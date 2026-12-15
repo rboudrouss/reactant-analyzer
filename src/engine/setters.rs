@@ -2187,7 +2187,7 @@ pub(crate) fn collect_slot_writers(
             _ => None,
         };
         let profile = crate::profile::phase("writers:sites");
-        let (mut sites, store_sites, seen) = tables.write_sites(cfg, calls, cleanup, dispatches);
+        let (sites, store_sites, seen) = tables.write_sites(cfg, calls, cleanup, dispatches);
         {
             let mut heard = heard.borrow_mut();
             heard.positions.extend(seen.positions);
@@ -2195,6 +2195,21 @@ pub(crate) fn collect_slot_writers(
         }
         drop(profile);
         let _rows = crate::profile::phase("writers:rows");
+        // A call of a store writer reached as a value — through a name, a
+        // closure, a prop, an object — is a write of the store slot, its
+        // setter's (#508): a store row, unless the call is one the forms
+        // already read as a write.
+        let (store_calls, mut sites): (Vec<WriteSite>, Vec<WriteSite>) =
+            sites.into_iter().partition(|s| s.slot == STORE_SLOT);
+        let store_calls: Vec<WriteSite> = store_calls
+            .into_iter()
+            .filter(|s| {
+                s.span.is_none()
+                    || !store_sites
+                        .iter()
+                        .any(|w| w.span == s.span && w.class == s.class)
+            })
+            .collect();
         // One source site is one row. A local helper called twice pulls its
         // inner write in twice, and both copies name the same source span —
         // the same write, not two. They collapse, but their facts join first:
@@ -2405,6 +2420,40 @@ pub(crate) fn collect_slot_writers(
                 listener: false,
                 dispatch: None,
                 accessor: None,
+                microtask: site.class == WalkClass::Microtask,
+                written: written::carried(),
+            });
+        }
+        for site in store_calls {
+            let at = (site.class == WalkClass::Sync && !site.repeats)
+                .then_some(site.at)
+                .flatten();
+            stores.push(SlotWriter {
+                slot: STORE_SLOT.1,
+                via: via_of(site.prov_block, &site.through),
+                setter: if site.var.is_empty() {
+                    "a store writer".to_string()
+                } else {
+                    format!("{}(…)", site.var)
+                },
+                carried: site.carried,
+                span: site.span,
+                region,
+                phase: class_phase(site.class, region),
+                handover: match site.class {
+                    WalkClass::Unknown(h) => h,
+                    _ => Handover::Other,
+                },
+                updater: Updater::Unknown,
+                same_tick: false,
+                owner: Some(ComponentId::STORE),
+                block: at.map(|(b, _)| b),
+                guard_block: site.prov_block,
+                placed: None,
+                own: None,
+                listener: site.listener,
+                dispatch: site.dispatch,
+                accessor: site.accessor,
                 microtask: site.class == WalkClass::Microtask,
                 written: written::carried(),
             });
@@ -3718,7 +3767,7 @@ impl<'a> SetterWalk<'a> {
         }
         // A visible mover writes the store wherever it is written (ADR-046).
         match expr {
-            Expr::Call { fn_, .. } if self.writes_store(fn_) => {
+            Expr::Call { fn_, .. } | Expr::New { fn_, .. } if self.writes_store(fn_) => {
                 self.store_site(expr.describe(), found, mode, stmt_span, at, prov);
             }
             Expr::CompApp { name, .. }

@@ -1875,7 +1875,7 @@ fn build_edges(
             let steps = must_write && stepping.contains(&node);
             // What stopped the proof that the write settles, for the row.
             let write = (!must_write).then(|| {
-                if w.writes_store() {
+                if w.writes_store() && w.phase != WriterPhase::Unknown {
                     Obstacle::Store
                 } else if w.listener {
                     Obstacle::Listener
