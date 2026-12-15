@@ -301,7 +301,7 @@ fn resolve_aliases(aliases: &HashMap<Var, AccessPath>, used: &mut HashSet<Access
 }
 
 /// `used`, paths a function created in `body` reads, each rooted at the name
-/// it renames there ([`local_aliases`]): `s` is `x.a` under `const s = x.a`.
+/// it renames there: `s` is `x.a` under `const s = x.a`.
 pub fn through_aliases(used: HashSet<AccessPath>, body: &CFG) -> HashSet<AccessPath> {
     let mut used = used;
     resolve_aliases(&local_aliases(body, true), &mut used);
