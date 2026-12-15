@@ -815,13 +815,13 @@ impl<'a> Invariance<'a> {
             // A held value reads nothing the loop moves while the store holds
             // still, beyond what its hook's arguments read, in the render.
             Expr::HookMarker(l, MarkerVal::Summary(sv)) => {
-                matches!(sv, SummaryValue::Held)
+                matches!(sv, SummaryValue::Held(_))
                     && !self.store_moves
                     && self.hook_args.get(l).is_some_and(|args| {
                         all(&mut args.iter(), &scopes[scopes.len() - 1..], out, seen)
                     })
             }
-            Expr::SummaryVal(sv) => matches!(sv, SummaryValue::Held) && !self.store_moves,
+            Expr::SummaryVal(sv) => matches!(sv, SummaryValue::Held(_)) && !self.store_moves,
             _ => false,
         }
     }
@@ -836,7 +836,7 @@ impl<'a> Invariance<'a> {
         props_hold: bool,
         depth: usize,
     ) -> bool {
-        matches!(sv, SummaryValue::Held)
+        matches!(sv, SummaryValue::Held(_))
             && !self.store_moves
             && label.is_none_or(|l| {
                 self.hook_args

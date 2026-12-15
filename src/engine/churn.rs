@@ -90,7 +90,7 @@
 //! partition. The cycle search skips it; the self-churn arm reads only it.
 //! Every other edge is the graph arm's.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::{
@@ -109,7 +109,7 @@ use crate::{
         purity::{self, Kind},
         render_deps::written_names,
         setters::{must_alias_scopes, must_state_vals},
-        store::{self, STORE_SLOT, body_writes},
+        store::{self, body_writes, cell_slots, is_cell},
         triggers::{Always, Rerun},
         triggers_of,
         written::{SiteEnvs, Written, churning_part, keeps_initial},
@@ -118,7 +118,7 @@ use crate::{
         CompOrigin, ComponentId, ElementOrigin, ElementTarget, QualifiedSlot, SourceRange,
         bindings::{binds, must_param, nested_bodies},
         cfg::{CFG, Terminator},
-        expr::{Expr, Prim, SPREAD_KEY_PREFIX, object_getter, object_member},
+        expr::{Expr, Prim, SPREAD_KEY_PREFIX, StoreCells, object_getter, object_member},
         hooks::HookEntry,
         module::ValueRef,
         stmt::Stmt,
@@ -533,30 +533,35 @@ fn stepping_slots(result: &ProgramAnalysisResult) -> HashSet<QualifiedSlot> {
         .collect()
 }
 
-/// Does the render read a held value — a summary marker whose result, or a
-/// member of it, moves with the store (ADR-046)? Such a component re-renders
-/// when the store is written, and hands its children new props.
-fn reads_held(render_cfg: &CFG) -> bool {
+/// The cells of the store the render reads a held value of — a summary
+/// marker whose result, or a member of it, moves with the store (ADR-046,
+/// #539). Such a component re-renders when one of them is written, and
+/// hands its children new props.
+fn reads_held(render_cfg: &CFG) -> StoreCells {
     use crate::ir::expr::{MarkerVal, SummaryValue};
-    fn held(sv: &SummaryValue) -> bool {
+    fn held(sv: &SummaryValue) -> StoreCells {
         match sv {
-            SummaryValue::Held | SummaryValue::StoreWriter { stable: false } => true,
-            SummaryValue::Shape { members, .. } => members.iter().any(|(_, m)| held(m)),
-            _ => false,
+            SummaryValue::Held(cells)
+            | SummaryValue::StoreWriter {
+                stable: false,
+                cells,
+            } => *cells,
+            SummaryValue::Shape { members, .. } => members
+                .iter()
+                .fold(StoreCells::NONE, |a, (_, m)| a.union(held(m))),
+            _ => StoreCells::NONE,
         }
     }
-    fn walk(e: &Expr) -> bool {
-        if let Expr::HookMarker(_, MarkerVal::Summary(sv)) = e
-            && held(sv)
-        {
-            return true;
-        }
-        let mut found = false;
-        e.for_each_child(&mut |c| found |= walk(c));
+    fn walk(e: &Expr) -> StoreCells {
+        let mut found = match e {
+            Expr::HookMarker(_, MarkerVal::Summary(sv)) => held(sv),
+            _ => StoreCells::NONE,
+        };
+        e.for_each_child(&mut |c| found = found.union(walk(c)));
         found
     }
-    let mut found = false;
-    render_cfg.for_each_expr(&mut |e| found |= walk(e));
+    let mut found = StoreCells::NONE;
+    render_cfg.for_each_expr(&mut |e| found = found.union(walk(e)));
     found
 }
 
@@ -1164,23 +1169,23 @@ fn build_edges(
                 .map(move |w| node_of(c, w))
         })
         .collect();
-    // A store trigger row is live only when some write the loop can run
-    // writes the store: otherwise nothing moves it.
-    let store_written = moved.contains(&STORE_SLOT);
-    let live = |t: &&EffectTrigger| store_written || t.slot != STORE_SLOT;
-    // The components whose render reads a held value, or calls a hook that
-    // subscribes it to the store: a write of the store re-renders them
-    // (ADR-046, #499).
-    let subscribers: HashSet<ComponentId> = result
+    let written = moved.clone();
+    // A trigger row on a cell of the store is live only when some write the
+    // loop can run writes that cell: otherwise nothing moves it.
+    let live = |t: &&EffectTrigger| !is_cell(t.slot) || moved.contains(&t.slot);
+    // The cells each component's render reads a held value of, or calls a
+    // hook that subscribes it to: a write of one re-renders it (ADR-046,
+    // #499, #539).
+    let subscribed: HashMap<ComponentId, StoreCells> = result
         .components
         .iter()
-        .filter(|(_, r)| r.reads_store || reads_held(&r.render_cfg))
-        .map(|(&c, _)| c)
+        .map(|(&c, r)| (c, r.reads_store.union(reads_held(&r.render_cfg))))
+        .filter(|(_, cells)| !cells.is_empty())
         .collect();
     // The props node `P_c` (#207), by its in-edges: every slot of an
     // ancestor some write the loop can run moves — `P_parent → P_c` is
-    // folded in, the ancestors being transitive — and the store, when an
-    // ancestor reads it. An edge out of `P_c` is pushed from each of them,
+    // folded in, the ancestors being transitive — and each written cell of
+    // the store an ancestor reads. An edge out of `P_c` is pushed from each of them,
     // so every edge stays a slot-to-slot write edge with its carrying effect.
     let props_in: HashMap<ComponentId, Vec<QualifiedSlot>> = result
         .components
@@ -1192,9 +1197,11 @@ fn build_edges(
                 .filter(|s| up.contains(&s.0))
                 .copied()
                 .collect();
-            if store_written && up.iter().any(|a| subscribers.contains(a)) {
-                v.push(STORE_SLOT);
-            }
+            let above = up
+                .iter()
+                .filter_map(|a| subscribed.get(a))
+                .fold(StoreCells::NONE, |a, b| a.union(*b));
+            v.extend(cell_slots(above).filter(|s| moved.contains(s)));
             v.sort();
             (c, v)
         })
@@ -1227,9 +1234,9 @@ fn build_edges(
                             .get(&t.hook)
                             .is_some_and(|i| i.kind == HookKind::Effect)
                     })
-                    .all(|t| t.slot.0 == comp || t.slot == STORE_SLOT)
+                    .all(|t| t.slot.0 == comp || is_cell(t.slot))
                     && comp_result.effect_providers.is_empty()
-                    && props_in[&comp].iter().all(|s| *s == STORE_SLOT),
+                    && props_in[&comp].iter().all(|s| is_cell(*s)),
                 exit: comp_result.exit_env(),
             },
         );
@@ -1606,7 +1613,7 @@ fn build_edges(
         result: &ProgramAnalysisResult,
         props_in: &HashMap<ComponentId, Vec<QualifiedSlot>>,
         kept_mounted: &HashMap<ComponentId, bool>,
-        store_written: bool,
+        written: &HashSet<QualifiedSlot>,
     ) -> bool {
         let WriterRegion::Effect(l) = s.row.region else {
             return true;
@@ -1618,7 +1625,8 @@ fn build_edges(
             Some(Rerun::Always(_)) => true,
             Some(Rerun::MountOnly) => kept_mounted.get(&s.comp) != Some(&true),
             Some(Rerun::OnSlots) | None => {
-                triggers_of(&r.effect_triggers, l).any(|t| store_written || t.slot != STORE_SLOT)
+                triggers_of(&r.effect_triggers, l)
+                    .any(|t| !is_cell(t.slot) || written.contains(&t.slot))
                     || (r.effect_props.contains(&l)
                         && props_in.get(&s.comp).is_none_or(|p| !p.is_empty()))
                     || r.effect_providers.get(&l).is_some_and(|by| {
@@ -1751,7 +1759,7 @@ fn build_edges(
                     node_of(s.comp, s.row) == node
                         && !std::ptr::eq(s.row, *w)
                         && !convergent[*j]
-                        && reruns_in_loop(s, result, &props_in, &kept_mounted, store_written)
+                        && reruns_in_loop(s, result, &props_in, &kept_mounted, &written)
                 })
                 .any(|(_, s)| match s.row.written.change {
                     Change::Never => false,
@@ -1834,7 +1842,7 @@ fn build_edges(
                 Some(r) if x.0 == f.comp => r.slots.contains(&x.1),
                 // `reads` fails on a held value while the store moves, so a
                 // write it reads does not read the store.
-                Some(_) if x == STORE_SLOT => false,
+                Some(_) if is_cell(x) => false,
                 Some(r) => r.props,
             };
             let fresh_blocks: HashSet<BlockId> = f
@@ -1926,7 +1934,7 @@ fn build_edges(
             // for it, a self-edge, as before the node existed. The store
             // entering it is no slot of an ancestor: the stand-in stays.
             let p_in = &props_in[&f.comp];
-            let no_slot_in = p_in.iter().all(|s| *s == STORE_SLOT);
+            let no_slot_in = p_in.iter().all(|s| is_cell(*s));
             let reads_props = reads.as_ref().is_none_or(|r| r.props);
             let from_props: &[QualifiedSlot] = if reads_props { p_in } else { &[] };
             // The props nodes of the components building a provider of a
@@ -2059,42 +2067,55 @@ fn build_edges(
     // of its slots or of its props may write the store. The store's own
     // change re-running a render that writes it is a loop without an effect,
     // outside the graph like `setter-in-render`'s (`docs/limitations.md`).
+    // Another cell's change re-renders the component when it subscribes to
+    // that cell, or an ancestor does (#539): an edge like a slot's.
     for (&comp, r) in &result.components {
-        let Some(w) = r
-            .slot_writers
-            .iter()
-            .filter(|w| {
-                w.writes_store()
-                    && matches!(w.region, WriterRegion::Render | WriterRegion::Memo(_))
-                    && w.phase != WriterPhase::Handler
-            })
-            .min_by_key(|w| pos(w.span))
-        else {
-            continue;
-        };
-        let slots = r.state_store.labels().into_iter().map(|l| (comp, l));
-        for from in slots.chain(props_in[&comp].iter().copied()) {
-            if from == STORE_SLOT {
-                continue;
-            }
-            insert_edge(
-                &mut best,
-                ChurnEdge {
-                    from,
-                    to: STORE_SLOT,
-                    strength: EdgeStrength::May,
-                    component: comp,
-                    carrier: Carrier::Render,
-                    write_span: w.span,
-                    always: None,
-                    self_slot: false,
-                    stepping: false,
-                    why: EdgeWhy {
-                        reruns: Trigger::Render,
-                        write: Some(Obstacle::Store),
+        let mut first: BTreeMap<HookLabel, &SlotWriter> = BTreeMap::new();
+        for w in r.slot_writers.iter().filter(|w| {
+            w.writes_store()
+                && matches!(w.region, WriterRegion::Render | WriterRegion::Memo(_))
+                && w.phase != WriterPhase::Handler
+        }) {
+            first
+                .entry(w.slot)
+                .and_modify(|f| {
+                    if pos(w.span) < pos(f.span) {
+                        *f = w;
+                    }
+                })
+                .or_insert(w);
+        }
+        let own = cell_slots(subscribed.get(&comp).copied().unwrap_or_default())
+            .filter(|s| moved.contains(s));
+        let from: Vec<QualifiedSlot> = r
+            .state_store
+            .labels()
+            .into_iter()
+            .map(|l| (comp, l))
+            .chain(props_in[&comp].iter().copied())
+            .chain(own)
+            .collect();
+        for (to, w) in first.into_iter().map(|(l, w)| ((ComponentId::STORE, l), w)) {
+            for &from in from.iter().filter(|f| **f != to) {
+                insert_edge(
+                    &mut best,
+                    ChurnEdge {
+                        from,
+                        to,
+                        strength: EdgeStrength::May,
+                        component: comp,
+                        carrier: Carrier::Render,
+                        write_span: w.span,
+                        always: None,
+                        self_slot: false,
+                        stepping: false,
+                        why: EdgeWhy {
+                            reruns: Trigger::Render,
+                            write: Some(Obstacle::Store),
+                        },
                     },
-                },
-            );
+                );
+            }
         }
     }
 
@@ -2152,7 +2173,7 @@ fn build_edges(
 /// reported with. Self-slot edges are the other arm's and never enter the
 /// search.
 pub fn find_cycles(edges: &[ChurnEdge]) -> Vec<ChurnCycle> {
-    let touches_store = |i: usize| edges[i].from == STORE_SLOT || edges[i].to == STORE_SLOT;
+    let touches_store = |i: usize| is_cell(edges[i].from) || is_cell(edges[i].to);
     let must_idx: Vec<usize> = (0..edges.len())
         .filter(|&i| !edges[i].self_slot && edges[i].strength == EdgeStrength::Must)
         .collect();
@@ -2166,22 +2187,33 @@ pub fn find_cycles(edges: &[ChurnEdge]) -> Vec<ChurnCycle> {
     let mut cycles = Vec::new();
     let mut covered_nodes: HashSet<QualifiedSlot> = HashSet::new();
 
-    for cyc in cycles_in(edges, &must_idx) {
+    for cyc in cycles_in(edges, &must_idx, &|_| true) {
         for &i in &cyc {
             covered_nodes.insert(edges[i].from);
             covered_nodes.insert(edges[i].to);
         }
         cycles.push(make_cycle(edges, cyc, true));
     }
+    // Renders alone carrying a change from cell to cell is the store's own
+    // change re-running a render that writes it, outside the graph
+    // (`build_edges`), whichever cells (#539).
+    let between_cells = |i: usize| {
+        edges[i].carrier == Carrier::Render && is_cell(edges[i].from) && is_cell(edges[i].to)
+    };
     let store_cycles = if slot_idx.len() < all_idx.len() {
-        cycles_in(edges, &all_idx)
-            .into_iter()
-            .filter(|cyc| cyc.iter().any(|&i| touches_store(i)))
-            .collect()
+        cycles_in(edges, &all_idx, &|cyc| {
+            !cyc.iter().all(|&i| between_cells(i))
+        })
+        .into_iter()
+        .filter(|cyc| cyc.iter().any(|&i| touches_store(i)))
+        .collect()
     } else {
         Vec::new()
     };
-    for cyc in cycles_in(edges, &slot_idx).into_iter().chain(store_cycles) {
+    for cyc in cycles_in(edges, &slot_idx, &|_| true)
+        .into_iter()
+        .chain(store_cycles)
+    {
         // A node already inside an all-must cycle: the Error already flags
         // that loop region — don't re-report a weaker overlapping cycle.
         if cyc.iter().any(|&i| {
@@ -2214,8 +2246,13 @@ fn make_cycle(edges: &[ChurnEdge], edge_idx: Vec<usize>, all_must: bool) -> Chur
 }
 
 /// One simple cycle per cyclic SCC of the subgraph `subset`, as edge indices
-/// in cycle order.
-fn cycles_in(edges: &[ChurnEdge], subset: &[usize]) -> Vec<Vec<usize>> {
+/// in cycle order, among those `keep` accepts: a rejected cycle covers no
+/// carrier, so a carrier it holds still gets a cycle of its own.
+fn cycles_in(
+    edges: &[ChurnEdge],
+    subset: &[usize],
+    keep: &dyn Fn(&[usize]) -> bool,
+) -> Vec<Vec<usize>> {
     // Node table (sorted for determinism).
     let mut nodes: Vec<&QualifiedSlot> = subset
         .iter()
@@ -2245,6 +2282,7 @@ fn cycles_in(edges: &[ChurnEdge], subset: &[usize]) -> Vec<Vec<usize>> {
         let start = *scc.iter().min().unwrap();
         let mut found: Vec<Vec<usize>> = find_cycle_from(start, &adj, &scc_set, edges, &node_id)
             .into_iter()
+            .filter(|c| keep(c))
             .collect();
         // Every edge inside the component lies on a cycle — its head reaches
         // its tail — so every effect carrying one is on a loop: one the first
@@ -2261,12 +2299,15 @@ fn cycles_in(edges: &[ChurnEdge], subset: &[usize]) -> Vec<Vec<usize>> {
             .collect();
         inner.sort_unstable();
         for e in inner {
-            if !carried.insert((edges[e].component, edges[e].carrier)) {
+            if carried.contains(&(edges[e].component, edges[e].carrier)) {
                 continue;
             }
             let (from, to) = (node_id[&edges[e].from], node_id[&edges[e].to]);
             if let Some(back) = path_within(to, from, &adj, &scc_set, edges, &node_id) {
                 let cycle: Vec<usize> = std::iter::once(e).chain(back).collect();
+                if !keep(&cycle) {
+                    continue;
+                }
                 carried.extend(
                     cycle
                         .iter()

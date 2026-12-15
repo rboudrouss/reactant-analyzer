@@ -1,6 +1,6 @@
 # ADR-046: Library stores are one program-wide slot the analysis does not own
 
-- **Status**: Accepted
+- **Status**: Accepted; §1 superseded by [ADR-051](ADR-051-a-store-cell-per-library.md)
 - **Date**: 2026-11-12
 - **Fixes**: [#298](https://github.com/rboudrouss/reactant-analyzer/issues/298)
 - **Amends**: [ADR-042](ADR-042-relations-are-engine-products.md) §2–§4 (a writer row may be owned

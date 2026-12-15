@@ -22,14 +22,14 @@ use crate::{
         listeners::{
             Dispatches, Ear, Effect, Events, Fired, Kinds, Listener, Listeners, NO_DISPATCH,
         },
-        store::STORE_SLOT,
+        store::is_cell,
         timing::ArgTiming,
         written::{self, SiteEnvs, Written},
     },
     ir::{
         SourceRange,
         cfg::{CFG, Terminator},
-        expr::Expr,
+        expr::{Expr, StoreCells},
         free_vars::{call_free_key, collect_used_vars},
         hooks::{HookEntry, HookProvenance},
         stmt::Stmt,
@@ -2196,18 +2196,20 @@ pub(crate) fn collect_slot_writers(
         drop(profile);
         let _rows = crate::profile::phase("writers:rows");
         // A call of a store writer reached as a value — through a name, a
-        // closure, a prop, an object — is a write of the store slot, its
-        // setter's (#508): a store row, unless the call is one the forms
+        // closure, a prop, an object — is a write of the store cells its
+        // setter names (#508, #539): a store row, unless the call is one the forms
         // already read as a write.
         let (store_calls, mut sites): (Vec<WriteSite>, Vec<WriteSite>) =
-            sites.into_iter().partition(|s| s.slot == STORE_SLOT);
+            sites.into_iter().partition(|s| is_cell(s.slot));
         let store_calls: Vec<WriteSite> = store_calls
             .into_iter()
             .filter(|s| {
                 s.span.is_none()
-                    || !store_sites
-                        .iter()
-                        .any(|w| w.span == s.span && w.class == s.class)
+                    || !store_sites.iter().any(|w| {
+                        w.span == s.span
+                            && w.class == s.class
+                            && w.cells.intersects(StoreCells::of_label(s.slot.1))
+                    })
             })
             .collect();
         // One source site is one row. A local helper called twice pulls its
@@ -2397,12 +2399,15 @@ pub(crate) fn collect_slot_writers(
         }
         // A write of the store is a may-write of a slot no component owns
         // (ADR-046): ⊤ value, never `Must`, never killed — a foreign row.
-        for site in store_sites {
+        for (site, slot) in store_sites
+            .into_iter()
+            .flat_map(|s| s.cells.labels().map(move |l| (s.clone(), l)))
+        {
             let at = (site.class == WalkClass::Sync && !site.repeats)
                 .then_some(site.at)
                 .flatten();
             stores.push(SlotWriter {
-                slot: STORE_SLOT.1,
+                slot,
                 via: via_of(site.prov_block, &site.through),
                 setter: site.callee,
                 carried: false,
@@ -2429,7 +2434,7 @@ pub(crate) fn collect_slot_writers(
                 .then_some(site.at)
                 .flatten();
             stores.push(SlotWriter {
-                slot: STORE_SLOT.1,
+                slot: site.slot.1,
                 via: via_of(site.prov_block, &site.through),
                 setter: if site.var.is_empty() {
                     "a store writer".to_string()
@@ -2982,6 +2987,8 @@ pub(crate) struct StoreSite {
     /// How the source spells the write (`router.push(…)`, `<Navigate/>`,
     /// `location.href = …`).
     pub callee: String,
+    /// The cells of the store it writes (#539).
+    pub cells: crate::ir::expr::StoreCells,
     pub span: Option<SourceRange>,
     pub class: WalkClass,
     pub prov_block: Option<BlockId>,
@@ -3437,6 +3444,7 @@ impl<'a> SetterWalk<'a> {
     fn store_site(
         &self,
         callee: String,
+        cells: crate::ir::expr::StoreCells,
         found: &mut Found,
         mode: WalkClass,
         span: Option<SourceRange>,
@@ -3445,6 +3453,7 @@ impl<'a> SetterWalk<'a> {
     ) {
         found.stores.push(StoreSite {
             callee,
+            cells,
             span,
             class: mode,
             prov_block: prov,
@@ -3454,11 +3463,12 @@ impl<'a> SetterWalk<'a> {
         });
     }
 
-    /// Does calling `fn_` write the store, its names resolved through every
-    /// body on the walk's stack? `false` when the walk does not record them.
-    fn writes_store(&self, fn_: &'a Expr) -> bool {
+    /// The cells of the store calling `fn_` writes, its names resolved
+    /// through every body on the walk's stack: none when the walk does not
+    /// record them.
+    fn writes_store(&self, fn_: &'a Expr) -> crate::ir::expr::StoreCells {
         let Some(scopes) = &self.store_scopes else {
-            return false;
+            return crate::ir::expr::StoreCells::NONE;
         };
         let bound = |v: &str| -> Vec<&'a Expr> {
             scopes
@@ -3649,7 +3659,8 @@ impl<'a> SetterWalk<'a> {
                     crate::ir::stmt::MemberKey::Field(f) => format!("{}.{f}", obj.describe()),
                     crate::ir::stmt::MemberKey::Index(_) => format!("{}[…]", obj.describe()),
                 };
-                self.store_site(format!("{target} = …"), found, mode, span, at, prov);
+                let all = crate::ir::expr::StoreCells::ALL;
+                self.store_site(format!("{target} = …"), all, found, mode, span, at, prov);
             }
             self.expr(obj, span, at, depth, found, mode, at_root, prov);
             if let crate::ir::stmt::MemberKey::Index(idx) = key {
@@ -3767,13 +3778,17 @@ impl<'a> SetterWalk<'a> {
         }
         // A visible mover writes the store wherever it is written (ADR-046).
         match expr {
-            Expr::Call { fn_, .. } | Expr::New { fn_, .. } if self.writes_store(fn_) => {
-                self.store_site(expr.describe(), found, mode, stmt_span, at, prov);
+            Expr::Call { fn_, .. } | Expr::New { fn_, .. } => {
+                let cells = self.writes_store(fn_);
+                if !cells.is_empty() {
+                    self.store_site(expr.describe(), cells, found, mode, stmt_span, at, prov);
+                }
             }
             Expr::CompApp { name, .. }
                 if self.store_scopes.is_some() && crate::engine::store::element_writes(name) =>
             {
-                self.store_site(format!("<{name}/>"), found, mode, stmt_span, at, prov);
+                let all = crate::ir::expr::StoreCells::ALL;
+                self.store_site(format!("<{name}/>"), all, found, mode, stmt_span, at, prov);
             }
             _ => {}
         }

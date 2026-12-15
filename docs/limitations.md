@@ -325,9 +325,18 @@ that writes it (see *Cross-file limits*).
   what the write reads passes both
   [#218](https://github.com/rboudrouss/reactant-analyzer/issues/218),
   [#224](https://github.com/rboudrouss/reactant-analyzer/issues/224).
-- **Library stores are one slot the analysis does not own** (ADR-046). A held router hook result
-  (`useSearchParams`, `useParams`, `usePathname`, `useLocation`, `useMatch`) is a read of that
-  slot, and so is a cache library's held value [#296](https://github.com/rboudrouss/reactant-analyzer/issues/296):
+- **Library stores are slots the analysis does not own** (ADR-046), one cell per library
+  (ADR-051, [#539](https://github.com/rboudrouss/reactant-analyzer/issues/539)): the URL, SWR's
+  cache, TanStack Query's client, not yet one per key of a cache
+  [#556](https://github.com/rboudrouss/reactant-analyzer/issues/556). A write of the URL or of a
+  TanStack client moves every cell, since the library runs program code the analysis does not
+  place (a route's loader, a remounted page, a client's default callbacks), and so does a write
+  of SWR's cache in a program that reaches `SWRConfig`; a render that writes a cell is an edge
+  from every cell its component or an ancestor reads. Assumed: code the analysis does not see
+  calls the program back on its own events or when the program re-renders it, never on a write of
+  a cell it watches behind the program's back. A held router hook result
+  (`useSearchParams`, `useParams`, `usePathname`, `useLocation`, `useMatch`) is a read of the
+  URL, and a cache library's held value a read of its library's cell [#296](https://github.com/rboudrouss/reactant-analyzer/issues/296):
   SWR's `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`),
   TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`), each
   with its hook's arguments' sources. Not held, read as possibly new at any render: the result
@@ -375,9 +384,12 @@ that writes it (see *Cross-file limits*).
   writes the store and its hook's arguments hold
   [#161](https://github.com/rboudrouss/reactant-analyzer/issues/161). Still missed: a loop through
   the store and a render alone (`navigate(…)` in a render body, no effect), outside the churn graph
-  like `setter-in-render`'s; and a store write's effect on a child's props in the convergence and
-  mount proofs, which read the props as holding across it. A store writer is a value, a setter of
-  the store slot: a call of it wherever the value goes (a prop, a closure a child runs, a ref, an
+  like `setter-in-render`'s; a state write in a callback the library runs on a fetch outcome
+  (SWR's `onSuccess`), which no edge links to the store write that runs it
+  [#552](https://github.com/rboudrouss/reactant-analyzer/issues/552); and a store write's effect
+  on a child's props in the convergence and mount proofs, which read the props as holding across
+  it. A store writer is a value, a setter of
+  its cells: a call of it wherever the value goes (a prop, a closure a child runs, a ref, an
   object, a context value, a custom hook's return) is the store's write there, and one handed to
   code the analysis does not follow is that hand-over, as a state setter's is
   [#508](https://github.com/rboudrouss/reactant-analyzer/issues/508). Like a setter's, a writer

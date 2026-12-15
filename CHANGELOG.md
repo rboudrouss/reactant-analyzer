@@ -109,6 +109,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **The library store is a cell per library** (#539, ADR-051): the URL, SWR's cache and
+  TanStack Query's client. A write of SWR's cache no longer moves a router's or TanStack's
+  values unless code the write runs reaches them (a callback of the hook, a render of a
+  component that reads the cache); a navigation and a TanStack client's writes still move every
+  cell, since they run program code the analysis does not place. A loop row names the cell.
 - **A cache library's value moves when its store is written, not at any render** (#296): SWR's
   `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`) and
   TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`) are one

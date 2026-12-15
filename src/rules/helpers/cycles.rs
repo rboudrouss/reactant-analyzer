@@ -35,8 +35,8 @@ pub(in crate::rules) fn node_display(
     result: &ProgramAnalysisResult,
     names: &mut NodeNames,
 ) -> String {
-    if *node == crate::engine::STORE_SLOT {
-        return "a library store".to_string();
+    if crate::engine::is_cell(*node) {
+        return crate::engine::cell_name(*node).to_string();
     }
     let (declared, map) = names.entry(node.0).or_insert_with(|| {
         result
@@ -69,10 +69,10 @@ pub(in crate::rules) fn slot_ref(
     result: &ProgramAnalysisResult,
     names: &mut NodeNames,
 ) -> crate::rules::SlotRef {
-    if *node == crate::engine::STORE_SLOT {
+    if crate::engine::is_cell(*node) {
         return crate::rules::SlotRef {
             component: None,
-            state: "a library store".to_string(),
+            state: crate::engine::cell_name(*node).to_string(),
         };
     }
     let name = node_display(node, node.0, result, names);

@@ -329,7 +329,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     }
 
     // Expand Custom entries before seeding so inlined State entries are seeded.
-    let mut reads_store = false;
+    let mut reads_store = crate::ir::expr::StoreCells::NONE;
     expand_custom_hooks(
         &mut hooks,
         &mut hook_provenance,
@@ -692,7 +692,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             .package_imports(files.clone())
             .filter_map(|(local, package, name)| {
                 let value = config.summary_registry.export(package, name)?;
-                Some((local.clone(), Expr::SummaryVal(value.clone())))
+                let value = crate::engine::store::linked(value, &program.modules);
+                Some((local.clone(), Expr::SummaryVal(value)))
             })
             .collect();
         let identity_exports: std::collections::HashSet<Var> = program
@@ -2094,8 +2095,8 @@ impl<K: Clone> Ancestry<K> {
 /// skipped (cut to ⊤) only when its ancestry holds the hook it resolves to:
 /// two files' hooks of one name are two hooks (a hook wrapping another
 /// file's `useStore`, zustand's `useStore = create(…)` running its file's
-/// `useStore`, #383). `reads_store` is set when a summary it applies says
-/// its hook subscribes the component to the store.
+/// `useStore`, #383). `reads_store` gathers the cells a summary it applies
+/// says its hook subscribes the component to.
 #[allow(clippy::too_many_arguments)]
 fn expand_custom_hooks(
     hooks: &mut Vec<HookEntry>,
@@ -2107,7 +2108,7 @@ fn expand_custom_hooks(
     regions: &mut crate::engine::setters::InlineRegions,
     salt: &mut SpliceIds,
     names: &mut SplicedNames,
-    reads_store: &mut bool,
+    reads_store: &mut crate::ir::expr::StoreCells,
     comp_file: &std::path::Path,
     modules: &crate::engine::ModuleScope,
 ) {
@@ -2166,7 +2167,7 @@ fn expand_custom_hooks(
             // Call summarize() to get the abstract return value and patch the
             // render_cfg binding so the fixpoint sees the right abstraction.
             if let Some(summary) = config.summary_registry.get(&name, import_source.as_deref()) {
-                *reads_store |= summary.reads_store();
+                *reads_store = reads_store.union(summary.reads_store());
                 // A held member holds at a call whose options cannot
                 // compute it anew at a render, in a program that does not
                 // configure the library (#296); written in the file it is
@@ -2176,7 +2177,7 @@ fn expand_custom_hooks(
                     && summary
                         .members()
                         .iter()
-                        .any(|(_, v)| *v == SummaryValue::Held);
+                        .any(|(_, v)| matches!(v, SummaryValue::Held(_)));
                 let holds = !voidable || {
                     let scope = OptionScope::of_hook_call(render_cfg, hooks, Some(i));
                     let file = regions
@@ -2198,10 +2199,12 @@ fn expand_custom_hooks(
                 // one per call, so two `useForm()`s are two objects. Drawn
                 // from the component's splice cursor, the same supply a graft
                 // uses (#134).
-                let sv = if let Some(stable) = summary.writer() {
-                    SummaryValue::StoreWriter { stable }
-                } else if summary.held_across_updates() {
-                    SummaryValue::Held
+                let held = summary.held_across_updates();
+                let linked = |v: &SummaryValue| crate::engine::store::linked(v, modules);
+                let sv = if let Some(writer) = summary.writer() {
+                    linked(&writer)
+                } else if !held.is_empty() {
+                    SummaryValue::Held(held)
                 } else if summary.members().is_empty() {
                     state_value_to_summary_value(summary.summarize(&[]))
                 } else {
@@ -2211,8 +2214,8 @@ fn expand_custom_hooks(
                             summary
                                 .members()
                                 .iter()
-                                .filter(|(_, v)| holds || *v != SummaryValue::Held)
-                                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                                .filter(|(_, v)| holds || !matches!(v, SummaryValue::Held(_)))
+                                .map(|(k, v)| ((*k).to_string(), linked(v)))
                                 .collect(),
                         ),
                     }

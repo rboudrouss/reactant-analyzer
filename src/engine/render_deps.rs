@@ -92,11 +92,11 @@ pub enum Source {
     /// tree untranslated.
     Module(Var),
     /// A held hook result, or a held member of a shaped one
-    /// (`SummaryValue::Held`): a read of the store slot, which moves only
-    /// when a body writes it (ADR-046, #296). Frame-free like
-    /// `Module`; every reader but the trigger relation reads it as a source
-    /// outside the model, as it reads `Hook`.
-    Store,
+    /// (`SummaryValue::Held`): a read of these cells of the store, which
+    /// move only when a body writes them (ADR-046, #296, #539). Frame-free
+    /// like `Module`; every reader but the trigger relation reads it as a
+    /// source outside the model, as it reads `Hook`.
+    Store(crate::ir::expr::StoreCells),
 }
 
 /// The module names a function value may write when called: an assignment,
@@ -1028,7 +1028,10 @@ impl<'a> Analyzer<'a> {
                 // An opaque hook's result may be computed from its arguments,
                 // like any call's (`useContext(Ctx)` reads `Ctx`'s value).
                 Some(HookKind::Custom) | None => {
-                    let held = matches!(marker, MarkerVal::Summary(SummaryValue::Held));
+                    let held = match marker {
+                        MarkerVal::Summary(SummaryValue::Held(cells)) => Some(*cells),
+                        _ => None,
+                    };
                     // A closed context's read is its value, which its
                     // argument names (#28): no result of code unseen.
                     let read = matches!(marker, MarkerVal::Unknown) && self.seen.contains(l);
@@ -1051,15 +1054,15 @@ impl<'a> Analyzer<'a> {
                     // argument reads, which the hook may call as it renders
                     // (SWR's key getter), and at every render when one is
                     // computed through an unknown call.
-                    let store = || {
-                        let mut d = Deps::one(Source::Store);
+                    let store = |cells| {
+                        let mut d = Deps::one(Source::Store(cells));
                         let mut a = args.clone();
                         a.captured.clear();
                         d.union_with(&a);
                         d
                     };
-                    if held {
-                        return DVal::of_kind(store(), kind);
+                    if let Some(cells) = held {
+                        return DVal::of_kind(store(cells), kind);
                     }
                     let mut d = match read {
                         true => Deps::default(),
@@ -1079,9 +1082,11 @@ impl<'a> Analyzer<'a> {
                         MarkerVal::Summary(SummaryValue::Shape { members, .. }) => members
                             .iter()
                             .filter_map(|(k, v)| match v {
-                                SummaryValue::Held => Some((k.clone(), DVal::of(store()))),
+                                SummaryValue::Held(cells) => {
+                                    Some((k.clone(), DVal::of(store(*cells))))
+                                }
                                 SummaryValue::StableRef
-                                | SummaryValue::StoreWriter { stable: true }
+                                | SummaryValue::StoreWriter { stable: true, .. }
                                 | SummaryValue::Wrapper { stable: true } => {
                                     Some((k.clone(), DVal::empty()))
                                 }
