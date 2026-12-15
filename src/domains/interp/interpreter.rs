@@ -2669,9 +2669,9 @@ const NEW_CALLEE: &str = "new.callee";
 /// the engine resolved for a class of the program's modules (`ctor`, #335);
 /// the [`CONSTRUCT_KEY`] member of a class value the heap places — a class
 /// written in a body, or inline; and the callee itself where it may be a
-/// function the heap places, whose body a `new` runs as a call (#530) — an
-/// arrow's throws instead, which running it over-approximates. Empty for a
-/// callee the analysis does not see.
+/// constructor the heap places ([`CFG::constructs`](crate::ir::cfg::CFG)),
+/// whose body a `new` runs as a call (#530). Empty for a callee the analysis
+/// does not see.
 fn construction<D: AbstractDomain>(
     class: &Expr,
     ctor: Option<&Expr>,
@@ -2683,12 +2683,14 @@ fn construction<D: AbstractDomain>(
     }
     let (classes, functions) = match class.peel_ts() {
         Expr::ObjectLit { fields, .. } => (fields.iter().any(|(k, _)| k == CONSTRUCT_KEY), false),
-        Expr::FnLit { .. } => (false, true),
+        Expr::FnLit { body_cfg, .. } => (false, body_cfg.constructs),
         other => ctx.resolve_locs(other, env).map_or((false, false), |sites| {
             let class = |id: &ExprId| {
                 matches!(ctx.heap.get(*id), Some(HeapValue::Obj(o)) if o.named.contains_key(CONSTRUCT_KEY))
             };
-            let function = |id: &ExprId| matches!(ctx.heap.get(*id), Some(HeapValue::Fn { .. }));
+            let function = |id: &ExprId| {
+                matches!(ctx.heap.get(*id), Some(HeapValue::Fn { body_cfg, .. }) if body_cfg.constructs)
+            };
             (sites.ids.iter().any(class), sites.ids.iter().any(function))
         }),
     };

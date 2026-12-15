@@ -303,6 +303,7 @@ mod tests {
             entry: 0,
             blocks: Default::default(),
             edges: vec![],
+            constructs: true,
         }
     }
 
@@ -358,6 +359,7 @@ mod tests {
                 entry: 0,
                 blocks: Default::default(),
                 edges: vec![],
+                constructs: true,
             },
             params: vec![],
             span: None,

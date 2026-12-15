@@ -37,6 +37,7 @@ pub(crate) fn single_block_cfg_term(stmts: Vec<Stmt>, term: Terminator) -> CFG {
         entry: 0,
         blocks,
         edges: vec![],
+        constructs: true,
     }
 }
 

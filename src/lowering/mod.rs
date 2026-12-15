@@ -799,6 +799,7 @@ pub(crate) fn lower_file_hooks(
                 },
             )]),
             edges: vec![],
+            constructs: true,
         },
         hooks: vec![],
         hook_provenance: vec![],
@@ -1295,6 +1296,7 @@ fn choice_of(
         entry: 0,
         blocks: std::collections::BTreeMap::new(),
         edges: Vec::new(),
+        constructs: true,
     };
     let binds: Vec<HashSet<Var>> = candidates
         .iter()

@@ -1284,6 +1284,7 @@ mod accessor_tests {
                 entry: 0,
                 blocks: Default::default(),
                 edges: Vec::new(),
+                constructs: true,
             }),
         }
     }

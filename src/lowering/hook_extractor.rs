@@ -1488,6 +1488,7 @@ fn hook_body_cfg(arg: Option<Expr>, site: ExprId) -> CFG {
         entry: 0,
         blocks,
         edges: vec![],
+        constructs: true,
     }
 }
 

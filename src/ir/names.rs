@@ -376,6 +376,7 @@ mod tests {
                 entry: 0,
                 blocks: Default::default(),
                 edges: vec![],
+                constructs: true,
             },
             &[],
             &[],

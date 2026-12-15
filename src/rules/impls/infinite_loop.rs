@@ -1655,6 +1655,7 @@ mod tests {
                 to: 1,
                 kind: crate::ir::cfg::EdgeKind::Unconditional,
             }],
+            constructs: true,
         };
 
         let result = analyze_component(
@@ -1890,6 +1891,7 @@ mod tests {
                     to: 0,
                     kind: crate::ir::cfg::EdgeKind::Back,
                 }],
+                constructs: true,
             }),
         };
         let call = Expr::Call {
@@ -1998,6 +2000,7 @@ mod tests {
                         kind: crate::ir::cfg::EdgeKind::Back,
                     },
                 ],
+                constructs: true,
             }),
         };
         // Its own call id: two calls of one id are one row of the call
@@ -2060,6 +2063,7 @@ mod tests {
             entry: 0,
             blocks: eff_blocks,
             edges: vec![],
+            constructs: true,
         };
         let hooks = vec![
             HookEntry::State {

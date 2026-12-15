@@ -101,6 +101,10 @@ pub struct CFG {
     pub entry: BlockId,
     pub blocks: BTreeMap<BlockId, BasicBlock>,
     pub edges: Vec<Edge>,
+    /// Whether a `new` of the function runs this body: it throws before that
+    /// for a function known to be no constructor, an arrow, a method, an
+    /// `async` function or a generator (#540).
+    pub constructs: bool,
 }
 
 impl CFG {
@@ -136,6 +140,7 @@ impl CFG {
             entry: self.entry + by,
             blocks,
             edges,
+            constructs: self.constructs,
         }
     }
 
@@ -385,6 +390,7 @@ mod tests {
                     kind: kind.clone(),
                 })
                 .collect(),
+            constructs: true,
         }
     }
 

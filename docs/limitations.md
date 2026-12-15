@@ -507,8 +507,9 @@ that writes it (see *Cross-file limits*).
   `new` whose methods, accessors and field initializers are the class's bodies, `this` bound to the
   instance; a parent the program defines constructs the same instance through `super(…)`, and a
   constructor's `return` of an object is what the `new` evaluates to
-  [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). A `new` of a function the
-  heap places runs its body, `this` unbound (an arrow's too, which throws instead,
+  [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). A `new` of a `function`
+  the heap places runs its body, `this` unbound (a `new` of an arrow, a method, an `async` function
+  or a generator throws and runs nothing,
   [#540](https://github.com/rboudrouss/reactant-analyzer/issues/540)); a callee no
   name places (`new (make())()`) and a parent given by an expression (`extends make()`) are
   constructed as what they evaluate to; a `static {}` block runs where the class is defined

@@ -103,6 +103,7 @@ mod tests {
                 to: 1,
                 kind: EdgeKind::Unconditional,
             }],
+            constructs: true,
         }
     }
 
@@ -171,6 +172,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         }
     }
 
@@ -321,6 +323,7 @@ mod tests {
             entry: 0,
             blocks,
             edges,
+            constructs: true,
         };
         let result = make_result(
             cfg,
@@ -471,6 +474,7 @@ mod tests {
                 entry: 0,
                 blocks,
                 edges: vec![],
+                constructs: true,
             },
             hooks,
             hook_provenance: vec![],
@@ -574,6 +578,7 @@ mod tests {
                         kind: EdgeKind::Unconditional,
                     },
                 ],
+                constructs: true,
             },
             hooks,
             hook_provenance: vec![],

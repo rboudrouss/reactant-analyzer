@@ -3834,6 +3834,7 @@ mod tests {
             entry: 0,
             blocks,
             edges: vec![],
+            constructs: true,
         };
         let hooks = vec![HookEntry::State {
             label: 0,
@@ -4144,6 +4145,7 @@ mod tests {
                     to: 1,
                     kind: EdgeKind::Unconditional,
                 }],
+                constructs: true,
             },
             hooks: vec![],
             hook_provenance: vec![],
@@ -4497,6 +4499,7 @@ mod tests {
                     kind: EdgeKind::Back,
                 },
             ],
+            constructs: true,
         }
     }
 
@@ -4723,6 +4726,7 @@ mod tests {
                     kind: EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         };
 
         let h_cfg = handler_cfg(vec![Stmt::ExprStmt(
@@ -4892,6 +4896,7 @@ mod tests {
                     kind: crate::ir::cfg::EdgeKind::Unconditional,
                 },
             ],
+            constructs: true,
         };
 
         let hooks = vec![HookEntry::Effect {

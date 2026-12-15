@@ -167,11 +167,12 @@ pub(super) fn lower_class(class: &Class, builder: &mut BlockBuilder) -> Expr {
                 computed_key(&m.key, builder);
                 if let Some(body) = m.value.body.as_deref() {
                     let kind = FnKind::of(m.value.r#async, m.value.generator);
-                    let (params, body_cfg) = if m.r#static {
+                    let (params, mut body_cfg) = if m.r#static {
                         build_fn_body_cfg(&m.value.params, body, kind, false, &ctx)
                     } else {
                         build_member_body_cfg(&m.value.params, body, kind, &instance)
                     };
+                    body_cfg.constructs = false;
                     let fn_id = builder.next_expr_id();
                     let body = Expr::FnLit {
                         id: fn_id,
@@ -660,7 +661,12 @@ pub(super) fn lower_expr(expr: &Expression, builder: &mut BlockBuilder) -> Expr 
                                 synthetic_key(builder, COMPUTED_KEY_PREFIX)
                             }
                         };
-                        let value = lower_expr(&p.value, builder);
+                        let mut value = lower_expr(&p.value, builder);
+                        if (p.method || p.kind != PropertyKind::Init)
+                            && let Expr::FnLit { body_cfg, .. } = &mut value
+                        {
+                            Arc::make_mut(body_cfg).constructs = false;
+                        }
                         fields.push((key, value));
                     }
                     // `{ ...opts }` forwards every one of `opts`' fields. Keep
@@ -1587,6 +1593,7 @@ fn commit_calls(
                 ))
                 .collect(),
                 edges: Vec::new(),
+                constructs: true,
             };
             let commit = Expr::FnLit {
                 id: builder.next_expr_id(),
@@ -2167,6 +2174,7 @@ pub(super) fn empty_cfg() -> CFG {
         entry: 0,
         blocks,
         edges: vec![],
+        constructs: true,
     }
 }
 

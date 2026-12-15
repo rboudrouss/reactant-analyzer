@@ -478,6 +478,7 @@ impl BlockBuilder {
             entry,
             blocks: self.blocks,
             edges: self.edges,
+            constructs: true,
         }
     }
 
@@ -1690,7 +1691,9 @@ fn build_body_cfg(
         builder.may_stop();
     }
     lower_stmts(&body.statements, &mut builder);
-    (param_names, hand_back(builder.into_cfg(0), kind, ctx))
+    let mut cfg = hand_back(builder.into_cfg(0), kind, ctx);
+    cfg.constructs = !arrow && kind == FnKind::Plain;
+    (param_names, cfg)
 }
 
 /// The construction body of a class (#335), under `ctx`
@@ -1901,7 +1904,9 @@ fn expr_body_cfg(
             builder.seal_with(Terminator::Return(expr, builder.span_at(es.span.start)));
         }
     }
-    (param_names, hand_back(builder.into_cfg(0), kind, ctx))
+    let mut cfg = hand_back(builder.into_cfg(0), kind, ctx);
+    cfg.constructs = false;
+    (param_names, cfg)
 }
 
 #[cfg(test)]
