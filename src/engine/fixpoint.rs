@@ -705,6 +705,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let query = FixpointCtx {
         callbacks: &callback_bodies,
         hooks: &hooks,
+        hook_provenance: &hook_provenance,
         reducers: &reducers,
         dispatches: &dispatches,
         hook_args: &hook_args,

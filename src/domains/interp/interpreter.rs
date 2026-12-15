@@ -1868,6 +1868,13 @@ fn write_one_slot<T: Transfer>(
     next
 }
 
+/// The depth a closure at `site` runs at, called at `depth`: one more, unless
+/// it is the callback of one of React's own hooks, whose frame is no code of
+/// the program.
+fn inlined_depth<D: AbstractDomain>(ctx: &AnalysisCtx<D>, site: ExprId, depth: usize) -> usize {
+    depth + usize::from(!ctx.query.is_model_site(ctx.component, site))
+}
+
 /// Record that the walk of this component left a body out at the depth cap.
 fn note_capped<D: AbstractDomain>(ctx: &mut AnalysisCtx<D>) {
     if let Some(inter) = ctx.inter {
@@ -3600,8 +3607,8 @@ pub(crate) fn exec_fn_value<T: Transfer>(
                             }
                             let mut env = env.clone();
                             bind_params(&mut env, params.as_deref().unwrap_or_default(), args);
-                            let ret =
-                                run_body_at(transfer, site, &body_cfg, env, ctx, depth + 1).ret;
+                            let inside = inlined_depth(ctx, site, depth);
+                            let ret = run_body_at(transfer, site, &body_cfg, env, ctx, inside).ret;
                             returned = Some(returned.map_or(ret.clone(), |r| r.join(&ret)));
                         }
                         None => open = true,
@@ -3789,7 +3796,8 @@ fn exec_heap_fns<T: Transfer>(
                 continue;
             }
             bind_params(&mut sub_env, &params, args);
-            let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, depth + 1);
+            let inside = inlined_depth(ctx, id, depth);
+            let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, inside);
             let sites = returned_sites(transfer, &body_cfg, &run.exits, ctx);
             record_returned(id, &body_cfg, sites.as_ref(), &run.ret, ctx);
             placed = Some(match placed {

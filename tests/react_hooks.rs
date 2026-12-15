@@ -155,3 +155,34 @@ fn an_imperative_handle_is_a_layout_effect_with_the_ref_among_its_deps() {
     "#;
     assert_eq!(claims(stale), ["missing-deps"]);
 }
+
+#[test]
+fn a_transition_costs_the_program_no_inlining_depth() {
+    let src = r#"
+        import { useTransition } from "react";
+        function C({ reset }) {
+            const [pending, start] = useTransition();
+            return <b disabled={pending} onClick={() => start(() => { reset(); })} />;
+        }
+    "#;
+    assert_eq!(limits(src), Vec::<String>::new());
+}
+
+#[test]
+fn what_a_model_hands_over_is_no_setter_of_the_program() {
+    let src = r#"
+        import { useTransition } from "react";
+        import { useForm } from "some-form-package";
+        function C() {
+            const [pending, start] = useTransition();
+            const form = useForm({ onSubmit: () => start(() => {}) });
+            return <i>{String(pending)}</i>;
+        }
+    "#;
+    let rows: Vec<_> = findings(src)
+        .into_iter()
+        .filter(|d| d.rule.contains("setter-in-render"))
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(rows, Vec::<String>::new());
+}

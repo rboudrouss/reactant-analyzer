@@ -434,6 +434,9 @@ impl SetterInRender {
             let handed = (!sync && !w.microtask)
                 .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                 .flatten();
+            if handed.is_some() && writes_model_slot(result, component, w) {
+                return None;
+            }
             let warned = is_warned(w.handover, ctx);
             let (rule_name, message) = match (w.owner, &wording.through, &handed) {
                 (owner, _, _) if w.microtask => (
@@ -651,6 +654,9 @@ impl SetterInRender {
                 let handed = (!sync && !w.microtask)
                     .then(|| wording.handed(w, w.owner.map(|p| result.display_name(p))))
                     .flatten();
+                if handed.is_some() && writes_model_slot(result, component, w) {
+                    return None;
+                }
                 let warned = is_warned(w.handover, ctx);
                 let (rule_name, message) = match (w.owner, &handed) {
                     (owner, _) if w.microtask => (
@@ -841,6 +847,21 @@ fn row<E>(
         (None, Some(setter)) => hand_over_row(rule, setter, handover, warned, message),
         (None, None) => Diagnostic::warn(rule, message),
     }
+}
+
+/// The write is one of a model of React's own hook into its own slot: the
+/// program holds a function of React's, not a setter, and no setter name of
+/// the program says what is handed over.
+fn writes_model_slot(
+    result: &crate::engine::ProgramAnalysisResult,
+    component: crate::ir::ComponentId,
+    w: &SlotWriter,
+) -> bool {
+    let owner = w.owner.unwrap_or(component);
+    result.components[&owner]
+        .hook_provenance
+        .iter()
+        .any(|p| p.internal && p.label == w.slot)
 }
 
 /// A row of `setter` handed, or whose dispatching call sits in code handed,

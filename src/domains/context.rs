@@ -47,6 +47,13 @@ pub trait QueryContext {
         None
     }
 
+    /// The closure at `site` is the callback of a hook of `component` that is
+    /// one of React's own, run as its model: React's frames are no code of
+    /// the program, and cost none of its inlining budget.
+    fn is_model_site(&self, _component: ComponentId, _site: crate::ir::types::ExprId) -> bool {
+        false
+    }
+
     /// The `useCallback` hook `label` of the component, if the context
     /// knows it: where one recompute of it points a value read before the
     /// first recompute ran (#340).
@@ -626,6 +633,8 @@ pub struct FixpointCtx<'a> {
     >,
     /// The component's hooks, post-expansion (see `QueryContext::callback`).
     pub hooks: &'a [crate::ir::HookEntry],
+    /// The component's hook calls (see `QueryContext::is_model_hook`).
+    pub hook_provenance: &'a [crate::ir::hooks::HookProvenance],
     /// `useReducer` reducers reachable from this component (see
     /// `QueryContext::reducer`).
     pub reducers: &'a Reducers<'a>,
@@ -713,6 +722,12 @@ impl QueryContext for FixpointCtx<'_> {
         label: crate::ir::types::HookLabel,
     ) -> Option<std::sync::Arc<crate::ir::cfg::CFG>> {
         self.callbacks.get(&label).cloned()
+    }
+
+    fn is_model_site(&self, component: ComponentId, site: crate::ir::types::ExprId) -> bool {
+        self.hook_provenance
+            .iter()
+            .any(|p| p.internal && component.hook_site(p.label) == site)
     }
 
     fn callback(&self, label: crate::ir::types::HookLabel) -> Option<&crate::ir::HookEntry> {
