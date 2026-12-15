@@ -1050,6 +1050,109 @@ fn options_read_through_helpers_and_defaults_hold_the_value() {
     }
 }
 
+fn options_page(pre: &str, setup: &str) -> String {
+    format!(
+        r#"
+        import {{ useEffect, useState }} from "react";
+        import useSWR from "swr";
+        let c = 0;
+        const fresh = () => ({{ t: ++c }});
+        {pre}
+        export function Page() {{
+          const [n, setN] = useState(0);
+          {setup}
+          const {{ data }} = useSWR("/k", null, opts);
+          useEffect(() => {{ setN((x) => x + 1); }}, [data]);
+          return null;
+        }}
+        "#
+    )
+}
+
+/// Options bound to a name are what their literal writes only while nothing
+/// else reaches the object (#296): each of these gives it a `fallbackData`
+/// the literal does not name, new at every render.
+#[test]
+fn options_the_body_changes_hold_no_value() {
+    for (pre, setup) in [
+        ("", "const opts: any = {}; opts.fallbackData = fresh();"),
+        (
+            "",
+            "const opts: any = {}; const same = opts; same.fallbackData = fresh();",
+        ),
+        (
+            "",
+            "const opts: any = {}; Object.assign(opts, { fallbackData: fresh() });",
+        ),
+        (
+            "",
+            "const opts: any = {}; Reflect.set(opts, \"fallbackData\", fresh());",
+        ),
+        (
+            "const add = (o: any) => { o.fallbackData = fresh(); };",
+            "const opts: any = {}; add(opts);",
+        ),
+        (
+            "",
+            "const opts: any = {}; const set = () => { opts.fallbackData = fresh(); }; set();",
+        ),
+        (
+            "",
+            "let opts: any = {}; const set = () => { opts = { fallbackData: fresh() }; }; set();",
+        ),
+        (
+            "",
+            "const opts: any = { set() { this.fallbackData = fresh(); } }; opts.set();",
+        ),
+        (
+            "",
+            "const opts: any = {}; const held = [opts]; held[0].fallbackData = fresh();",
+        ),
+        (
+            "const make = () => { const o: any = {}; o.fallbackData = fresh(); return o; };",
+            "const opts = make();",
+        ),
+        (
+            "",
+            "const inner: any = {}; const all = { swr: inner }; inner.fallbackData = fresh(); const opts = all.swr;",
+        ),
+    ] {
+        let src = options_page(pre, setup);
+        assert_eq!(binary_loops(&src), vec!["infinite-loop:warning"], "{src}");
+    }
+}
+
+/// The twins: options the body only reads, copies or renames stay what their
+/// literal writes.
+#[test]
+fn options_the_body_only_reads_hold_the_value() {
+    for (pre, setup) in [
+        (
+            "",
+            "const opts: any = { dedupingInterval: 1 }; if (opts.dedupingInterval > 2) return null;",
+        ),
+        (
+            "",
+            "const base: any = { dedupingInterval: 1 }; const opts = base;",
+        ),
+        (
+            "",
+            "const base: any = { dedupingInterval: 1 }; const opts = { ...base, refreshInterval: 0 };",
+        ),
+        (
+            "const make = () => { const o = { dedupingInterval: 1 }; return o; };",
+            "const opts = make();",
+        ),
+        (
+            "declare function log(x: any): void;",
+            "const all = { id: {}, swr: { dedupingInterval: 1 } }; log(all.id); const opts = all.swr;",
+        ),
+    ] {
+        let src = options_page(pre, setup);
+        assert!(binary_loops(&src).is_empty(), "{src}");
+    }
+}
+
 /// A write its own guard stops (`if (!data) mutate(x)`) settles in React, and
 /// so does a write of a value deep-equal to the cached one; a store write is
 /// never killed (ADR-046), so both keep the Warning: a tolerated false

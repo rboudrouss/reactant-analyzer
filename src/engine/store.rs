@@ -34,10 +34,7 @@ use crate::ir::{
     ComponentId, QualifiedSlot,
     bindings::local_bindings,
     cfg::CFG,
-    expr::{
-        Expr, MarkerVal, Prim, SPREAD_KEY_PREFIX, SummaryValue, is_synthetic_key,
-        members_after_last_spread,
-    },
+    expr::{Expr, MarkerVal, Prim, SummaryValue, members_after_last_spread},
     stmt::{MemberKey, Stmt},
     types::Var,
 };
@@ -230,124 +227,6 @@ pub(crate) fn resolved<'e>(e: &'e Expr, bound: Bound<'e, '_>) -> Vec<&'e Expr> {
         }
     }
     out
-}
-
-/// May one of `args`, a library hook call's arguments from the `from`-th on,
-/// carry an option named in `keys` (#296)? A spread anywhere may. Fails
-/// closed: a value it cannot read may. A literal, a function, an array
-/// literal and an object literal whose own keys name none of them (no
-/// spread, no computed key) carry none; a name, what any binding of it does;
-/// a name no binding of the component gives, nothing only when it is a
-/// function of the program — the fetcher SWR reads a function argument as,
-/// never its options; a spread, a member of a literal and a call the reader
-/// follows ([`carries`]), what they hold.
-pub(crate) fn options_may_carry<'e>(
-    args: &'e [Expr],
-    from: usize,
-    keys: &[&str],
-    bound: Bound<'e, '_>,
-    names: &dyn OptionNames,
-) -> bool {
-    args.iter().any(|a| matches!(a.peel_ts(), Expr::Spread(_)))
-        || args
-            .iter()
-            .skip(from)
-            .any(|a| carries(a, keys, bound, names, 8))
-}
-
-/// What [`options_may_carry`] knows of a name no binding of the body gives.
-pub(crate) trait OptionNames {
-    /// Is the free name `v` a function of the program?
-    fn function(&self, v: &str) -> bool;
-    /// May what a call of the free name `v` with `args` returns carry one of
-    /// `keys`? `None`: no callee the reader follows.
-    fn call<'x>(
-        &self,
-        v: &str,
-        args: &'x [Expr],
-        keys: &[&str],
-        bound: Bound<'x, '_>,
-        depth: usize,
-    ) -> Option<bool>;
-}
-
-/// May the value `e` carry an option named in `keys`? An object literal
-/// carries what it names and what it spreads; a call, what the callee
-/// returns when the reader follows it (a program function, a package's
-/// identity helper); anything else it cannot read may.
-pub(crate) fn carries<'x>(
-    e: &'x Expr,
-    keys: &[&str],
-    bound: Bound<'x, '_>,
-    names: &dyn OptionNames,
-    depth: usize,
-) -> bool {
-    if depth == 0 {
-        return true;
-    }
-    match e.peel_ts() {
-        Expr::Lit(_) | Expr::FnLit { .. } | Expr::ArrayLit { .. } | Expr::UnaryOp { .. } => false,
-        Expr::ObjectLit { fields, .. } => fields.iter().any(|(k, v)| {
-            if k.starts_with(SPREAD_KEY_PREFIX) {
-                carries(v, keys, bound, names, depth - 1)
-            } else {
-                is_synthetic_key(k) || keys.contains(&k.as_str())
-            }
-        }),
-        Expr::BinOp { lhs, rhs, .. } => {
-            carries(lhs, keys, bound, names, depth - 1)
-                || carries(rhs, keys, bound, names, depth - 1)
-        }
-        Expr::Var(v) => match bound(v).as_slice() {
-            [] => !names.function(v),
-            some => some
-                .iter()
-                .any(|r| carries(r, keys, bound, names, depth - 1)),
-        },
-        Expr::Call { fn_, args, .. } => match fn_.peel_ts() {
-            Expr::Var(v) if bound(v).is_empty() => {
-                names.call(v, args, keys, bound, depth - 1).unwrap_or(true)
-            }
-            _ => true,
-        },
-        Expr::FieldAccess { obj, field } => {
-            member_carries(obj, field, keys, bound, names, depth - 1)
-        }
-        _ => true,
-    }
-}
-
-/// May member `field` of `obj` carry one of `keys`? Only a literal is read
-/// (a destructured parameter and its default): what it holds there, if
-/// anything; any other value may.
-fn member_carries<'x>(
-    obj: &'x Expr,
-    field: &str,
-    keys: &[&str],
-    bound: Bound<'x, '_>,
-    names: &dyn OptionNames,
-    depth: usize,
-) -> bool {
-    if depth == 0 {
-        return true;
-    }
-    match obj.peel_ts() {
-        Expr::Var(v) => match bound(v).as_slice() {
-            [] => true,
-            some => some
-                .iter()
-                .any(|r| member_carries(r, field, keys, bound, names, depth - 1)),
-        },
-        Expr::ObjectLit { fields, .. } => fields.iter().any(|(k, v)| {
-            if k == field {
-                carries(v, keys, bound, names, depth - 1)
-            } else {
-                is_synthetic_key(k)
-            }
-        }),
-        Expr::Lit(_) => false,
-        _ => true,
-    }
 }
 
 /// Is the callee `fn_` a member a package's registry entry names, read off

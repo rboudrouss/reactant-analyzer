@@ -28,6 +28,7 @@ use super::{
     function_registry::FunctionRegistry,
     hook_registry::HookRegistry,
     module_scope::SplicedNames,
+    options::{OptionNames, OptionScope, carries, options_may_carry},
     program_result::{AnalysisStats, ComponentCallGraph, ProgramAnalysisResult},
     root_detector::RootStrategy,
 };
@@ -2177,8 +2178,7 @@ fn expand_custom_hooks(
                         .iter()
                         .any(|(_, v)| *v == SummaryValue::Held);
                 let holds = !voidable || {
-                    let bindings = crate::ir::bindings::local_bindings(render_cfg);
-                    let bound = |v: &str| bindings.get(v).cloned().unwrap_or_default();
+                    let scope = OptionScope::of_hook_call(render_cfg, hooks, Some(i));
                     let file = regions
                         .entry_files
                         .get(&custom_label)
@@ -2189,9 +2189,7 @@ fn expand_custom_hooks(
                         file,
                     };
                     summary.unholding_options().is_none_or(|u| {
-                        !crate::engine::store::options_may_carry(
-                            &call_args, u.from, u.keys, &bound, &reader,
-                        )
+                        !options_may_carry(&call_args, u.from, u.keys, &scope, &reader)
                     }) && summary
                         .configured_by()
                         .is_none_or(|(package, export)| !modules.reaches_export(package, export))
@@ -2487,7 +2485,7 @@ struct OptionReader<'a> {
     file: &'a std::path::Path,
 }
 
-impl crate::engine::store::OptionNames for OptionReader<'_> {
+impl OptionNames for OptionReader<'_> {
     fn function(&self, v: &str) -> bool {
         self.config
             .function_registry
@@ -2500,20 +2498,17 @@ impl crate::engine::store::OptionNames for OptionReader<'_> {
         v: &str,
         args: &'x [Expr],
         keys: &[&str],
-        bound: crate::engine::store::Bound<'x, '_>,
+        scope: &OptionScope<'x>,
         depth: usize,
     ) -> Option<bool> {
         if let Some(f) = self.config.function_registry.resolve(self.file, v) {
-            let local = crate::ir::bindings::local_bindings(&f.body_cfg);
-            let own = |n: &str| local.get(n).cloned().unwrap_or_default();
+            let own = OptionScope::of(&f.body_cfg);
             let inner = OptionReader {
                 file: &f.file,
                 ..*self
             };
             return Some(f.body_cfg.blocks.values().any(|b| match &b.term {
-                Terminator::Return(e, _) => {
-                    crate::engine::store::carries(e, keys, &own, &inner, depth)
-                }
+                Terminator::Return(e, _) => carries(e, keys, &own, &inner, depth),
                 _ => false,
             }));
         }
@@ -2526,7 +2521,7 @@ impl crate::engine::store::OptionNames for OptionReader<'_> {
             .returns_argument(package, name)
             .then(|| {
                 args.first()
-                    .is_none_or(|a| crate::engine::store::carries(a, keys, bound, self, depth))
+                    .is_none_or(|a| carries(a, keys, scope, self, depth))
             })
     }
 }
