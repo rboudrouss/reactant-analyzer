@@ -1225,7 +1225,7 @@ fn lower_iter_loop(
         builder.run_implicit(step.clone(), awaits);
     }
     let h = builder.seal_with(Terminator::Branch {
-        cond: Expr::Lit(Prim::Bool(true)),
+        cond: Expr::SummaryVal(SummaryValue::Top),
         then_: body_block,
         else_: exit_block,
         span: None,
@@ -1299,7 +1299,7 @@ fn lower_switch(sw: &SwitchStatement, builder: &mut BlockBuilder) {
     // `i + 1`, and the last one falls to the exit. The test is what the case
     // depends on: an element rendered under `switch (step.type)` has its mount
     // condition read `step`. A `default` clause has no test, so its dispatch
-    // is opaque (`true`, which narrows nothing and is taken both ways): it is
+    // is opaque (a condition nothing knows, taken both ways): it is
     // over-approximated as optional.
     //
     // Chaining the consequents into one straight line instead was an
@@ -1321,7 +1321,7 @@ fn lower_switch(sw: &SwitchStatement, builder: &mut BlockBuilder) {
                 lhs: Box::new(Expr::Var(disc_var.clone())),
                 rhs: Box::new(lower_expr(test, builder)),
             },
-            None => Expr::Lit(Prim::Bool(true)),
+            None => Expr::SummaryVal(SummaryValue::Top),
         };
         let d = builder.seal_with(Terminator::Branch {
             cond,
@@ -2364,7 +2364,7 @@ mod tests {
         assert!(
             conds
                 .iter()
-                .any(|c| matches!(c, Expr::Lit(Prim::Bool(true))))
+                .any(|c| matches!(c, Expr::SummaryVal(SummaryValue::Top)))
         );
     }
 
