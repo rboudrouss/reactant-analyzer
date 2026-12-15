@@ -282,7 +282,9 @@ that writes it (see *Cross-file limits*).
   per use), as an element's type (`<Ctx.Provider>`, `<Ctx>`) or by a `displayName` write, every
   provider element of which a component's bodies write, its own or a custom hook's: its value is
   then the one an analysis of that component under any input sees. The run's files are the
-  program, as for module bindings: a provider or a consumer in a file outside the run is not seen.
+  program, as for module bindings: a provider or a consumer in a file outside the run is not seen,
+  and an argument every call of the run omits is `undefined` (#296), even for a hook a library
+  exports to programs outside the run ([#535](https://github.com/rboudrouss/reactant-analyzer/issues/535)).
   A consumer reads a reference a provider allocates as moving with what it is computed from, and
   an object of the value as one other consumers may write into. Any other context keeps the
   reading ⊤ at `useContext`, and its provider hands `value` over as an unknown component does: a
