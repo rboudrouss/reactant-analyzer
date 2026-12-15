@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
@@ -17,6 +17,7 @@ use crate::{
     lowering::expr_lower::{
         empty_cfg, lower_assignment_target, lower_expr, lower_expr_stmt, property_name, rest_copy,
     },
+    lowering::hoisting,
 };
 
 // ── Allocation-site ids ───────────────────────────────────────────────────────
@@ -227,6 +228,8 @@ pub(super) struct BlockBuilder {
     /// Where control goes when the statement being lowered throws: the
     /// handler of the innermost enclosing `try`, if any (#522).
     handler: Option<BlockId>,
+    /// The names this body has bound to a function declaration.
+    functions: HashSet<String>,
     pub(super) ctx: LowerCtx,
 }
 
@@ -253,6 +256,7 @@ impl BlockBuilder {
             loop_stack: Vec::new(),
             pending_label: None,
             handler: None,
+            functions: HashSet::new(),
             ctx: ctx.clone(),
         }
     }
@@ -526,13 +530,44 @@ pub fn build_stmts_cfg(stmts: &[Statement], ctx: &LowerCtx) -> CFG {
 
 // ── Statement lowering ────────────────────────────────────────────────────────
 
+/// The statements of one scope. A function declaration among them is bound
+/// where [`hoisting::schedule`] says, and its statement does nothing (#529).
 fn lower_stmts(stmts: &[Statement], builder: &mut BlockBuilder) {
-    for stmt in stmts {
+    let mut functions = hoisting::schedule(stmts).into_iter().peekable();
+    for (at, stmt) in stmts.iter().enumerate() {
         if builder.is_terminated() {
             break;
         }
-        lower_stmt(stmt, builder);
+        while let Some((_, f)) = functions.next_if(|(before, _)| *before == at) {
+            lower_function_declaration(f, builder);
+        }
+        if !matches!(stmt, Statement::FunctionDeclaration(_)) {
+            lower_stmt(stmt, builder);
+        }
     }
+}
+
+fn lower_function_declaration(func: &Function, builder: &mut BlockBuilder) {
+    let Some(id) = &func.id else {
+        return;
+    };
+    let ctx = builder.ctx.clone();
+    let kind = FnKind::of(func.r#async, func.generator);
+    let (params, body_cfg) = match func.body.as_deref() {
+        Some(body) => build_fn_body_cfg(&func.params, body, kind, false, &ctx),
+        None => (vec![], empty_cfg()),
+    };
+    let expr_id = builder.next_expr_id();
+    builder.functions.insert(id.name.to_string());
+    builder.push_stmt(Stmt::Let {
+        var: id.name.to_string(),
+        rhs: Expr::FnLit {
+            id: expr_id,
+            params,
+            body_cfg: std::sync::Arc::new(body_cfg),
+        },
+        span: builder.span_at(func.span.start),
+    });
 }
 
 fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
@@ -666,28 +701,9 @@ fn lower_stmt(stmt: &Statement, builder: &mut BlockBuilder) {
             let target = builder.continue_target(c.label.as_ref().map(|l| l.name.as_str()));
             jump_out(builder, target, EdgeKind::Back);
         }
-        // Hoisted declarations: bind name but emit no CFG node
-        Statement::FunctionDeclaration(func) => {
-            if let Some(id) = &func.id {
-                let ctx = builder.ctx.clone();
-                let kind = FnKind::of(func.r#async, func.generator);
-                let (params, body_cfg) = if let Some(body) = func.body.as_deref() {
-                    build_fn_body_cfg(&func.params, body, kind, false, &ctx)
-                } else {
-                    (vec![], empty_cfg())
-                };
-                let expr_id = builder.next_expr_id();
-                builder.push_stmt(Stmt::Let {
-                    var: id.name.to_string(),
-                    rhs: Expr::FnLit {
-                        id: expr_id,
-                        params,
-                        body_cfg: std::sync::Arc::new(body_cfg),
-                    },
-                    span: builder.span_at(func.span.start),
-                });
-            }
-        }
+        // Reached only outside a statement list (`if (c) function f() {}`,
+        // sloppy code): a list binds its own.
+        Statement::FunctionDeclaration(func) => lower_function_declaration(func, builder),
         // A class binds nothing the env models, but its method bodies are code:
         // this used to fall into the empty arm, so `class X { m() { setC(1) } }`
         // read as a component that never writes `c`.
@@ -1099,6 +1115,12 @@ fn lower_switch(sw: &SwitchStatement, builder: &mut BlockBuilder) {
         return;
     }
 
+    // The cases are one scope, whichever of them is entered.
+    let consequents = sw.cases.iter().flat_map(|case| &case.consequent);
+    for (_, f) in hoisting::declared_functions(consequents) {
+        lower_function_declaration(f, builder);
+    }
+
     // One block per case, fronted by a chain of dispatches: dispatch `i`
     // tests `disc == test_i`, either enters case `i` or moves on to dispatch
     // `i + 1`, and the last one falls to the exit. The test is what the case
@@ -1153,7 +1175,9 @@ fn lower_switch(sw: &SwitchStatement, builder: &mut BlockBuilder) {
             if builder.is_terminated() {
                 break;
             }
-            lower_stmt(stmt, builder);
+            if !matches!(stmt, Statement::FunctionDeclaration(_)) {
+                lower_stmt(stmt, builder);
+            }
         }
         if !builder.is_terminated() {
             let fallthrough = case_blocks.get(i + 1).copied().unwrap_or(exit_block);
@@ -1169,6 +1193,16 @@ fn lower_switch(sw: &SwitchStatement, builder: &mut BlockBuilder) {
 // ── Variable declarations ─────────────────────────────────────────────────────
 
 fn lower_var_declarator(vd: &VariableDeclarator, builder: &mut BlockBuilder) {
+    // `var f;` leaves a function of the same name as it is.
+    if vd.kind == VariableDeclarationKind::Var
+        && vd.init.is_none()
+        && vd
+            .id
+            .get_binding_identifier()
+            .is_some_and(|id| builder.functions.contains(id.name.as_str()))
+    {
+        return;
+    }
     let rhs = match &vd.init {
         Some(e) => lower_expr(e, builder),
         None => Expr::Lit(Prim::Unit),
@@ -2301,6 +2335,32 @@ mod tests {
         let cfg = cfg_of("while (c) { l: { if (x) { break; } g(); } } h();");
         let exit = block_calling(&cfg, "h");
         assert_eq!(preds(&cfg, exit), 2, "{:?}", cfg.edges);
+    }
+
+    /// The cases of a `switch` are one scope: a function any of them declares
+    /// is bound before the dispatch, on every case's path (#529).
+    #[test]
+    fn a_switch_binds_its_functions_before_it_dispatches() {
+        let cfg = cfg_of("switch (k) { case 1: g(); break; case 2: function g() {} }");
+        assert!(
+            entry_lets(&cfg).iter().any(|v| v == "g"),
+            "{:?}",
+            cfg.blocks
+        );
+    }
+
+    /// `var g;` declares a name that already holds the function (#529).
+    #[test]
+    fn a_var_without_a_value_leaves_a_function_of_its_name() {
+        for body in ["function g() {} var g; g();", "var g; g(); function g() {}"] {
+            let cfg = cfg_of(body);
+            let bound = entry_lets(&cfg);
+            assert_eq!(
+                bound.iter().filter(|v| *v == "g").count(),
+                1,
+                "{body}: {bound:?}"
+            );
+        }
     }
 
     /// A stray `break` is not valid JavaScript; keep sealing it rather than

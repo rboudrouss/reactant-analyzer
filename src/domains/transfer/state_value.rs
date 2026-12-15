@@ -858,13 +858,15 @@ fn eval_comp_app(
         .collect();
     // The heap the child receives: everything its props reach, so a closure
     // inside an object prop (`api={{ tick: cb }}`) is callable there (#216).
-    let props_heap = ctx.heap.reachable(
-        abstract_props_full
-            .values()
-            .filter_map(EnvVal::locs)
-            .flatten()
-            .copied(),
-    );
+    let roots: Vec<ExprId> = abstract_props_full
+        .values()
+        .filter_map(EnvVal::locs)
+        .flatten()
+        .copied()
+        .collect();
+    ctx.heap
+        .capture_later_bindings(roots.iter().copied(), env, ctx.component);
+    let props_heap = ctx.heap.reachable(roots);
     let cache_key = props_cache_key(&abstract_props, &props_heap);
     record_call_site(inter, child, abstract_props, span);
     record_site_input(inter, child, span, &abstract_props_full, &props_heap);
@@ -904,6 +906,10 @@ fn eval_provider(
         .map_or(&undefined, |(_, v)| v);
     let sites = alloc_literal(&StateValueTransfer, value, env, ctx);
     let val = eval_state_value(value, env, ctx);
+    if let Some(sites) = &sites {
+        ctx.heap
+            .capture_later_bindings(sites.ids.iter().copied(), env, ctx.component);
+    }
     let held = sites
         .as_ref()
         .map(|s| ctx.heap.reachable(s.ids.iter().copied()))

@@ -68,9 +68,12 @@ function printComp(c, usedElsewhere) {
   const params = c.props.length ? `{ ${c.props.map(param).join(", ")} }` : "";
   const lines = [`${c.exported || usedElsewhere ? "export " : ""}function ${c.name}(${params}) {`];
   for (const it of c.body) lines.push(indent(item(it), 1));
-  lines.push(`  return ${jsx(c.view, 1)};`, "}");
+  const declared = (after) => (c.declarations ?? []).filter((d) => d.after === after).map((d) => indent(fnDeclaration(d), 1));
+  lines.push(...declared(false), `  return ${jsx(c.view, 1)};`, ...declared(true), "}");
   return lines.join("\n");
 }
+
+const fnDeclaration = (d) => `function ${d.name}(${d.param}) ${block(d.body, 0)}`;
 
 function item(it) {
   switch (it.kind) {
@@ -169,6 +172,8 @@ export function stmt(s) {
       return s.else.length
         ? `if (${expr(s.cond)}) ${block(s.then, 0)} else ${block(s.else, 0)}`
         : `if (${expr(s.cond)}) ${block(s.then, 0)}`;
+    case "fnblock":
+      return block([{ kind: "raw", text: `${s.name}(${expr(s.arg)});` }, { kind: "raw", text: fnDeclaration({ ...s, param: "x" }) }], 0);
     case "refset":
       return `${s.ref}.current = ${expr(s.value)};`;
     case "shadow":
