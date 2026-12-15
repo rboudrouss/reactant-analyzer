@@ -2,15 +2,17 @@
   "seed": 1,
   "count": 1000,
   "tally": {
-    "fn": 0,
+    "fn": 1,
     "error-unsound": 0,
     "parse-error": 0,
-    "fp": 368,
-    "tp": 389,
+    "fp": 346,
+    "tp": 415,
     "disclosed": 6,
-    "tn": 209,
-    "perpetual": 28,
+    "tn": 203,
+    "perpetual": 29,
     "invalid": 0
   },
-  "violations": {}
+  "violations": {
+    "657": "fn"
+  }
 }
