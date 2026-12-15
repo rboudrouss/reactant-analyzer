@@ -5,8 +5,8 @@ use super::cfg_builder::ExprIds;
 use super::import_resolution::{HookOrigin, ReceiverOrigin};
 use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
-    expr::{Expr, MarkerVal, Prim, UnaryOp},
-    hooks::{DepsArg, HookCallee, HookEntry, HookProvenance},
+    expr::{BinOp, Expr, MarkerVal, Prim, UnaryOp},
+    hooks::{Arity, DepsArg, HookCallee, HookEntry, HookProvenance},
     source_range::SourceRange,
     stmt::{MemberKey, Stmt},
     types::{BlockId, ExprId, HookLabel, Var},
@@ -414,11 +414,11 @@ fn collect_handlers_in_expr(
         } => {
             if let Expr::ObjectLit { fields, .. } = props.as_ref() {
                 for (name, val) in fields {
-                    // `on*` events: React calls them when the event fires
+                    // Event props: React calls them when the event fires
                     // there. The `ref` runs at commit, an effect of its own
                     // ([`extract_ref_commits`], #412). Other native props are
                     // DOM data, never invoked.
-                    if is_event_prop(name) {
+                    if is_native_event_prop(name) {
                         if let Some((params, body_cfg)) = handler_body(val, var_bodies) {
                             let label = *next_label;
                             *next_label += 1;
@@ -431,7 +431,7 @@ fn collect_handlers_in_expr(
                                     .iter()
                                     .find(|(k, _)| k == name)
                                     .and_then(|(_, s)| *s),
-                                dom_event: is_event_prop(name),
+                                dom_event: is_native_event_prop(name),
                                 element: None,
                             });
                         }
@@ -495,11 +495,16 @@ fn collect_handlers_in_expr(
     }
 }
 
-pub(crate) use crate::ir::expr::{invoked_prop, is_event_prop};
+pub(crate) use crate::ir::expr::{
+    invoked_prop, is_event_prop, is_form_action_prop, is_native_event_prop,
+};
 
 pub(crate) fn prop_to_event(name: &str) -> String {
     // "onClick" → "click",  "onChange" → "change"
     // Non-`onX` callback props (`ref`, render props) keep their name as-is.
+    if is_form_action_prop(name) {
+        return "submit".to_string();
+    }
     if !is_event_prop(name) {
         return name.to_string();
     }
@@ -844,11 +849,159 @@ impl Extractor<'_, '_> {
         let lbl = self.label;
         self.label += 1;
         self.provenance.push(call.provenance(lbl, span));
-        let mut entry = make_hook_entry(call, lbl, args, span, site);
+        let positional = Expr::positional_args(&args).len() == args.len();
+        let mut entry = if call.is_react && call.origin_name == "useImperativeHandle" && positional
+        {
+            Some(self.imperative_handle(lbl, args, span, site))
+        } else {
+            make_hook_entry(call, lbl, args, span, site)
+        };
         if let Some(HookEntry::Custom { args, .. }) = &mut entry {
             *args = staged;
         }
         (lbl, entry)
+    }
+
+    /// `useImperativeHandle(ref, create, deps)` is a layout effect
+    /// (mountImperativeHandle, react-dom-client 19.3.1 l.9111) whose deps are
+    /// `deps` and `ref`.
+    fn imperative_handle(
+        &self,
+        label: HookLabel,
+        args: Vec<Expr>,
+        span: Option<SourceRange>,
+        create_site: ExprId,
+    ) -> HookEntry {
+        let mut args = args.into_iter();
+        let target = args.next().unwrap_or(Expr::Lit(Prim::Unit));
+        let create = args.next().unwrap_or(Expr::Lit(Prim::Unit));
+        let deps = match args.next() {
+            None => DepsArg::Absent,
+            Some(Expr::ArrayLit {
+                id,
+                mut elems,
+                arity,
+                spread_at,
+            }) => {
+                elems.push(target.clone());
+                let arity = match arity {
+                    Arity::Exact(n) => Arity::Exact(n + 1),
+                    Arity::AtLeast(n) => Arity::AtLeast(n + 1),
+                };
+                DepsArg::from_expr(Expr::ArrayLit {
+                    id,
+                    elems,
+                    arity,
+                    spread_at,
+                })
+            }
+            Some(other) => DepsArg::from_expr(other),
+        };
+        HookEntry::Effect {
+            label,
+            body_cfg: self.imperative_handle_effect(target, create, span, create_site),
+            deps,
+            span,
+            host_ref: false,
+        }
+    }
+
+    /// React's `imperativeHandleEffect` (react-dom-client 19.3.1 l.9089): a
+    /// `ref` function is called with `create()`, and its cleanup calls what it
+    /// returned, or calls it with `null`; a `ref` object holds `create()` in
+    /// its `current` until the cleanup; given no `ref`, nothing runs. The
+    /// write of `current` is in a function of React's: it is no mutation the
+    /// component makes of its props.
+    fn imperative_handle_effect(
+        &self,
+        target: Expr,
+        create: Expr,
+        span: Option<SourceRange>,
+        create_site: ExprId,
+    ) -> CFG {
+        let call = |id, fn_: Expr, args| Expr::Call {
+            id,
+            fn_: Box::new(fn_),
+            args,
+        };
+        let is_function = |e: &Expr| Expr::BinOp {
+            op: BinOp::Eq,
+            lhs: Box::new(Expr::UnaryOp {
+                op: UnaryOp::TypeOf,
+                arg: Box::new(e.clone()),
+            }),
+            rhs: Box::new(Expr::Lit(Prim::String("function".into()))),
+        };
+        let cleanup = |body_cfg| Expr::FnLit {
+            id: self.ids.next(),
+            params: vec![],
+            body_cfg: std::sync::Arc::new(body_cfg),
+        };
+        let bind = |var: &str, rhs| Stmt::Let {
+            var: var.to_string(),
+            rhs,
+            span,
+        };
+        let set_current = Expr::FnLit {
+            id: self.ids.next(),
+            params: vec!["__ref".to_string(), "__value".to_string()],
+            body_cfg: std::sync::Arc::new(blocks_cfg(vec![(
+                vec![Stmt::MemberWrite {
+                    id: self.ids.next_call(),
+                    obj: Expr::Var("__ref".to_string()),
+                    key: MemberKey::Field("current".into()),
+                    rhs: Expr::Var("__value".to_string()),
+                    span,
+                }],
+                Terminator::Return(Expr::Lit(Prim::Unit), None),
+            )])),
+        };
+        let sets_current = |value| {
+            let setter = Expr::Var("__set_current".to_string());
+            let args = vec![target.clone(), value];
+            Stmt::ExprStmt(call(self.ids.next_call(), setter, args), span)
+        };
+        let nothing = || Terminator::Return(Expr::Lit(Prim::Unit), None);
+        let handle = Expr::Var("__handle".to_string());
+        let ref_cleanup = Expr::Var("__ref_cleanup".to_string());
+        let given = Expr::BinOp {
+            op: BinOp::LooseNeq,
+            lhs: Box::new(target.clone()),
+            rhs: Box::new(Expr::Lit(Prim::Null)),
+        };
+        let detach = call(
+            self.ids.next_call(),
+            target.clone(),
+            vec![Expr::Lit(Prim::Null)],
+        );
+        let undo_call = blocks_cfg(vec![
+            (vec![], branch(is_function(&ref_cleanup), 1, 2)),
+            (
+                vec![],
+                Terminator::Return(call(self.ids.next_call(), ref_cleanup, vec![]), None),
+            ),
+            (vec![], Terminator::Return(detach, None)),
+        ]);
+        let undo_write = blocks_cfg(vec![(vec![sets_current(Expr::Lit(Prim::Null))], nothing())]);
+        blocks_cfg(vec![
+            (vec![], branch(given, 1, 4)),
+            (
+                vec![bind("__handle", call(create_site, create, vec![]))],
+                branch(is_function(&target), 2, 3),
+            ),
+            (
+                vec![bind(
+                    "__ref_cleanup",
+                    call(self.ids.next_call(), target.clone(), vec![handle.clone()]),
+                )],
+                Terminator::Return(cleanup(undo_call), None),
+            ),
+            (
+                vec![bind("__set_current", set_current), sets_current(handle)],
+                Terminator::Return(cleanup(undo_write), None),
+            ),
+            (vec![], nothing()),
+        ])
     }
 
     /// Evaluate a hook call's arguments where React does: in the render body,
@@ -1002,6 +1155,7 @@ impl ResolvedHookCall {
             specifier: self.specifier.clone(),
             file: self.resolved_file.clone(),
             inlined: false,
+            internal: false,
             span,
         }
     }
@@ -1475,19 +1629,41 @@ fn hook_body_cfg(arg: Option<Expr>, site: ExprId) -> CFG {
         // No callback argument at all — not valid React; nothing runs.
         None => Expr::Lit(Prim::Unit),
     };
-    let mut blocks = std::collections::BTreeMap::new();
-    blocks.insert(
-        0,
-        BasicBlock {
-            id: 0,
-            stmts: vec![],
-            term: Terminator::Return(ret, None),
-        },
-    );
+    blocks_cfg(vec![(vec![], Terminator::Return(ret, None))])
+}
+
+fn branch(cond: Expr, then_: BlockId, else_: BlockId) -> Terminator {
+    Terminator::Branch {
+        cond,
+        then_,
+        else_,
+        span: None,
+        chain_link: false,
+    }
+}
+
+/// The body made of `blocks`, each named by its position, entered at the
+/// first.
+fn blocks_cfg(blocks: Vec<(Vec<Stmt>, Terminator)>) -> CFG {
+    use crate::ir::cfg::{Edge, EdgeKind};
+    let mut edges = Vec::new();
+    let blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(id, (stmts, term))| {
+            if let Terminator::Branch { then_, else_, .. } = &term {
+                edges.extend(
+                    [(*then_, EdgeKind::IfTrue), (*else_, EdgeKind::IfFalse)]
+                        .map(|(to, kind)| Edge { from: id, to, kind }),
+                );
+            }
+            (id, BasicBlock { id, stmts, term })
+        })
+        .collect();
     CFG {
         entry: 0,
         blocks,
-        edges: vec![],
+        edges,
         constructs: true,
     }
 }

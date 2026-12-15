@@ -415,7 +415,10 @@ async function runOn(clock, source, root) {
   const reactRoot = ReactDOMClient.createRoot(container, {
     onUncaughtError: (e) => errors.push(e),
     onCaughtError: (e) => errors.push(e),
-    onRecoverableError: () => {},
+    onRecoverableError: (e) => {
+      const cause = e?.cause ?? e;
+      if (classifyError(cause).verdict === "loop") errors.push(cause);
+    },
   });
 
   const verdictFromState = () => {

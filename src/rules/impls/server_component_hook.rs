@@ -214,6 +214,7 @@ mod tests {
             specifier: specifier.map(str::to_string),
             file: None,
             inlined: false,
+            internal: false,
             span: None,
         }
     }

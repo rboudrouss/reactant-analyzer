@@ -57,7 +57,7 @@ use crate::ir::{
     types::{BlockId, HookLabel, Symbol, Var},
     {ContextId, ModuleConstInit},
 };
-use crate::lowering::hook_extractor::{is_event_prop, prop_to_event};
+use crate::lowering::hook_extractor::{is_native_event_prop, prop_to_event};
 use crate::lowering::is_hook_name;
 
 /// A render input a value may be computed from, in the frame of one component.
@@ -1399,13 +1399,13 @@ impl<'a> Analyzer<'a> {
                     });
                     let named: Vec<Symbol> = fields
                         .iter()
-                        .filter(|(k, _)| is_event_prop(k))
+                        .filter(|(k, _)| is_native_event_prop(k))
                         .map(|(k, _)| k.clone())
                         .collect();
                     for (k, v) in fields {
                         let (event, at, named) = if k.starts_with(SPREAD_KEY_PREFIX) {
                             (None, *span, named.clone())
-                        } else if is_event_prop(k) {
+                        } else if is_native_event_prop(k) {
                             let at = prop_spans.iter().find(|(p, _)| p == k);
                             (Some(prop_to_event(k)), at.and_then(|(_, s)| *s), Vec::new())
                         } else {

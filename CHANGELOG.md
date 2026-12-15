@@ -109,6 +109,21 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **A ref holds what the program writes into it** (#551). A member read through `useRef`'s object
+  was also read as possibly anything, so `ref.current.look()` was reported as a possible call of
+  every other function the object holds, a handle's `open()` included. A ref the program alone
+  holds is now read as what the program stores there. One handed to code the analysis does not
+  see (a host element, a package, an unresolved component, a context) stays open. Some loops
+  through a ref are proven, and reported as Errors.
+- **React's own hooks are analyzed** (#496): `useTransition`, `useDeferredValue`,
+  `useSyncExternalStore`, `useActionState`, `useOptimistic`, `useImperativeHandle`,
+  `useDebugValue`, and react-dom's `useFormState` and `useFormStatus` run as React runs them, and
+  `useContext` is no longer reported as an unknown hook. Their state, pending flags and functions
+  are values React holds, what they are given runs where React calls it, and loops through them
+  are reported: `startTransition` or an action called after every commit, a `getSnapshot` that
+  may return an object it builds (`cache.get(id) ?? {}`), `useImperativeHandle` with no deps. A component whose only limit was one
+  of them gets its passing checks back; `useSyncExternalStore` keeps an `analysis-limit` Info,
+  since the program's writes of its store are not followed.
 - **A cache library's value moves when its store is written, not at any render** (#296): SWR's
   `data` and `error` (`useSWR`, `useSWRImmutable`, `useSWRInfinite`, `useSWRMutation`) and
   TanStack Query's (`useQuery`, `useSuspenseQuery`, the infinite queries, `useMutation`) are one
@@ -509,6 +524,16 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A function passed as a form's `action` or a button's `formAction` was never run, so a state
+  write in it was invisible; React calls it on submission, and it is now run like an event
+  handler (#496).
+- A setter called at the inlining depth cap was reported as a limit (`callback inlining reached
+  the depth cap`), though nothing is left out there (#496).
+- A closure raised by a `throw` was lost to the `catch` that receives it, and to any code a
+  `throw` out of the function reaches (#562).
+- A call to a function of a module written directly as the argument of `useRef`, `useState`,
+  `useReducer` or `useCallback` (`useRef(wrap(() => setN(…)))`) lost what it returns, so a loop
+  through a closure it hands back was silent (#561).
 - A closure read the variables it captures as they were when it was created: an assignment made
   after that (`.then(() => { if (go) setN(…) }); go = true;`) was lost to a callback, the rest of
   an `async` function after an `await`, a generator's body and its code after a `yield`, a

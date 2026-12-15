@@ -812,7 +812,10 @@ fn run_accessor<T: Transfer>(
 ) -> bool {
     // Past the inlining budget the body is listed, not run.
     let mut ran = match depth >= MAX_INLINE_DEPTH {
-        true => Ran::listing(),
+        true => {
+            note_capped(ctx);
+            Ran::listing()
+        }
         false => Ran::default(),
     };
     let returned = exec_heap_fns(
@@ -1039,7 +1042,10 @@ fn call_members<T: Transfer>(
             // Past the inlining budget the methods are listed, not run, and
             // one that reads its receiver runs later with `this` unknown.
             let mut ran = match depth >= MAX_INLINE_DEPTH {
-                true => Ran::listing(),
+                true => {
+                    note_capped(ctx);
+                    Ran::listing()
+                }
                 false => Ran::default(),
             };
             returned = exec_heap_fns(
@@ -1299,18 +1305,28 @@ fn exec_stmt_core<T: Transfer>(
                 }
                 _ => alloc_literal(transfer, rhs, env, ctx),
             };
-            // What is written into a ref escapes too: it outlives the render,
-            // and a context value or a module binding may hand it where no
-            // row follows (#268).
-            if placed.as_ref().is_some_and(|s| ctx.heap.persists(s))
+            // What is written into a ref code the analysis does not see holds
+            // is that code's too (#268); any other ref is read where the
+            // program reads it (#551).
+            if placed.as_ref().is_some_and(|s| ctx.heap.unseen_ref(s))
                 && let Some(sites) = &rhs_sites
             {
                 ctx.heap.escape(sites);
             }
             let val = transfer.eval_expr(rhs, env, ctx);
-            let Some(sv) = val.as_state_value() else {
+            let Some(mut sv) = val.as_state_value() else {
                 return;
             };
+            // An object this render did not build (a ref's) is read at later
+            // renders, which find there what this one stored.
+            if sv.reference == Stability::PerRender
+                && transfer
+                    .eval_expr(obj, env, ctx)
+                    .as_state_value()
+                    .is_none_or(|o| o.reference != Stability::PerRender)
+            {
+                sv.reference = Stability::MayBeFresh;
+            }
             let new_val = EnvVal::located(rhs_sites, sv);
             // The member the write names: a field, or a constant key. Any
             // other key may be any member — the write joins into each, and
@@ -1462,10 +1478,11 @@ fn bind_rhs<T: Transfer>(
     if let Expr::HookMarker(label, MarkerVal::StableRef) = rhs {
         let id = ctx.component.hook_site(*label);
         if ctx.heap.get(id).is_none() {
+            let undefined = EnvVal::Val(StateValue::undefined());
             let members = Members {
                 persists: true,
                 plain: true,
-                ..Members::default()
+                ..Members::exactly(HashMap::from([("current".to_string(), undefined)]))
             };
             ctx.heap.insert(id, HeapValue::Obj(members));
         }
@@ -1517,6 +1534,9 @@ fn bind_rhs<T: Transfer>(
     }
     if let Some(labels) = callbacks {
         env.bind_callbacks(var.to_string(), labels);
+    }
+    if let Some(call) = ctx.query.result_of(var) {
+        ctx.returns.record(call, env.lookup_env_val(var).as_ref());
     }
 }
 
@@ -2128,6 +2148,39 @@ fn write_one_slot<T: Transfer>(
     next
 }
 
+/// The depth a closure at `site` runs at, called at `depth`: one more, unless
+/// it is the callback of one of React's own hooks, whose frame is no code of
+/// the program.
+fn inlined_depth<D: AbstractDomain>(ctx: &AnalysisCtx<D>, site: ExprId, depth: usize) -> usize {
+    depth + usize::from(!ctx.query.is_model_site(ctx.component, site))
+}
+
+/// Record that the walk of this component left a body out at the depth cap.
+fn note_capped<D: AbstractDomain>(ctx: &mut AnalysisCtx<D>) {
+    if let Some(inter) = ctx.inter {
+        inter
+            .stats
+            .borrow_mut()
+            .callback_depth_capped
+            .insert(inter.component);
+    }
+}
+
+/// A call of a setter handed values that run nothing: a slot write, which
+/// lands past the depth cap too, and no body to leave out.
+fn plain_setter_call<D: AbstractDomain>(expr: &Expr, env: &AbstractEnv<D>) -> bool {
+    fn plain(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(_) | Expr::Var(_) | Expr::StateVal(_) | Expr::SummaryVal(_) => true,
+            Expr::BinOp { lhs, rhs, .. } => plain(lhs) && plain(rhs),
+            Expr::UnaryOp { arg, .. } => plain(arg),
+            _ => false,
+        }
+    }
+    matches!(expr, Expr::Call { fn_, args, .. }
+        if classify_callee(fn_, env, || false) == TriggerClass::Setter && args.iter().all(plain))
+}
+
 /// Per-expression effect walk: every call in `expr` runs its effects — the
 /// closure arguments of in-cycle calls (`.then`, timers, sync HOFs) and of
 /// local functions execute, and a call through a setter writes its slot
@@ -2155,12 +2208,11 @@ fn exec_callbacks_depth<T: Transfer>(
     depth: usize,
 ) -> Option<EnvVal<T::Domain>> {
     let capped = depth >= MAX_INLINE_DEPTH;
-    if capped && let Some(inter) = ctx.inter {
-        inter
-            .stats
-            .borrow_mut()
-            .callback_depth_capped
-            .insert(inter.component);
+    if capped
+        && matches!(expr, Expr::Call { .. } | Expr::New { .. })
+        && !plain_setter_call(expr, env)
+    {
+        note_capped(ctx);
     }
     match expr {
         Expr::Call { id, fn_, args } => {
@@ -2587,9 +2639,9 @@ fn exec_callbacks_depth<T: Transfer>(
                         continue;
                     }
                     // A spread hands React its operand's own members, and
-                    // React calls the `on*` ones (#430): those of the
-                    // objects the heap places, when it places every member
-                    // the operand may hold; else the whole value.
+                    // React calls the `on*` ones and `ref` (#430): those of
+                    // the objects the heap places, when it places every
+                    // member the operand may hold; else the whole value.
                     match name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX) {
                         true => match spread_handlers(transfer, val, env, ctx) {
                             Some(handlers) => {
@@ -2626,8 +2678,8 @@ fn exec_callbacks_depth<T: Transfer>(
     }
 }
 
-/// The `on*` members a spread of `operand` on a host element hands React
-/// (#430), when the heap places every member the operand may hold: each of
+/// The `on*` members and the `ref` a spread of `operand` on a host element
+/// hands React (#430), when the heap places every member the operand may hold: each of
 /// its sites is an object whose members are exactly the named ones (not
 /// open, no member under an unknown name, not held by code the analysis
 /// does not see, no synthetic key — a spread, a computed key, an accessor).
@@ -2654,7 +2706,9 @@ fn spread_handlers<T: Transfer>(
             if crate::ir::expr::is_synthetic_key(name) {
                 return None;
             }
-            if crate::lowering::hook_extractor::is_event_prop(name) && !handlers.contains(name) {
+            if (crate::lowering::hook_extractor::is_native_event_prop(name) || name == "ref")
+                && !handlers.contains(name)
+            {
                 handlers.push(name.clone());
             }
         }
@@ -3026,7 +3080,7 @@ fn named_callee<T: Transfer>(
         match ctx.heap.get(*id) {
             Some(HeapValue::Obj(o)) if o.named.contains_key(field.as_str()) => {
                 named.program = true;
-                named.builtin |= o.unseen || o.persists;
+                named.builtin |= o.unseen;
             }
             _ => named.builtin = true,
         }
@@ -3234,8 +3288,11 @@ pub(crate) fn seed_ref<T: Transfer>(
 ) {
     let id = ctx.component.hook_site(label);
     let sites = alloc_literal(transfer, init, env, ctx);
-    // What a ref holds escapes, as a write into `current` does.
-    if let Some(sites) = &sites {
+    // What a ref holds escapes where the ref did, as a write into `current`
+    // does.
+    if let Some(sites) = &sites
+        && ctx.heap.unseen_ref(&Sites::closed([id]))
+    {
         ctx.heap.escape(sites);
     }
     let Some(val) = transfer.eval_expr(init, env, ctx).as_state_value() else {
@@ -3928,9 +3985,10 @@ pub(crate) fn exec_fn_value<T: Transfer>(
                             }
                             let mut env = env.clone();
                             bind_params(&mut env, params.as_deref().unwrap_or_default(), args);
+                            let inside = inlined_depth(ctx, site, depth);
                             let path = ctx.path.through(args.from);
                             let (ret, _) =
-                                run_body_at(transfer, site, &body_cfg, env, path, ctx, depth + 1);
+                                run_body_at(transfer, site, &body_cfg, env, path, ctx, inside);
                             returned = Some(returned.map_or(ret.clone(), |r| r.join(&ret)));
                         }
                         None => open = true,
@@ -4118,8 +4176,9 @@ fn exec_heap_fns<T: Transfer>(
                 continue;
             }
             bind_params(&mut sub_env, &params, args);
+            let inside = inlined_depth(ctx, id, depth);
             let path = ctx.path.through(args.from);
-            let (ret, sites) = run_body_at(transfer, id, &body_cfg, sub_env, path, ctx, depth + 1);
+            let (ret, sites) = run_body_at(transfer, id, &body_cfg, sub_env, path, ctx, inside);
             record_returned(id, &body_cfg, sites.as_ref(), &ret, ctx);
             placed = Some(match placed {
                 None => sites,

@@ -47,6 +47,13 @@ pub trait QueryContext {
         None
     }
 
+    /// The closure at `site` is the callback of a hook of `component` that is
+    /// one of React's own, run as its model: React's frames are no code of
+    /// the program, and cost none of its inlining budget.
+    fn is_model_site(&self, _component: ComponentId, _site: crate::ir::types::ExprId) -> bool {
+        false
+    }
+
     /// The `useCallback` hook `label` of the component, if the context
     /// knows it: where one recompute of it points a value read before the
     /// first recompute ran (#340).
@@ -81,6 +88,12 @@ pub trait QueryContext {
     /// the hook (#193), its member reads only at the hook's call (#321).
     fn hook_reads(&self, _label: crate::ir::types::HookLabel) -> &[crate::ir::expr::Expr] {
         &[]
+    }
+
+    /// The call whose result the name `var` is bound to: one a hook's entry
+    /// keeps as written, whose body was spliced into the render (#561).
+    fn result_of(&self, _var: &str) -> Option<crate::ir::types::ExprId> {
+        None
     }
 
     /// The module bindings (their anchors, [`crate::engine::ModuleScope`])
@@ -630,6 +643,8 @@ pub struct FixpointCtx<'a> {
     >,
     /// The component's hooks, post-expansion (see `QueryContext::callback`).
     pub hooks: &'a [crate::ir::HookEntry],
+    /// The component's hook calls (see `QueryContext::is_model_hook`).
+    pub hook_provenance: &'a [crate::ir::hooks::HookProvenance],
     /// `useReducer` reducers reachable from this component (see
     /// `QueryContext::reducer`).
     pub reducers: &'a Reducers<'a>,
@@ -644,6 +659,8 @@ pub struct FixpointCtx<'a> {
     /// See `QueryContext::hook_reads`.
     pub hook_reads:
         &'a std::collections::HashMap<crate::ir::types::HookLabel, Vec<crate::ir::expr::Expr>>,
+    /// See `QueryContext::result_of`.
+    pub results: &'a std::collections::HashMap<crate::ir::types::Var, crate::ir::types::ExprId>,
     /// See `QueryContext::module_binding`.
     pub module: &'a std::collections::HashMap<crate::ir::types::Var, Vec<crate::ir::types::ExprId>>,
     /// See `QueryContext::package_import`.
@@ -719,6 +736,12 @@ impl QueryContext for FixpointCtx<'_> {
         self.callbacks.get(&label).cloned()
     }
 
+    fn is_model_site(&self, component: ComponentId, site: crate::ir::types::ExprId) -> bool {
+        self.hook_provenance
+            .iter()
+            .any(|p| p.internal && component.hook_site(p.label) == site)
+    }
+
     fn callback(&self, label: crate::ir::types::HookLabel) -> Option<&crate::ir::HookEntry> {
         self.hooks
             .iter()
@@ -736,6 +759,10 @@ impl QueryContext for FixpointCtx<'_> {
 
     fn hook_args(&self, label: crate::ir::types::HookLabel) -> &[crate::ir::expr::Expr] {
         self.hook_args.get(&label).map_or(&[], Vec::as_slice)
+    }
+
+    fn result_of(&self, var: &str) -> Option<crate::ir::types::ExprId> {
+        self.results.get(var).copied()
     }
 
     fn hook_reads(&self, label: crate::ir::types::HookLabel) -> &[crate::ir::expr::Expr] {

@@ -142,6 +142,11 @@ impl Events {
     /// form with the same dependencies, line 1584). A prop React does not
     /// register hears every event.
     pub(crate) fn of_prop(prop: &str) -> Events {
+        let prop = if crate::ir::expr::is_form_action_prop(prop) {
+            "onSubmit"
+        } else {
+            prop
+        };
         let Some(name) = prop.strip_prefix("on") else {
             return Events::Any;
         };

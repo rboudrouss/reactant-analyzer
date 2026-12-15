@@ -97,6 +97,15 @@ pub trait Rule {
         None
     }
 
+    /// Whether the rule reports what happens inside React's own hooks, as
+    /// their models state it ([`crate::registry::react_hooks`]): a rule
+    /// about what a component does at run time, or about what the analysis
+    /// could not follow. A rule about the hook calls the program writes does
+    /// not.
+    fn reads_models(&self) -> bool {
+        false
+    }
+
     /// The options a built-in rule accepts (`rules.<name>.options` in the
     /// config, `--rule-option <name>:<key>=<value>` on the CLI). Default: none,
     /// and the registry refuses any option addressed to the rule. Pack rules
