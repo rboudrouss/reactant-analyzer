@@ -68,7 +68,8 @@ it, and reduces the run to one verdict:
   §3.1.2), "Maximum update depth exceeded" (more than 50 nested synchronous
   updates, thrown; or more than 50 nested passive updates, logged); or more
   than 300 renders happened in one *step*, the mount or a single timer callback
-  with the microtasks it queues.
+  with the microtasks it queues. An error React recovers from, by a render
+  that no longer reaches the component it aborted, stopped a loop all the same.
 - **`perpetual`** — every step settles, but the program keeps arming timers:
   more than 200 timer callbacks fired. A clock is perpetual, and so is a value
   ping-ponged through `setTimeout`.
