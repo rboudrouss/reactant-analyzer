@@ -109,6 +109,12 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Changed
 
+- **A ref holds what the program writes into it** (#551). A member read through `useRef`'s object
+  was also read as possibly anything, so `ref.current.look()` was reported as a possible call of
+  every other function the object holds, a handle's `open()` included. A ref the program alone
+  holds is now read as what the program stores there. One handed to code the analysis does not
+  see (a host element, a package, an unresolved component, a context) stays open. Some loops
+  through a ref are proven, and reported as Errors.
 - **React's own hooks are analyzed** (#496): `useTransition`, `useDeferredValue`,
   `useSyncExternalStore`, `useActionState`, `useOptimistic`, `useImperativeHandle`,
   `useDebugValue`, and react-dom's `useFormState` and `useFormStatus` run as React runs them, and

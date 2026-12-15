@@ -152,10 +152,11 @@ pub enum HeapValue {
 /// ([`Heap::alloc_obj`]), and reads before its own escape see its members.
 ///
 /// `persists`: the object outlives every render — `useRef`'s (#268). A
-/// member keeps what a call through it runs — the sites written there and
-/// the setters (#351), an identity React keeps across renders — and no other
-/// part of the value: a literal stored there was fresh in the render that
-/// built it, not in the one reading it, so a read through it is unknown.
+/// member keeps the sites written there and the setters (#351), an identity
+/// React keeps across renders, and no other part of the value, which is
+/// unknown: a literal stored there was fresh in the render that built it,
+/// not in the one reading it. What is written there by the program is all it
+/// holds until code the analysis does not see holds the object (#551).
 ///
 /// An accessor (#321) is an entry under its [`accessor_key`]: the closure a
 /// read (a getter) or a write (a setter) of the member it defines runs. A
@@ -222,16 +223,21 @@ impl Members {
 
     /// A weak write of `value` into `member`, or, `None`, under a key that
     /// may be any member: the values join and the sites unite, as two
-    /// bindings of a name do at an env join. An object that persists keeps
-    /// the sites and the setters only.
+    /// bindings of a name do at an env join. Of a value, an object that
+    /// persists keeps the sites, the setters and that it is nullish.
     pub fn write(&mut self, member: Option<&Symbol>, value: &EnvVal<StateValue>) {
         let kept;
         let value = if self.persists {
-            let setters = StateValue {
-                setter: value.as_val().setter,
-                ..StateValue::bottom()
+            let held = value.as_val();
+            let unknown = StateValue {
+                setter: held.setter.clone(),
+                ..StateValue::top()
             };
-            kept = EnvVal::located(value.sites().cloned(), setters);
+            let held = match held.is_nullish_only() {
+                true => held,
+                false => unknown,
+            };
+            kept = EnvVal::located(value.sites().cloned(), held);
             &kept
         } else {
             value
@@ -815,13 +821,13 @@ impl Heap {
         }
     }
 
-    /// Some object `sites` may denote outlives every render — a ref
-    /// ([`Members::persists`]).
-    pub fn persists(&self, sites: &Sites) -> bool {
+    /// Some object `sites` may denote is a ref ([`Members::persists`]) code
+    /// the analysis does not see holds: it may read `current` at any time.
+    pub fn unseen_ref(&self, sites: &Sites) -> bool {
         sites
             .ids
             .iter()
-            .any(|id| matches!(self.get(*id), Some(HeapValue::Obj(o)) if o.persists))
+            .any(|id| matches!(self.get(*id), Some(HeapValue::Obj(o)) if o.persists && o.unseen))
     }
 
     pub fn insert(&mut self, id: ExprId, val: HeapValue) {
@@ -1194,7 +1200,7 @@ impl Heap {
             match obj {
                 obj if obj.named.contains_key(member) => {
                     entries.push(&obj.named[member]);
-                    open |= obj.unseen || obj.persists;
+                    open |= obj.unseen;
                 }
                 // Entries at positions nothing fixes sit at indexes: a name
                 // no number spells reads one only off an object that may
@@ -1208,7 +1214,7 @@ impl Heap {
                     open = true;
                 }
                 obj if !getters.is_empty() => {
-                    open |= obj.is_open() || obj.persists;
+                    open |= obj.is_open();
                 }
                 // A spread copies own members only.
                 obj if spread_source && obj.lacks_for_sure() => {}
@@ -1889,6 +1895,10 @@ mod tests {
     #[test]
     fn a_ref_member_keeps_the_sites_and_the_setters_written_there() {
         // #351: a setter keeps its identity across renders, a value does not.
+        let unknown = |setter| StateValue {
+            setter,
+            ..StateValue::top()
+        };
         let set = crate::test_support::cid(0);
         let mut r = Members {
             persists: true,
@@ -1903,7 +1913,8 @@ mod tests {
         );
         let held = &r.named["current"];
         assert_eq!(held.sites(), Some(&at));
-        assert_eq!(held.as_val(), StateValue::component_setter(set, 0));
+        let setter = StateValue::component_setter(set, 0).setter;
+        assert_eq!(held.as_val(), unknown(setter));
     }
 
     #[test]

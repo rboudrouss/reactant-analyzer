@@ -1305,10 +1305,10 @@ fn exec_stmt_core<T: Transfer>(
                 }
                 _ => alloc_literal(transfer, rhs, env, ctx),
             };
-            // What is written into a ref escapes too: it outlives the render,
-            // and a context value or a module binding may hand it where no
-            // row follows (#268).
-            if placed.as_ref().is_some_and(|s| ctx.heap.persists(s))
+            // What is written into a ref code the analysis does not see holds
+            // is that code's too (#268); any other ref is read where the
+            // program reads it (#551).
+            if placed.as_ref().is_some_and(|s| ctx.heap.unseen_ref(s))
                 && let Some(sites) = &rhs_sites
             {
                 ctx.heap.escape(sites);
@@ -1468,10 +1468,11 @@ fn bind_rhs<T: Transfer>(
     if let Expr::HookMarker(label, MarkerVal::StableRef) = rhs {
         let id = ctx.component.hook_site(*label);
         if ctx.heap.get(id).is_none() {
+            let undefined = EnvVal::Val(StateValue::undefined());
             let members = Members {
                 persists: true,
                 plain: true,
-                ..Members::default()
+                ..Members::exactly(HashMap::from([("current".to_string(), undefined)]))
             };
             ctx.heap.insert(id, HeapValue::Obj(members));
         }
@@ -2589,9 +2590,9 @@ fn exec_callbacks_depth<T: Transfer>(
                         continue;
                     }
                     // A spread hands React its operand's own members, and
-                    // React calls the `on*` ones (#430): those of the
-                    // objects the heap places, when it places every member
-                    // the operand may hold; else the whole value.
+                    // React calls the `on*` ones and `ref` (#430): those of
+                    // the objects the heap places, when it places every
+                    // member the operand may hold; else the whole value.
                     match name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX) {
                         true => match spread_handlers(transfer, val, env, ctx) {
                             Some(handlers) => {
@@ -2628,8 +2629,8 @@ fn exec_callbacks_depth<T: Transfer>(
     }
 }
 
-/// The `on*` members a spread of `operand` on a host element hands React
-/// (#430), when the heap places every member the operand may hold: each of
+/// The `on*` members and the `ref` a spread of `operand` on a host element
+/// hands React (#430), when the heap places every member the operand may hold: each of
 /// its sites is an object whose members are exactly the named ones (not
 /// open, no member under an unknown name, not held by code the analysis
 /// does not see, no synthetic key — a spread, a computed key, an accessor).
@@ -2656,7 +2657,7 @@ fn spread_handlers<T: Transfer>(
             if crate::ir::expr::is_synthetic_key(name) {
                 return None;
             }
-            if crate::lowering::hook_extractor::is_native_event_prop(name)
+            if (crate::lowering::hook_extractor::is_native_event_prop(name) || name == "ref")
                 && !handlers.contains(name)
             {
                 handlers.push(name.clone());
@@ -3030,7 +3031,7 @@ fn named_callee<T: Transfer>(
         match ctx.heap.get(*id) {
             Some(HeapValue::Obj(o)) if o.named.contains_key(field.as_str()) => {
                 named.program = true;
-                named.builtin |= o.unseen || o.persists;
+                named.builtin |= o.unseen;
             }
             _ => named.builtin = true,
         }
@@ -3238,8 +3239,11 @@ pub(crate) fn seed_ref<T: Transfer>(
 ) {
     let id = ctx.component.hook_site(label);
     let sites = alloc_literal(transfer, init, env, ctx);
-    // What a ref holds escapes, as a write into `current` does.
-    if let Some(sites) = &sites {
+    // What a ref holds escapes where the ref did, as a write into `current`
+    // does.
+    if let Some(sites) = &sites
+        && ctx.heap.unseen_ref(&Sites::closed([id]))
+    {
         ctx.heap.escape(sites);
     }
     let Some(val) = transfer.eval_expr(init, env, ctx).as_state_value() else {
