@@ -101,7 +101,9 @@ they settle at all.
 
 `oracle/src/gen.mjs` generates small typed programs from a seed: up to three
 components, `useState` / `useReducer` / `useRef` / `useMemo` / `useCallback` /
-`useEffect` / `useLayoutEffect`, setter aliases, a custom hook returning a
+`useEffect` / `useLayoutEffect`, React's `useTransition` / `useDeferredValue` /
+`useSyncExternalStore` / `useActionState` / `useOptimistic` /
+`useImperativeHandle`, setter aliases, a custom hook returning a
 state tuple, module helpers that call a setter they receive (with and without
 `return`), render-phase writes, functional updaters, writes in `&&` / ternary /
 IIFE / `setTimeout` / `.then` position, cleanups that write, fresh objects in
