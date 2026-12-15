@@ -346,6 +346,16 @@ impl StateValue {
         matches!(self.reference, Stability::PerRender | Stability::MayBeFresh)
     }
 
+    /// True when nothing says the value is the same reference at the next
+    /// render while no state moves.
+    pub fn may_be_new_reference(&self) -> bool {
+        !self.holds_no_reference()
+            && matches!(
+                self.reference,
+                Stability::PerRender | Stability::MayBeFresh | Stability::Unknown
+            )
+    }
+
     /// True when the value cannot be a reference, a setter or an opaque value:
     /// only primitives, or nothing at all. It forwards no identity.
     pub fn holds_no_reference(&self) -> bool {

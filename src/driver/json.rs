@@ -156,7 +156,7 @@ struct JsonSlot<'a> {
 #[derive(Serialize)]
 struct JsonUnproven<'a> {
     /// store | listener | handed-to-package | handed | later | unmounted |
-    /// moved | fresh | value | versioned | props | every-render | read | mount
+    /// moved | fresh | value | deferred | versioned | props | every-render | read | mount
     kind: &'static str,
     why: &'a str,
 }

@@ -472,8 +472,9 @@ Semantics:
   read as running wherever the program fires events, handed to code with no
   timing summary (`handed-to-package`, `handed`), run on a later turn, in a
   component that may be unmounted, moved by another write, a new reference not
-  on every path, a value no guard is proven to stop; or a change that only
-  may re-run it. The message says the first cycle's unproven step ("Not
+  on every path, a value no guard is proven to stop, or one of a component that
+  defers a value that may be new at each render (`deferred`); or a change that
+  only may re-run it. The message says the first cycle's unproven step ("Not
   proven: …"). **Breaking** for a reader that took one cycle per row: the row's
   `message`, `component` and `notes` are its first cycle's; `components` lists
   every component of its cycles.

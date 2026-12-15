@@ -244,6 +244,10 @@ pub struct AnalysisResult<D: AbstractDomain> {
     /// store (ADR-046, [`crate::registry::HookSummary::reads_store`]): a
     /// write of the store re-renders it.
     pub reads_store: bool,
+    /// The render names that hold what a `useDeferredValue` is given. While
+    /// one is new at each render, React renders the component again after
+    /// every render it starts, one its state did not change included (#558).
+    pub deferred: Vec<Var>,
     /// The package imports the component's code reads that a summary names
     /// a store writer (`import { mutate } from "swr"`), each bound to that
     /// summary: the outermost scope a mover's name is resolved in.

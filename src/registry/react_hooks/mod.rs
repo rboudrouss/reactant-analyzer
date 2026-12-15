@@ -28,6 +28,12 @@ pub fn model(package: &str, name: &str) -> Option<&'static HookIR> {
         .find(|h| h.name == name && h.file.file_name().is_some_and(|f| f == file.as_str()))
 }
 
+/// Is `model` the hook that hands back a value late, rendering its component
+/// once more for it? Its parameter is that value.
+pub fn defers_its_argument(model: &HookIR) -> bool {
+    model.name == "useDeferredValue"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
