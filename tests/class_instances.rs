@@ -105,6 +105,14 @@ fn a_method_that_calls_nothing_writes_nothing() {
 }
 
 #[test]
+fn a_builtin_parent_reaches_the_static_members_of_the_subclass() {
+    assert_eq!(
+        findings("instance-class-species-getter-loops"),
+        ["infinite-loop:warning"]
+    );
+}
+
+#[test]
 fn a_constructor_that_returns_a_kept_instance_makes_no_new_reference() {
     // #311: `new Service()` may be the instance a module binding keeps, so
     // `o` is no new reference at every render, and no loop is certain.

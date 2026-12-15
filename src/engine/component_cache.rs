@@ -12,7 +12,8 @@ const DEFAULT_MAX_PER_COMPONENT: usize = 5;
 
 /// One entry of a child's input as the cache compares it: a prop, or what
 /// the heap the props reach holds at a site — a closure's capture, an
-/// object's member, what its members no constant names hold (`others`), its
+/// object's member, what its members no constant names hold (`others`), an
+/// instance's class, its
 /// being open. Each kind of entry is its own key, so no prop name or member
 /// name can stand for another entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -21,6 +22,7 @@ pub enum CacheKey {
     Capture(ExprId, Symbol),
     Member(ExprId, Symbol),
     Others(ExprId),
+    Class(ExprId),
     Open(ExprId),
 }
 

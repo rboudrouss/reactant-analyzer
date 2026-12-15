@@ -2574,7 +2574,11 @@ fn exec_callbacks_depth<T: Transfer>(
                     .lookup_env_val(THIS)
                     .unwrap_or_else(|| EnvVal::Val(T::Domain::top())),
                 false => {
-                    ctx.heap.alloc_obj(*id, Members::default(), &ctx.path);
+                    let members = Members {
+                        class: Some(member_entry(transfer, &callee, &scope, ctx)),
+                        ..Members::default()
+                    };
+                    ctx.heap.alloc_obj(*id, members, &ctx.path);
                     let fresh =
                         T::Domain::from_state_value(StateValue::reference(Stability::PerRender));
                     EnvVal::located(Some(Sites::closed([*id])), fresh)

@@ -1053,6 +1053,11 @@ fn props_cache_key(props: &HashMap<Symbol, StateValue>, reached: &Heap) -> Cache
                         .iter()
                         .map(|ev| (CacheKey::Others(*id), ev.as_val())),
                 );
+                key.extend(
+                    obj.class
+                        .iter()
+                        .map(|ev| (CacheKey::Class(*id), ev.as_val())),
+                );
                 if obj.is_open() {
                     key.insert(CacheKey::Open(*id), StateValue::top());
                 }

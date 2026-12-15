@@ -524,6 +524,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- An instance did not reach its class, so a static member run through it went unrun:
+  `this.constructor.m()`, or the `Symbol.species` getter `map`, `filter` and the other array
+  methods read. Code the analysis does not see that holds an instance may call them too (#538).
 - A function passed as a form's `action` or a button's `formAction` was never run, so a state
   write in it was invisible; React calls it on submission, and it is now run like an event
   handler (#496).

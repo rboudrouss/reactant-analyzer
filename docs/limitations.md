@@ -103,9 +103,10 @@ that writes it (see *Cross-file limits*).
   element or argument, a `for…of` and an array pattern (`Symbol.iterator`, the `next`, `return`
   and `throw` of what it returns, the `done` and `value` of what a step returns), the
   `Symbol.hasInstance` of the right operand of `instanceof`, the `Symbol.dispose` of a `using`
-  declaration's value, and the own getters an object spread reads. `Symbol.species`, which an
-  array method reads off its receiver's class, is not run: an instance does not reach its class
-  [#538](https://github.com/rboudrouss/reactant-analyzer/issues/538). React converts an element's props
+  declaration's value, and the own getters an object spread reads. An instance holds its class
+  [#538](https://github.com/rboudrouss/reactant-analyzer/issues/538): code the analysis does not
+  see that holds the instance (a builtin parent's construction) may call the class's static
+  members, `Symbol.species` included, at any time. React converts an element's props
   too [#371](https://github.com/rboudrouss/reactant-analyzer/issues/371): the JSX runtime an
   element's `key` (a component's included, and a key a spread brings), React DOM every prop of a
   host element it writes to the DOM — all but the `on*` handlers, the `ref` and the children,
