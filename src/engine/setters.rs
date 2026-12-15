@@ -1006,9 +1006,12 @@ fn for_each_converged_path(
                     let Some(HeapValue::Obj(obj)) = heap.get(id) else {
                         continue;
                     };
-                    let held = [(ANY_MEMBER, &obj.others), (CONSTRUCTOR, &obj.class)];
+                    let held = [
+                        (ANY_MEMBER, obj.others.as_ref()),
+                        (CONSTRUCTOR, obj.class.as_deref()),
+                    ];
                     stack.extend(held.into_iter().filter_map(|(member, value)| {
-                        Some((format!("{name}.{member}"), value.clone()?))
+                        Some((format!("{name}.{member}"), value?.clone()))
                     }));
                 }
             }

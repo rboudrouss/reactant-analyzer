@@ -2587,7 +2587,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     .unwrap_or_else(|| EnvVal::Val(T::Domain::top())),
                 false => {
                     let members = Members {
-                        class: Some(member_entry(transfer, &callee, &scope, ctx)),
+                        class: Some(Box::new(member_entry(transfer, &callee, &scope, ctx))),
                         ..Members::default()
                     };
                     ctx.heap.alloc_obj(*id, members, &ctx.path);

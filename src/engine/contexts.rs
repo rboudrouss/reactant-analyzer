@@ -242,7 +242,7 @@ fn read_elsewhere(val: EnvVal<StateValue>, heap: Heap) -> ContextCell {
                 for member in obj.named.values_mut() {
                     *member = reread(member);
                 }
-                for held in obj.others.iter_mut().chain(&mut obj.class) {
+                for held in obj.others.iter_mut().chain(obj.class.as_deref_mut()) {
                     *held = reread(held);
                 }
                 obj.unseen = true;

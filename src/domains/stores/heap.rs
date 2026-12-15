@@ -207,7 +207,7 @@ pub struct Members {
     /// The class an instance was built by, which a read of `constructor`
     /// inherits (#538): whoever holds the instance reaches the class's
     /// static members. No own member, so a spread does not copy it.
-    pub class: Option<EnvVal<StateValue>>,
+    pub class: Option<Box<EnvVal<StateValue>>>,
 }
 
 impl Members {
@@ -294,7 +294,10 @@ impl Members {
 
     /// Every value an entry says a member may hold.
     pub fn values(&self) -> impl Iterator<Item = &EnvVal<StateValue>> {
-        self.named.values().chain(&self.others).chain(&self.class)
+        self.named
+            .values()
+            .chain(&self.others)
+            .chain(self.class.as_deref())
     }
 
     /// The closures a read (`Get`) or a write (`Set`) of `member` runs: the
@@ -398,12 +401,12 @@ impl Members {
                 *ev = merge(ev, &other.lacking(m));
             }
         }
-        let either = |a: &Option<EnvVal<StateValue>>, b: &Option<EnvVal<StateValue>>| match (a, b) {
+        let either = |a: Option<&EnvVal<StateValue>>, b: Option<&EnvVal<StateValue>>| match (a, b) {
             (Some(a), Some(b)) => Some(merge(a, b)),
-            (a, b) => a.clone().or_else(|| b.clone()),
+            (a, b) => a.or(b).cloned(),
         };
-        let others = either(&self.others, &other.others);
-        let class = either(&self.class, &other.class);
+        let others = either(self.others.as_ref(), other.others.as_ref());
+        let class = either(self.class.as_deref(), other.class.as_deref()).map(Box::new);
         Members {
             named,
             others,
@@ -424,13 +427,16 @@ impl Members {
         self.named
             .iter()
             .all(|(m, ev)| other.named.get(m).is_some_and(|o| ev.leq(o)))
-            && [(&self.others, &other.others), (&self.class, &other.class)]
-                .into_iter()
-                .all(|(a, b)| match (a, b) {
-                    (None, _) => true,
-                    (Some(a), Some(b)) => a.leq(b),
-                    (Some(_), None) => false,
-                })
+            && [
+                (self.others.as_ref(), other.others.as_ref()),
+                (self.class.as_deref(), other.class.as_deref()),
+            ]
+            .into_iter()
+            .all(|(a, b)| match (a, b) {
+                (None, _) => true,
+                (Some(a), Some(b)) => a.leq(b),
+                (Some(_), None) => false,
+            })
             && (!self.open || other.open)
             && (!self.unseen || other.unseen)
             && (!self.persists || other.persists)
@@ -1228,7 +1234,7 @@ impl Heap {
                         .filter(|(k, _)| !is_spread_key(k))
                         .map(|(_, v)| v)
                         .chain(&obj.others)
-                        .chain(&obj.class),
+                        .chain(obj.class.as_deref()),
                 );
                 self.through(obj.accessors(Accessor::Get, None), &mut entries);
                 open = true;
@@ -1236,7 +1242,7 @@ impl Heap {
             };
             let getters = obj.accessors(Accessor::Get, Some(member));
             if member == CONSTRUCTOR && !spread_source && !obj.named.contains_key(member) {
-                entries.extend(&obj.class);
+                entries.extend(obj.class.as_deref());
             }
             match obj {
                 obj if obj.named.contains_key(member) => {
