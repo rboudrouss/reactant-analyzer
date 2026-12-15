@@ -979,7 +979,7 @@ fn rerun_condition(
             let mut moves: Vec<String> = crate::engine::triggers_of(&comp.effect_triggers, label)
                 .filter(|t| t.dep == i)
                 .map(|t| match is_cell(t.slot) {
-                    true => crate::engine::cell_name(t.slot).to_string(),
+                    true => "a library store".to_string(),
                     false => format!(
                         "state {}",
                         node_display(&t.slot, comp.component, program, &mut slots)

@@ -52,16 +52,6 @@ pub fn cell_slots(cells: StoreCells) -> impl Iterator<Item = QualifiedSlot> {
     cells.labels().map(|l| (ComponentId::STORE, l))
 }
 
-/// How a message names the cell `slot`.
-pub fn cell_name(slot: QualifiedSlot) -> &'static str {
-    match StoreCells::of_label(slot.1) {
-        StoreCells::URL => "a library store (the URL)",
-        StoreCells::SWR => "a library store (SWR's cache)",
-        StoreCells::QUERY => "a library store (TanStack Query's client)",
-        _ => "a library store",
-    }
-}
-
 /// What a write of `cells` may move, in a program whose module scope is
 /// `modules` (#539): its own cells, and every cell when the library runs
 /// program code the analysis does not place on that write.

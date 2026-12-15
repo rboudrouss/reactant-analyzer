@@ -62,7 +62,7 @@ pub use setters::{
     BodyCall, Handover, SlotRead, SlotWriter, WriterPhase, WriterRegion, collect_body_calls,
     collect_slot_reads,
 };
-pub use store::{cell_name, cell_slots, is_cell};
+pub use store::{cell_slots, is_cell};
 pub use symbol_graph::{SymbolGraph, SymbolKind, SymbolNode};
 pub use triggers::{
     Always, EffectTrigger, Rerun, dep_is_fresh, fresh_deps, fresh_deps_when_object, triggers_of,
