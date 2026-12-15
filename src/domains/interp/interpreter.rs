@@ -1460,9 +1460,15 @@ fn bind_rhs<T: Transfer>(
                 (k.clone(), EnvVal::Val(val))
             })
             .collect();
+        // A contract by position is an array's (`[value, setValue]`).
+        let tuple = !members.is_empty()
+            && members
+                .iter()
+                .all(|(k, _)| crate::ir::module::spells_number(k));
         // The contract names some members; the object holds others.
         let mut members = Members::at_least(fields);
         members.registry = true;
+        members.array = tuple;
         ctx.heap.insert(*id, HeapValue::Obj(members));
         env.bind_locs(var.to_string(), Some(Sites::closed([*id])));
     }
