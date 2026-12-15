@@ -569,6 +569,7 @@ export function RefMember() {
   const [k, setK] = useState(0);
   const latest = useRef(() => {});
   latest.current = () => setK(1);
+  useRun(latest);
   return <div>{k}</div>;
 }
 export function Returned() {
