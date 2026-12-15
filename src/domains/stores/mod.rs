@@ -5,7 +5,9 @@ pub mod shared_state_store;
 pub mod state_store;
 
 pub use abstract_env::{AbstractEnv, EnvVal, Sites};
-pub use heap::{Heap, HeapValue, Members, member_key, resolve_locs, resolve_locs_with};
+pub use heap::{
+    CallAt, Heap, HeapValue, Members, Path, member_key, resolve_locs, resolve_locs_with,
+};
 pub use memo_store::MemoStore;
 pub use shared_state_store::SharedStateStore;
 pub use state_store::StateStore;

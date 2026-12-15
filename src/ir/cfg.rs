@@ -73,6 +73,10 @@ pub enum EdgeKind {
     /// across it. Consumers ask [`CFG::post_await_blocks`] rather than reading
     /// this variant directly.
     Await,
+    /// The resumption of a generator at a `yield` (#531): unconditional, the
+    /// successor running when the consumer next drives the generator, after
+    /// whatever code it ran in between.
+    Resume,
     /// A side of a branch on ⊤ that is taken once per program run, not per
     /// render (#344): the closure a module-time call returned, when it is one
     /// of several (`if (debug) return a; return b;`). Every analysis reads it

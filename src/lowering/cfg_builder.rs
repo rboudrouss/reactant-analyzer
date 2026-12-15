@@ -241,6 +241,9 @@ pub(super) struct BlockBuilder {
 /// iterator (#530).
 struct Cleanup {
     run: Stmt,
+    /// The body suspends until what the cleanup calls settles: an `await
+    /// using`, a `for await…of`.
+    awaits: bool,
     /// Where a throw in the scope goes: a block that runs the cleanup on its
     /// way to `handler`.
     on_throw: Option<BlockId>,
@@ -324,12 +327,13 @@ impl BlockBuilder {
     /// Enter a scope that runs `run` when control leaves it. `on_throw`: a
     /// throw no `try` of this body catches runs it too, as one a `try`
     /// catches always does.
-    fn enter_cleanup(&mut self, run: Stmt, on_throw: bool) {
+    fn enter_cleanup(&mut self, run: Stmt, awaits: bool, on_throw: bool) {
         let handler = self.handler;
         let on_throw = (on_throw || handler.is_some()).then(|| self.new_block());
         self.handler = on_throw.or(handler);
         self.cleanups.push(Cleanup {
             run,
+            awaits,
             on_throw,
             handler,
         });
@@ -339,9 +343,21 @@ impl BlockBuilder {
     /// control leaves their scopes.
     fn run_cleanups(&mut self, keep: usize) {
         for at in (keep..self.cleanups.len()).rev() {
-            let Cleanup { run, handler, .. } = &self.cleanups[at];
-            let (run, handler) = (run.clone(), *handler);
-            self.with_handler(handler, |b| b.push_stmt(run));
+            let Cleanup {
+                run,
+                awaits,
+                handler,
+                ..
+            } = &self.cleanups[at];
+            let (run, awaits, handler) = (run.clone(), *awaits, *handler);
+            self.with_handler(handler, |b| b.run_implicit(run, awaits));
+        }
+    }
+
+    fn run_implicit(&mut self, run: Stmt, awaits: bool) {
+        self.push_stmt(run);
+        if awaits {
+            self.split_at_await();
         }
     }
 
@@ -356,7 +372,7 @@ impl BlockBuilder {
             let stmts = std::mem::take(&mut self.current_stmts);
             let (current, terminated) = (self.current, self.terminated);
             self.start_block(block);
-            self.push_stmt(cleanup.run);
+            self.run_implicit(cleanup.run, cleanup.awaits);
             match cleanup.handler {
                 Some(to) => {
                     let from = self.seal_with(Terminator::Jump(to));
@@ -529,6 +545,7 @@ impl BlockBuilder {
         self.run_cleanups(0);
         self.seal_with(Terminator::Return(Expr::Lit(Prim::Unit), None));
         self.start_block(go);
+        self.split(EdgeKind::Resume);
     }
 
     /// Seal the current block and continue in a fresh one across an `Await`
@@ -539,12 +556,16 @@ impl BlockBuilder {
     /// successor to defer, and sealing twice would trip the builder's own
     /// invariant.
     pub(super) fn split_at_await(&mut self) {
+        self.split(EdgeKind::Await);
+    }
+
+    fn split(&mut self, kind: EdgeKind) {
         if self.terminated {
             return;
         }
         let next = self.new_block();
         let from = self.seal_with(Terminator::Jump(next));
-        self.add_edge(from, next, EdgeKind::Await);
+        self.add_edge(from, next, kind);
         self.start_block(next);
     }
 
@@ -1146,7 +1167,8 @@ fn lower_iter_loop(
     let iterated = lower_expr(right, builder);
     let iter_span = builder.span_at(right.span().start);
     let mut step = None;
-    let element = if let Some(awaits) = of {
+    let awaits = of == Some(true);
+    let element = if of.is_some() {
         let held = builder.iter_temp(right.span());
         builder.push_stmt(Stmt::Let {
             var: held.clone(),
@@ -1178,7 +1200,7 @@ fn lower_iter_loop(
     // iteration, and closes it where the body leaves the loop (#530).
     builder.start_block(header);
     if let Some(step) = &step {
-        builder.push_stmt(step.clone());
+        builder.run_implicit(step.clone(), awaits);
     }
     let h = builder.seal_with(Terminator::Branch {
         cond: Expr::Lit(Prim::Bool(true)),
@@ -1194,7 +1216,7 @@ fn lower_iter_loop(
     let enclosing = builder.cleanups.len();
     builder.push_loop(exit_block, Some(header));
     if let Some(step) = step {
-        builder.enter_cleanup(step, false);
+        builder.enter_cleanup(step, awaits, false);
     }
     let iteration = builder.cleanups.len();
     match left {
@@ -1351,7 +1373,7 @@ fn schedule_disposal(vd: &VariableDeclarator, builder: &mut BlockBuilder) {
     {
         let op = crate::ir::expr::UnaryOp::Dispose;
         let run = implicit(op, id.name.as_str(), builder.span_at(vd.span.start));
-        builder.enter_cleanup(run, true);
+        builder.enter_cleanup(run, vd.kind == VariableDeclarationKind::AwaitUsing, true);
     }
 }
 

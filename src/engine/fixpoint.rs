@@ -5,7 +5,7 @@ use crate::{
         AbstractDomain, AnalysisCtx, AnalyzeChildFn, FixpointCtx, Heap, InterCtx, Transfer,
         impls::{Stability, StateValue},
         interp::exec_fn_value,
-        stores::{AbstractEnv, MemoStore, StateStore},
+        stores::{AbstractEnv, MemoStore, Path, StateStore},
     },
     ir::{
         ComponentId,
@@ -732,16 +732,17 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         consts: &module_consts,
         cells: &program.contexts,
     };
-    // A `useCallback` value is placed where its recompute hands it back (a
-    // literal's closure at the hook's site, or the argument's sites, #320),
-    // which a name holding it may not follow (a rename through a body the
-    // heap does not see): its body may also run wherever an escaped closure
-    // may (#254).
+    // A `useCallback` literal is a closure as any other, at the hook's site
+    // (#320): it runs with the escaped ones where the heap says it escapes.
+    // One of any other argument may stand for a function nothing places.
     let escaped_bodies: Vec<(&[Var], &CFG)> = hooks
         .iter()
         .filter_map(|h| match h {
             HookEntry::Callback {
-                params, body_cfg, ..
+                params,
+                body_cfg,
+                literal: false,
+                ..
             } => Some((params.as_slice(), body_cfg)),
             _ => None,
         })
@@ -783,6 +784,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             let envs = analyze_cfg(transfer, cfg, entry, &mut ac);
             if let Some(label) = effect {
@@ -792,7 +794,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                     {
                         let mut ran = crate::domains::interp::Ran::default();
                         // React calls a cleanup with no argument.
-                        let none = crate::domains::interp::Args::exactly(&[]);
+                        let at = (comp_id.hook_site(label), crate::engine::calls::CLEANUP);
+                        let none = crate::domains::interp::Args::exactly(&[]).from(at);
                         let _ = exec_fn_value(transfer, ret, none, env, &mut ac, 0, &mut ran);
                         ac.record(|r| {
                             r.record_escape(
@@ -920,6 +923,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: true,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             let updates = hooks
                 .iter()
@@ -962,6 +966,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: true,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             for hook in &hooks {
                 if let HookEntry::Ref { label, init, .. } = hook {
@@ -1092,6 +1097,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: false,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             crate::domains::interp::run_escaped(transfer, &escaped_bodies, &env_exit, &mut ac);
             state_from_handlers = state_from_handlers.join(&out);
@@ -3359,7 +3365,8 @@ impl ModuleFunctions<'_, '_> {
         let params: Vec<Var> = params.iter().map(renamed).collect();
         let body = crate::ir::rename_vars_cfg(body.clone(), &rename);
         let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
-        self.heap.alloc_fn(site, &params, &body, &captured, owner);
+        self.heap
+            .alloc_fn(site, &params, &body, &captured, owner, &Path::default());
     }
 }
 

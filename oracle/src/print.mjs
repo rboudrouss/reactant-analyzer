@@ -195,12 +195,60 @@ export function stmt(s) {
       const run = implicitly(s.via, s.cond ? `if (${expr(s.cond)}) ${write}` : write);
       return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
     }
+    case "laterlet": {
+      const run = s.cond ? `{\n  if (${expr(s.cond)}) ${block(s.body, 1)}\n}` : block(s.body, 0);
+      return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: later(s.via, run, `t = ${expr(s.value)};`) }], 0);
+    }
+    case "twicelet": {
+      const run = s.cond ? `{\n  if (${expr(s.cond)}) ${block(s.body, 1)}\n}` : block(s.body, 0);
+      return block([{ kind: "raw", text: twice(s.via, run, expr(s.init), expr(s.value)) }], 0);
+    }
     case "incr":
       return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);
     case "raw":
       return s.text;
     default:
       throw new Error(`print: stmt ${s.kind}`);
+  }
+}
+
+/** A closure running the block `run`, created before `write` and run after it (#531). */
+function later(via, run, write) {
+  switch (via) {
+    case "then":
+      return `Promise.resolve().then(() => ${run});\n${write}`;
+    case "microtask":
+      return `queueMicrotask(() => ${run});\n${write}`;
+    case "await":
+      return `(async () => {\n  await 0;\n  ${run}\n})();\n${write}`;
+    case "generator":
+      return `const g = (function* () {\n  ${run}\n  yield 0;\n})();\n${write}\ng.next();`;
+    case "call":
+      return `const k = () => ${run};\n${write}\nk();`;
+    default:
+      throw new Error(`print: later ${via}`);
+  }
+}
+
+/**
+ * The block `run`, reading as `t` what the first of two calls of one function
+ * was given, after the second call was given `other` (#553).
+ */
+function twice(via, run, first, other) {
+  const calls = `const a = mk(${first});\nmk(${other});`;
+  switch (via) {
+    case "closure":
+      return `const mk = (t: any) => () => ${run};\n${calls}\na();`;
+    case "curried":
+      return `const mk = (t: any) => () => () => ${run};\n${calls}\na()();`;
+    case "object":
+      return `const mk = (t: any) => ({ t });\n${calls}\nconst { t } = a;\n${run}`;
+    case "array":
+      return `const mk = (t: any) => [t];\n${calls}\nconst [t] = a;\n${run}`;
+    case "instance":
+      return `class K {\n  t: any;\n  constructor(t: any) {\n    this.t = t;\n  }\n}\nconst mk = (t: any) => new K(t);\n${calls}\nconst { t } = a;\n${run}`;
+    default:
+      throw new Error(`print: twice ${via}`);
   }
 }
 

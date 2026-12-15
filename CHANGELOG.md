@@ -509,6 +509,24 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A closure read the variables it captures as they were when it was created: an assignment made
+  after that (`.then(() => { if (go) setN(…) }); go = true;`) was lost to a callback, the rest of
+  an `async` function after an `await`, a generator's body and its code after a `yield`, a
+  closure handed to a child, and a closure reading a local its function declares after it, so
+  their loops went unreported. A closure now holds its variables: it reads each as it was at its
+  creation or as any later assignment, by whatever body, left it, and a test made before an
+  `await` or a `yield` no longer holds after it (#531).
+- A function called twice (`const a = on(inc); const b = on(nop);`) left the closure, the object,
+  the array or the instance of the first call holding what the second one was given, so a loop
+  through `a` went unreported. Each call's value now keeps what it was made with; as one
+  allocation site stands for both, a finding through either may name what the other holds
+  (#553).
+- A `useCallback` literal no unseen code holds is no longer run as if it did, and an object handed to a state
+  setter is no longer read as held by unseen code: what a call of the callback returns, and the members of
+  the state's object, stay known (#553).
+- A reducer's dispatch the render schedules on a promise or a microtask went unreported when the
+  reducer returns the state it was given. React has no eager bailout for a dispatch: it renders
+  the component to run the reducer, and that render schedules the next dispatch (#526).
 - `stale-closure` reported a local alias, in the effect, of a value the deps cover
   (`const s = d;` under `[d]`). It reads the alias as the value it names, and names that value
   in its message (#554).

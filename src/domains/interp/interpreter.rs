@@ -6,7 +6,10 @@ use crate::{
     domains::{
         AbstractDomain, AnalysisCtx, Stability, Transfer,
         impls::StateValue,
-        stores::{AbstractEnv, EnvVal, Heap, HeapValue, Members, Sites, member_key, resolve_locs},
+        stores::{
+            AbstractEnv, CallAt, EnvVal, Heap, HeapValue, Members, Path, Sites, member_key,
+            resolve_locs,
+        },
         transfer::returns_no_input,
     },
     engine::{
@@ -66,7 +69,9 @@ pub(crate) fn exec_body<T: Transfer>(
 /// What the solver reads off a body's CFG, whatever env it runs in: the
 /// blocks' order ([`CFG::loop_nested_order`]), the back edges, the branches
 /// whose condition selects what a block assigns or returns (and the
-/// inverse), and the names the body declares. A function of the CFG alone.
+/// inverse), the names the body declares, those of them a closure created
+/// before a declaration may read, and the edges the body resumes on. A
+/// function of the CFG alone.
 pub(crate) struct Plan {
     order: HashMap<BlockId, usize>,
     back: HashSet<(BlockId, BlockId)>,
@@ -74,6 +79,8 @@ pub(crate) struct Plan {
     returning: HashMap<BlockId, Vec<BlockId>>,
     selected: HashMap<BlockId, Vec<BlockId>>,
     declared: HashSet<Symbol>,
+    late: HashSet<Symbol>,
+    resumes: HashSet<(BlockId, BlockId)>,
 }
 
 impl Plan {
@@ -112,6 +119,12 @@ impl Plan {
                 _ => None,
             })
             .collect();
+        let resumes = cfg
+            .edges
+            .iter()
+            .filter(|e| matches!(e.kind, EdgeKind::Await | EdgeKind::Resume))
+            .map(|e| (e.from, e.to))
+            .collect();
         Plan {
             order,
             back,
@@ -119,6 +132,8 @@ impl Plan {
             returning,
             selected,
             declared,
+            late: crate::ir::free_vars::late_declared(cfg),
+            resumes,
         }
     }
 
@@ -172,20 +187,25 @@ pub(crate) fn run_body<T: Transfer>(
 /// [`run_body`] for the body reached at `site`: its statements are that
 /// body's, whichever component's analysis runs it — a parent's closure a
 /// child calls is the parent's copy (#390). What a reader entering the body
-/// at `site` reads.
+/// at `site` reads. `path` is the run ([`Path`]): what the body returns is
+/// allocated by it too ([`returned_sites`]).
 pub(crate) fn run_body_at<T: Transfer>(
     transfer: &T,
     site: ExprId,
     body: &Arc<CFG>,
     entry_env: AbstractEnv<T::Domain>,
+    path: Path,
     ctx: &mut AnalysisCtx<T::Domain>,
     depth: usize,
-) -> Run<T::Domain> {
+) -> (T::Domain, Option<Sites>) {
     let at = crate::engine::calls::StmtAt::of_site(site, None);
-    let outer = std::mem::replace(&mut ctx.stmt, at);
+    let stmt = std::mem::replace(&mut ctx.stmt, at);
+    let caller = std::mem::replace(&mut ctx.path, path);
     let run = run_body(transfer, body, entry_env, ctx, depth);
-    ctx.stmt = outer;
-    run
+    ctx.stmt = stmt;
+    let sites = returned_sites(transfer, body, &run.exits, ctx);
+    ctx.path = caller;
+    (run.ret, sites)
 }
 
 /// What one run of [`run_cfg`] over a body leaves behind, besides the writes
@@ -305,6 +325,11 @@ fn solve<T: Transfer>(
                 {
                     ctx.heap.record_assign(var, &env);
                 }
+                match stmt {
+                    Stmt::Assign { var, .. } => ctx.heap.hold(var, &env),
+                    Stmt::Let { var, .. } if plan.late.contains(var) => ctx.heap.hold(var, &env),
+                    _ => {}
+                }
                 ctx.heap.share_assigned(&mut env);
             }
             match &block.term {
@@ -357,9 +382,12 @@ fn solve<T: Transfer>(
             }
         }
 
-        for (succ, out) in outgoing(cfg, b, &env) {
+        for (succ, mut out) in outgoing(cfg, b, &env) {
             if ruled_out == Some(succ) {
                 continue;
+            }
+            if plan.resumes.contains(&(b, succ)) {
+                ctx.heap.resume(&mut out, declared);
             }
             let next = match entries.get(&succ) {
                 None => out,
@@ -1516,7 +1544,8 @@ pub(crate) fn alloc_literal<T: Transfer>(
             params,
             body_cfg,
         } => {
-            ctx.heap.alloc_fn(*id, params, body_cfg, env, ctx.component);
+            ctx.heap
+                .alloc_fn(*id, params, body_cfg, env, ctx.component, &ctx.path);
             return Some(Sites::closed([*id]));
         }
         Expr::ObjectLit { id, fields } => {
@@ -1681,7 +1710,7 @@ pub(crate) fn alloc_literal<T: Transfer>(
         Expr::New { id, .. } => return ctx.returns.get(*id).and_then(|v| v.sites().cloned()),
         other => return resolve_locs(other, env, ctx.heap),
     };
-    ctx.heap.alloc_obj(id, members);
+    ctx.heap.alloc_obj(id, members, &ctx.path);
     Some(Sites::closed([id]))
 }
 
@@ -1708,7 +1737,8 @@ pub(crate) fn callback_sites<T: Transfer>(
                 .callback_body(*label)
                 .unwrap_or_else(|| Arc::new(body_cfg.clone()));
             let id = ctx.component.hook_site(*label);
-            ctx.heap.alloc_fn(id, params, &body, env, ctx.component);
+            ctx.heap
+                .alloc_fn(id, params, &body, env, ctx.component, &ctx.path);
             Some(Sites::closed([id]))
         }
         _ => alloc_literal(transfer, hook.callback_argument()?, env, ctx),
@@ -1899,6 +1929,39 @@ pub(crate) fn call_targets<T: Transfer>(
     }
 }
 
+/// Does a call of `fn_` only store `arg` in slots of this component, where
+/// [`write_one_slot`] places it (#471)? A function is called by React, a
+/// reducer no body stands for is code the analysis does not see, and another
+/// component's slot is read in its own heap.
+fn kept_in_slot<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    arg: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    let named = matches!(fn_, Expr::Var(name) if env.setter_labels(name).is_some());
+    let surely_setter = named
+        || transfer
+            .eval_expr(fn_, env, ctx)
+            .as_state_value()
+            .is_some_and(|v| v.surely_setter());
+    if !surely_setter || matches!(arg, Expr::FnLit { .. } | Expr::Spread(_)) {
+        return false;
+    }
+    let targets = call_targets(transfer, fn_, env, ctx);
+    if !targets.iter().all(|&(owner, label)| {
+        owner == ctx.component && !matches!(ctx.query.reducer(owner, label), Some(Reducer::Opaque))
+    }) {
+        return false;
+    }
+    let sites = alloc_literal(transfer, arg, env, ctx);
+    transfer
+        .eval_expr(arg, env, ctx)
+        .as_state_value()
+        .is_some_and(|v| !ctx.heap.may_be_function(&v, sites.as_ref()))
+}
+
 /// One evaluation of a call through `fn_`, for the call relation (ADR-047):
 /// the slots it wrote and what each stored, the bodies it ran (or stands
 /// for), whether the callee may be something neither names, and whether it
@@ -2023,25 +2086,27 @@ fn write_one_slot<T: Transfer>(
             // dispatches (#390).
             let at = crate::engine::calls::StmtAt::of_component(owner, None);
             let outer = std::mem::replace(&mut ctx.stmt, at);
+            let caller = std::mem::replace(&mut ctx.path, Path::SEVERAL);
             let run = run_body(transfer, &body, scope, ctx, depth + 1);
             let sites = returned_sites(transfer, &body, &run.exits, ctx);
-            ctx.stmt = outer;
+            (ctx.stmt, ctx.path) = (outer, caller);
             (run.ret, sites)
         }
         Some(Reducer::Opaque) => (T::Domain::top(), None),
         None => match args.first() {
             // React calls an updater plainly, with the slot's value.
-            Some(Expr::FnLit {
-                id,
-                params,
-                body_cfg,
-            }) => {
-                let mut sub_env = env.clone();
+            Some(
+                updater @ Expr::FnLit {
+                    id,
+                    params,
+                    body_cfg,
+                },
+            ) => {
+                let mut sub_env = handed_env(updater, env, ctx).into_owned();
                 let given = [current];
                 bind_params(&mut sub_env, params, Args::exactly(&given));
-                let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
-                let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
-                (run.ret, sites)
+                let path = ctx.path.clone();
+                run_body_at(transfer, *id, body_cfg, sub_env, path, ctx, depth + 1)
             }
             // Any other function React calls too, and what it returns no run
             // here bounds (#455).
@@ -2163,11 +2228,12 @@ fn exec_callbacks_depth<T: Transfer>(
                 // member chain (B5: `setTimeout(tick)`, `setTimeout(api.tick)`)
                 // through the heap closures it resolves to — with what the
                 // callee passes it, and what it returns goes back to the
-                // callee. Any other argument — of a setter, whose updater
-                // also runs in the slot write below, of a subscription, of an
+                // callee. Any other argument — an updater, which also runs
+                // in the slot write below, one of a subscription, of an
                 // unknown callee, or past the inlining budget — is handed to
                 // code the analysis does not run (#254), unless the callee is
-                // closed: its bodies, run below, are all that receives it.
+                // closed: its bodies, run below, are all that receives it;
+                // or is a setter, which stores it ([`kept_in_slot`]).
                 if runs_args && i < positional {
                     let given = callback_args(transfer, fn_, i, env, ctx);
                     let mut ran = Ran::default();
@@ -2175,8 +2241,8 @@ fn exec_callbacks_depth<T: Transfer>(
                     let returned = exec_fn_value(
                         transfer,
                         arg,
-                        Args::at_least(&given),
-                        env,
+                        Args::at_least(&given).from((*id, i)),
+                        &handed_env(arg, env, ctx),
                         ctx,
                         depth,
                         &mut ran,
@@ -2226,7 +2292,9 @@ fn exec_callbacks_depth<T: Transfer>(
                     }
                 }
                 if (!(runs_args && i < positional) || named.program) && !inert {
-                    let sites = match closed && !matches!(arg, Expr::Spread(_)) {
+                    let held = closed && !matches!(arg, Expr::Spread(_))
+                        || kept_in_slot(transfer, fn_, arg, env, ctx);
+                    let sites = match held {
                         true => alloc_literal(transfer, arg, env, ctx),
                         false => escape_at(transfer, arg, env, ctx, Some((*id, i))),
                     };
@@ -2282,7 +2350,8 @@ fn exec_callbacks_depth<T: Transfer>(
                         Some(tail) => Args::then_any(&passed, tail),
                         None => Args::exactly(&passed),
                     };
-                    let bound = bound.on(receiver.as_ref());
+                    let at = (*id, crate::engine::calls::CALLEE);
+                    let bound = bound.on(receiver.as_ref()).from(at);
                     returned = exec_fn_value(transfer, fn_, bound, env, ctx, depth, &mut ran);
                     // The listing came before the arguments ran: one that
                     // changed what the callee reads (`o.m(o.m = g)`) left the
@@ -2453,7 +2522,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     .lookup_env_val(THIS)
                     .unwrap_or_else(|| EnvVal::Val(T::Domain::top())),
                 false => {
-                    ctx.heap.alloc_obj(*id, Members::default());
+                    ctx.heap.alloc_obj(*id, Members::default(), &ctx.path);
                     let fresh =
                         T::Domain::from_state_value(StateValue::reference(Stability::PerRender));
                     EnvVal::located(Some(Sites::closed([*id])), fresh)
@@ -3204,7 +3273,7 @@ pub(crate) fn seed_slot<T: Transfer>(
         false => given,
         true => {
             let mut ran = Ran::default();
-            let none = Args::exactly(&[]);
+            let none = Args::exactly(&[]).from((ctx.component.hook_site(label), 0));
             let returned = match exec_fn_value(transfer, init, none, env, ctx, 0, &mut ran) {
                 Some(r) => EnvVal::located(
                     r.sites().cloned(),
@@ -3302,7 +3371,7 @@ fn run_escaped_rounds<T: Transfer>(
             let returned = exec_heap_fns(
                 transfer,
                 Sites::closed([id]),
-                Args::unknown(),
+                Args::unknown().from((id, 0)),
                 env,
                 ctx,
                 0,
@@ -3383,6 +3452,9 @@ pub(crate) struct Args<'a, D> {
     /// (`r.m(…)`, an accessor's read or write of `r`), `None` for any other
     /// call, whose `this` is ⊤.
     pub this: Option<&'a EnvVal<D>>,
+    /// The one call that hands them, at the position it runs the body from
+    /// ([`Path::through`]).
+    pub from: Option<CallAt>,
 }
 
 impl<D> Clone for Args<'_, D> {
@@ -3401,6 +3473,7 @@ impl<'a, D> Args<'a, D> {
             more: false,
             tail: None,
             this: None,
+            from: None,
         }
     }
 
@@ -3411,6 +3484,7 @@ impl<'a, D> Args<'a, D> {
             more: true,
             tail: None,
             this: None,
+            from: None,
         }
     }
 
@@ -3421,6 +3495,7 @@ impl<'a, D> Args<'a, D> {
             more: true,
             tail: Some(tail),
             this: None,
+            from: None,
         }
     }
 
@@ -3433,6 +3508,14 @@ impl<'a, D> Args<'a, D> {
     pub fn on(self, receiver: Option<&'a EnvVal<D>>) -> Self {
         Args {
             this: receiver,
+            ..self
+        }
+    }
+
+    /// These arguments, handed by the call at `at`.
+    pub fn from(self, at: CallAt) -> Self {
+        Args {
+            from: Some(at),
             ..self
         }
     }
@@ -3753,6 +3836,25 @@ pub(crate) fn callback_args<T: Transfer>(
     }
 }
 
+/// The env a function value handed to a callee runs in from `env`, the
+/// caller's. A literal is a closure the callee calls when it likes, after any
+/// later statement: it reads each name as a body resuming does
+/// ([`Heap::resume`], #531). A closure of the heap reads its captures.
+fn handed_env<'e, D: AbstractDomain>(
+    handed: &Expr,
+    env: &'e AbstractEnv<D>,
+    ctx: &AnalysisCtx<D>,
+) -> Cow<'e, AbstractEnv<D>> {
+    match handed.peel_ts() {
+        Expr::FnLit { .. } => {
+            let mut later = env.clone();
+            ctx.heap.resume(&mut later, &HashSet::new());
+            Cow::Owned(later)
+        }
+        _ => Cow::Borrowed(env),
+    }
+}
+
 /// Run a function value for its effects, as calling it does: a literal's body
 /// directly (an IIFE, `(() => setN(1))()`, #186), a name or a member chain
 /// (`api.tick()`, `t[1]()`, #216) through the heap closures it resolves to
@@ -3782,9 +3884,9 @@ pub(crate) fn exec_fn_value<T: Transfer>(
             }
             let mut sub_env = env.clone();
             bind_params(&mut sub_env, params, args);
-            let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
-            let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
-            Some(run.ret)
+            let path = ctx.path.through(args.from);
+            let (ret, sites) = run_body_at(transfer, *id, body_cfg, sub_env, path, ctx, depth + 1);
+            Some(ret)
                 .filter(|v| !v.is_bottom())
                 .map(|v| EnvVal::located(sites, v))
         }
@@ -3826,8 +3928,9 @@ pub(crate) fn exec_fn_value<T: Transfer>(
                             }
                             let mut env = env.clone();
                             bind_params(&mut env, params.as_deref().unwrap_or_default(), args);
-                            let ret =
-                                run_body_at(transfer, site, &body_cfg, env, ctx, depth + 1).ret;
+                            let path = ctx.path.through(args.from);
+                            let (ret, _) =
+                                run_body_at(transfer, site, &body_cfg, env, path, ctx, depth + 1);
                             returned = Some(returned.map_or(ret.clone(), |r| r.join(&ret)));
                         }
                         None => open = true,
@@ -4015,14 +4118,14 @@ fn exec_heap_fns<T: Transfer>(
                 continue;
             }
             bind_params(&mut sub_env, &params, args);
-            let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, depth + 1);
-            let sites = returned_sites(transfer, &body_cfg, &run.exits, ctx);
-            record_returned(id, &body_cfg, sites.as_ref(), &run.ret, ctx);
+            let path = ctx.path.through(args.from);
+            let (ret, sites) = run_body_at(transfer, id, &body_cfg, sub_env, path, ctx, depth + 1);
+            record_returned(id, &body_cfg, sites.as_ref(), &ret, ctx);
             placed = Some(match placed {
                 None => sites,
                 Some(acc) => Sites::join_opt(acc.as_ref(), sites.as_ref()),
             });
-            returned = returned.join(&run.ret);
+            returned = returned.join(&ret);
         } else {
             open = true;
             ran.objects |= matches!(ctx.heap.get(id), Some(HeapValue::Obj(_)));
@@ -4040,16 +4143,15 @@ fn exec_heap_fns<T: Transfer>(
 
 /// The parameters and body of `closure`, a heap `Fn`, and the env its body
 /// runs in when called from `env` in `component`, parameters not yet bound:
-/// each name the closure captured bound to what it captured — its value, its
-/// sites, its slot certificate. `None` when `closure` is no function.
+/// each name the closure captured bound to what it captured — every value
+/// the variable may hold while the closure lives ([`Heap::alloc_fn`], #531),
+/// its sites, its slot certificate. `None` when `closure` is no function.
 ///
 /// The scope is the closure's own (#326). Every free name of the body
 /// (nested functions' too) is a capture. The caller's env is the rest of the
 /// scope only for a closure of the calling component, whose every body is
-/// lexically inside the component's function: it holds the live bindings
-/// (#215) a closure called from this body reads, through its own captures,
-/// at the call, and its `useCallback` labels name this component's
-/// callbacks. A closure of another component starts from its captures
+/// lexically inside the component's function: its `useCallback` labels name
+/// this component's callbacks. A closure of another component starts from its captures
 /// alone: the caller's labels, mapped to the *calling* component, would
 /// resolve a parent's `setK` to a child's `setK`. What tells the two apart
 /// is the body's owner, not a name lookup. Either way a captured name is a
@@ -4073,44 +4175,22 @@ pub(crate) fn closure_env<D: AbstractDomain>(
     else {
         return None;
     };
-    // A closure captures variables (#215): called in the component that
-    // created it, a captured name is also what it holds at the call — the
-    // render's exit env, for a call in an effect or a handler, holds every
-    // assignment made after the creation.
-    let live: HashSet<&Symbol> = if *owner == component {
-        captured.keys().filter(|v| env.contains(v)).collect()
-    } else {
-        HashSet::new()
-    };
-    let mut sub_env = match *owner == component {
+    let own = *owner == component;
+    let mut sub_env = match own {
         true => env.clone(),
         false => AbstractEnv::new(),
     };
     for (var, val) in captured {
-        let mut val = D::from_state_value(val.clone());
-        let mut sites = captured_locs.get(var).cloned();
-        if live.contains(var) {
-            val = val.join(&env.lookup(var));
-            let at_call = env.lookup_env_val(var);
-            sites = Sites::join_opt(sites.as_ref(), at_call.as_ref().and_then(EnvVal::sites));
-        }
-        sub_env.bind_locs(var.clone(), sites);
-        sub_env.extend(var.clone(), val);
+        sub_env.bind_locs(var.clone(), captured_locs.get(var).cloned());
+        sub_env.extend(var.clone(), D::from_state_value(val.clone()));
         // The binding the body reads at the call is the caller's: its
         // `useCallback` labels are that binding's (#327).
-        if live.contains(var)
-            && let Some(labels) = env.callback_labels(var)
-        {
+        if own && let Some(labels) = env.callback_labels(var) {
             sub_env.bind_callbacks(var.clone(), labels.clone());
         }
     }
-    // The creation-time certificates, not the call site's: the body's `a` is
-    // the one it closed over — and, for a name the call also reads, only
-    // where both agree.
     for (var, &label) in captured_slots {
-        if !live.contains(var) || env.slot_label(var) == Some(label) {
-            sub_env.bind_slot(var.clone(), label);
-        }
+        sub_env.bind_slot(var.clone(), label);
     }
     Some((params.clone(), Arc::clone(body_cfg), sub_env))
 }
