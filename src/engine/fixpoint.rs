@@ -733,16 +733,17 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         consts: &module_consts,
         cells: &program.contexts,
     };
-    // A `useCallback` value is placed where its recompute hands it back (a
-    // literal's closure at the hook's site, or the argument's sites, #320),
-    // which a name holding it may not follow (a rename through a body the
-    // heap does not see): its body may also run wherever an escaped closure
-    // may (#254).
+    // A `useCallback` literal is a closure as any other, at the hook's site
+    // (#320): it runs with the escaped ones where the heap says it escapes.
+    // One of any other argument may stand for a function nothing places.
     let escaped_bodies: Vec<(&[Var], &CFG)> = hooks
         .iter()
         .filter_map(|h| match h {
             HookEntry::Callback {
-                params, body_cfg, ..
+                params,
+                body_cfg,
+                literal: false,
+                ..
             } => Some((params.as_slice(), body_cfg)),
             _ => None,
         })
