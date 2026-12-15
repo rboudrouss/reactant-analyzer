@@ -290,9 +290,14 @@ that writes it (see *Cross-file limits*).
   `contextType`, chosen at run time), made inside a component, imported from a package, a
   provider with a spread or written outside a component's bodies (a utility, module code), a
   `useContext` call no hook call stands for (in a nested function).
-- Six React hooks are unmodelled and emit an Info rather than a summary: `useActionState`,
-  `useOptimistic`, `useTransition`, `useDeferredValue`, `useSyncExternalStore`,
-  `useFormStatus`; `useId` is a string of unknown content [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
+- React's own hooks are run as models written from React's source
+  ([ADR-050](adr/ADR-050-react-hooks-are-models-inlined-as-custom-hooks.md)). What they do not
+  state: whether a `getSnapshot` hands back one value until its store changes, and what the program
+  writes into that store, so a `useSyncExternalStore` call is an `analysis-limit` Info and a loop
+  through its snapshot is reported only where `getSnapshot` is known to return a new reference; the
+  pending submission `useFormStatus` reads, which may differ at any render; `use`, read as an
+  ordinary call. `useId` is a string of unknown content
+  [#27](https://github.com/rboudrouss/reactant-analyzer/issues/27).
 - Cross-component rules need the parent to be reached top-down. A parent analyzed only intra leaves
   `cross-component-infinite-loop` silent [#20](https://github.com/rboudrouss/reactant-analyzer/issues/20).
 - `server-component-hook` under-reports when any import on the path to a server module is unresolved

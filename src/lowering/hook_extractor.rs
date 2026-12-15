@@ -5,8 +5,8 @@ use super::cfg_builder::ExprIds;
 use super::import_resolution::{HookOrigin, ReceiverOrigin};
 use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
-    expr::{Expr, MarkerVal, Prim},
-    hooks::{DepsArg, HookCallee, HookEntry, HookProvenance},
+    expr::{BinOp, Expr, MarkerVal, Prim},
+    hooks::{Arity, DepsArg, HookCallee, HookEntry, HookProvenance},
     source_range::SourceRange,
     stmt::{MemberKey, Stmt},
     types::{BlockId, ExprId, HookLabel, Var},
@@ -843,11 +843,85 @@ impl Extractor<'_, '_> {
         let lbl = self.label;
         self.label += 1;
         self.provenance.push(call.provenance(lbl, span));
-        let mut entry = make_hook_entry(call, lbl, args, span, site);
+        let positional = Expr::positional_args(&args).len() == args.len();
+        let mut entry = if call.is_react && call.origin_name == "useImperativeHandle" && positional
+        {
+            Some(self.imperative_handle(lbl, args, span, site))
+        } else {
+            make_hook_entry(call, lbl, args, span, site)
+        };
         if let Some(HookEntry::Custom { args, .. }) = &mut entry {
             *args = staged;
         }
         (lbl, entry)
+    }
+
+    /// `useImperativeHandle(ref, create, deps)` is a layout effect
+    /// (mountImperativeHandle, react-dom-client 19.3.1 l.9111) whose deps are
+    /// `deps` and `ref`. Given a `ref`, it hands it `create()` and returns the
+    /// cleanup that hands it `null`; given none, `create` is not called
+    /// (imperativeHandleEffect l.9089).
+    fn imperative_handle(
+        &self,
+        label: HookLabel,
+        args: Vec<Expr>,
+        span: Option<SourceRange>,
+        create_site: ExprId,
+    ) -> HookEntry {
+        let mut args = args.into_iter();
+        let target = args.next().unwrap_or(Expr::Lit(Prim::Unit));
+        let create = args.next().unwrap_or(Expr::Lit(Prim::Unit));
+        let deps = match args.next() {
+            None => DepsArg::Absent,
+            Some(Expr::ArrayLit {
+                id,
+                mut elems,
+                arity,
+                spread_at,
+            }) => {
+                elems.push(target.clone());
+                let arity = match arity {
+                    Arity::Exact(n) => Arity::Exact(n + 1),
+                    Arity::AtLeast(n) => Arity::AtLeast(n + 1),
+                };
+                DepsArg::from_expr(Expr::ArrayLit {
+                    id,
+                    elems,
+                    arity,
+                    spread_at,
+                })
+            }
+            Some(other) => DepsArg::from_expr(other),
+        };
+        let call = |id, fn_: Expr, args| Expr::Call {
+            id,
+            fn_: Box::new(fn_),
+            args,
+        };
+        let detach = call(
+            self.ids.next_call(),
+            target.clone(),
+            vec![Expr::Lit(Prim::Null)],
+        );
+        let cleanup = Expr::FnLit {
+            id: self.ids.next(),
+            params: vec![],
+            body_cfg: std::sync::Arc::new(single_block(vec![], detach)),
+        };
+        let handle = call(create_site, create, vec![]);
+        let given = Expr::BinOp {
+            op: BinOp::LooseNeq,
+            lhs: Box::new(target.clone()),
+            rhs: Box::new(Expr::Lit(Prim::Null)),
+        };
+        let attach = Stmt::ExprStmt(call(self.ids.next_call(), target, vec![handle]), span);
+        HookEntry::Effect {
+            label,
+            body_cfg: when(given, vec![attach], cleanup),
+            deps,
+            span,
+            host_ref: false,
+        }
     }
 
     /// Evaluate a hook call's arguments where React does: in the render body,
@@ -1001,6 +1075,7 @@ impl ResolvedHookCall {
             specifier: self.specifier.clone(),
             file: self.resolved_file.clone(),
             inlined: false,
+            internal: false,
             span,
         }
     }
@@ -1474,12 +1549,45 @@ fn hook_body_cfg(arg: Option<Expr>, site: ExprId) -> CFG {
         // No callback argument at all — not valid React; nothing runs.
         None => Expr::Lit(Prim::Unit),
     };
+    single_block(vec![], ret)
+}
+
+/// The body that, when `cond` holds, runs `stmts` and returns `ret`, and
+/// otherwise returns nothing.
+fn when(cond: Expr, stmts: Vec<Stmt>, ret: Expr) -> CFG {
+    use crate::ir::cfg::{Edge, EdgeKind};
+    let block = |id, stmts, term| (id, BasicBlock { id, stmts, term });
+    CFG {
+        entry: 0,
+        blocks: std::collections::BTreeMap::from([
+            block(
+                0,
+                vec![],
+                Terminator::Branch {
+                    cond,
+                    then_: 1,
+                    else_: 2,
+                    span: None,
+                    chain_link: false,
+                },
+            ),
+            block(1, stmts, Terminator::Return(ret, None)),
+            block(2, vec![], Terminator::Return(Expr::Lit(Prim::Unit), None)),
+        ]),
+        edges: [(1, EdgeKind::IfTrue), (2, EdgeKind::IfFalse)]
+            .map(|(to, kind)| Edge { from: 0, to, kind })
+            .to_vec(),
+    }
+}
+
+/// The body that runs `stmts` and returns `ret`.
+fn single_block(stmts: Vec<Stmt>, ret: Expr) -> CFG {
     let mut blocks = std::collections::BTreeMap::new();
     blocks.insert(
         0,
         BasicBlock {
             id: 0,
-            stmts: vec![],
+            stmts,
             term: Terminator::Return(ret, None),
         },
     );

@@ -4,6 +4,7 @@ use crate::ir::{
     cfg::{BasicBlock, CFG, Terminator},
     expr::{CALL_SITES, Expr},
     hooks::HookEntry,
+    source_range::SourceRange,
     stmt::{MemberKey, Stmt},
     types::{ExprId, HookLabel},
 };
@@ -392,6 +393,85 @@ pub fn remap_cfg(cfg: CFG, off: Offsets) -> CFG {
         blocks,
         edges: cfg.edges,
     }
+}
+
+/// Set every span of `hooks` to `at` ([`respan_cfg`]).
+pub fn respan_hooks(hooks: &mut [HookEntry], at: Option<SourceRange>) {
+    for hook in hooks {
+        match hook {
+            HookEntry::State {
+                span,
+                init,
+                reducer,
+                ..
+            } => {
+                *span = at;
+                respan_expr(init, at);
+                if let Some(r) = reducer {
+                    respan_expr(r, at);
+                }
+            }
+            HookEntry::Ref { span, .. } | HookEntry::Custom { span, .. } => *span = at,
+            HookEntry::Effect { span, body_cfg, .. }
+            | HookEntry::Memo { span, body_cfg, .. }
+            | HookEntry::Callback { span, body_cfg, .. }
+            | HookEntry::Handler { span, body_cfg, .. } => {
+                *span = at;
+                respan_cfg(body_cfg, at);
+            }
+        }
+    }
+}
+
+/// Set every span in `cfg` to `at`: a body the program did not write is read
+/// where it is called.
+pub fn respan_cfg(cfg: &mut CFG, at: Option<SourceRange>) {
+    for block in cfg.blocks.values_mut() {
+        for stmt in &mut block.stmts {
+            match stmt {
+                Stmt::Let { rhs, span, .. } | Stmt::Assign { rhs, span, .. } => {
+                    *span = at;
+                    respan_expr(rhs, at);
+                }
+                Stmt::ExprStmt(e, span) => {
+                    *span = at;
+                    respan_expr(e, at);
+                }
+                Stmt::MemberWrite {
+                    obj,
+                    key,
+                    rhs,
+                    span,
+                    ..
+                } => {
+                    *span = at;
+                    respan_expr(obj, at);
+                    respan_expr(rhs, at);
+                    if let MemberKey::Index(i) = key {
+                        respan_expr(i, at);
+                    }
+                }
+            }
+        }
+        match &mut block.term {
+            Terminator::Return(e, span) => {
+                *span = at;
+                respan_expr(e, at);
+            }
+            Terminator::Branch { cond, span, .. } => {
+                *span = at;
+                respan_expr(cond, at);
+            }
+            Terminator::Jump(_) | Terminator::Unreachable => {}
+        }
+    }
+}
+
+fn respan_expr(e: &mut Expr, at: Option<SourceRange>) {
+    if let Expr::FnLit { body_cfg, .. } = e {
+        respan_cfg(Arc::make_mut(body_cfg), at);
+    }
+    e.for_each_child_mut(&mut |c| respan_expr(c, at));
 }
 
 /// Clone a `Vec<HookEntry>`, applying `off` to every `HookLabel` (in `label`

@@ -1177,7 +1177,12 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
     let final_state = state;
     let mut hook_calls = collect_hook_calls(&hooks, &render_cfg);
     for call in &mut hook_calls {
-        call.opaque &= !context_reads.contains_key(&call.label);
+        // React's `useContext` reads what the nearest provider gives, a
+        // value the analysis may not know: nothing it calls is unseen.
+        call.opaque &= !context_reads.contains_key(&call.label)
+            && !hook_provenance
+                .iter()
+                .any(|p| p.label == call.label && p.react && p.origin_hook == "useContext");
     }
     let effect_info = collect_effect_info(&hooks);
     let handler_info = collect_handler_info(&hooks);
@@ -2099,10 +2104,6 @@ fn expand_custom_hooks(
     names: &mut SplicedNames,
     reads_store: &mut bool,
 ) {
-    let Some(reg) = hook_registry else {
-        return;
-    };
-
     // Ancestry by entry label; an entry with no row is the component's own.
     let mut ancestry: HashMap<HookLabel, Ancestry<crate::engine::hook_registry::HookKey>> =
         HashMap::new();
@@ -2132,14 +2133,18 @@ fn expand_custom_hooks(
         let custom_label = hooks[i].label();
         let chain = ancestry.get(&custom_label).cloned().unwrap_or_default();
 
-        // The call's own import settles the body, through re-exports; only
-        // an unimported name falls back to the name (ADR-013, #226).
-        let hook_ir_opt = reg.resolve_call(
-            &name,
-            callee,
-            import_source.as_deref(),
-            resolved_file.as_deref(),
-        );
+        // React's own hook is its model; any other call's import settles the
+        // body, through re-exports, and only an unimported name falls back to
+        // the name (ADR-013, #226).
+        let model = react_model(hook_provenance, custom_label, &name);
+        let hook_ir_opt = model.or_else(|| {
+            hook_registry?.resolve_call(
+                &name,
+                callee,
+                import_source.as_deref(),
+                resolved_file.as_deref(),
+            )
+        });
         // A receiver no import settles holds no package's hook a summary
         // could answer for: with no program hook of the name, it is code the
         // analysis does not see (#451).
@@ -2307,20 +2312,39 @@ fn expand_custom_hooks(
                 h
             })
             .collect();
+        let call_span = hooks[i].span();
+        let mut remapped = remapped;
+        if model.is_some() {
+            crate::ir::respan_hooks(&mut remapped, call_span);
+        }
 
         // Splice the hook's WHOLE body CFG at its call site (the HookMarker
         // binding), binding the return to the caller variable. Fixes the
         // multi-block-body FN (only the entry block used to survive) and the
         // destructuring rebind (the return is now actually bound).
         let body = remap_cfg(hook_ir.body_cfg.clone(), off);
-        let body = match callee {
+        let mut body = match callee {
             HookCallee::Either => or_unseen(
                 body,
                 Expr::HookMarker(custom_label, crate::ir::expr::MarkerVal::Unknown),
             ),
             _ => body,
         };
-        let marker = find_hook_marker(render_cfg, custom_label);
+        let mut marker = find_hook_marker(render_cfg, custom_label);
+        // A model's call keeps its row, and so its place in the render: the
+        // model is what runs there, after it.
+        if model.is_some() {
+            crate::ir::respan_cfg(&mut body, call_span);
+            if let Some((block_id, stmt_idx, _)) = &mut marker
+                && let Some(block) = render_cfg.blocks.get_mut(block_id)
+            {
+                let anchor = Expr::HookMarker(custom_label, crate::ir::expr::MarkerVal::Undefined);
+                block
+                    .stmts
+                    .insert(*stmt_idx, Stmt::ExprStmt(anchor, call_span));
+                *stmt_idx += 1;
+            }
+        }
         let bound_temp = marker.as_ref().and_then(|(_, _, v)| v.clone());
         if let Some((block_id, stmt_idx, bound_var)) = marker {
             let range = crate::ir::splice_callee_into_cfg(
@@ -2340,7 +2364,9 @@ fn expand_custom_hooks(
             // wrapper-mediated, chained to whatever region the call site
             // itself sat in.
             // (A bailed splice grafts nothing — nothing to record.)
-            if let Some(r) = range {
+            if let Some(r) = range
+                && model.is_none()
+            {
                 crate::engine::setters::InlineRegion::record(
                     &mut regions.render,
                     block_id,
@@ -2383,12 +2409,16 @@ fn expand_custom_hooks(
 
         // Provenance (ADR-019): the hook's body now lives inside this
         // component's CFG; spans in it point into the file it is written in.
-        origins.push(crate::engine::InlineOrigin {
-            name: name.clone(),
-            from: hook_ir.body_file().to_path_buf(),
-            kind: crate::engine::InlineKind::Hook,
-            bound: bound_temp,
-        });
+        // A model is no code of the program's: nothing in it has another
+        // place or other names than the call's.
+        if model.is_none() {
+            origins.push(crate::engine::InlineOrigin {
+                name: name.clone(),
+                from: hook_ir.body_file().to_path_buf(),
+                kind: crate::engine::InlineKind::Hook,
+                bound: bound_temp,
+            });
+        }
 
         // Provenance rows (ADR-023 step 1): the hook's own rows join the
         // component's table under the same label offset as its entries,
@@ -2399,6 +2429,8 @@ fn expand_custom_hooks(
             crate::ir::hooks::HookProvenance {
                 label: p.label + offset,
                 inlined: true,
+                internal: model.is_some(),
+                span: if model.is_some() { call_span } else { p.span },
                 ..p.clone()
             }
         }));
@@ -2411,16 +2443,24 @@ fn expand_custom_hooks(
         let inner = chain.enter(key);
         for h in &remapped {
             ancestry.insert(h.label(), inner.clone());
-            regions
-                .entry_files
-                .insert(h.label(), hook_ir.body_file().to_path_buf());
+            if model.is_none() {
+                regions
+                    .entry_files
+                    .insert(h.label(), hook_ir.body_file().to_path_buf());
+            }
         }
 
         // Replace the Custom entry with the hook's remapped sub-entries; an
         // `Either` call keeps it as its unseen side, after them.
+        // A model's call keeps its entry too, which hands no code anything.
         match &mut hooks[i] {
-            HookEntry::Custom { callee, .. } if *callee == HookCallee::Either => {
+            HookEntry::Custom { callee, args, .. }
+                if *callee == HookCallee::Either || model.is_some() =>
+            {
                 *callee = HookCallee::Unseen;
+                if model.is_some() {
+                    args.clear();
+                }
             }
             _ => {
                 hooks.remove(i);
@@ -2431,6 +2471,21 @@ fn expand_custom_hooks(
         }
         // Don't increment i re-examine position i (first inlined entry, may itself be Custom).
     }
+}
+
+/// The model of the hook the row `label` records, when React's own.
+fn react_model(
+    provenance: &[crate::ir::hooks::HookProvenance],
+    label: HookLabel,
+    name: &str,
+) -> Option<&'static crate::ir::hook_ir::HookIR> {
+    let row = provenance.iter().find(|p| p.label == label)?;
+    let package = match row.specifier.as_deref() {
+        _ if row.react => "react",
+        Some("react-dom") if row.file.is_none() => "react-dom",
+        _ => return None,
+    };
+    crate::registry::react_hooks::model(package, name)
 }
 
 /// `body`, or code the analysis does not see that hands back `unseen`: a

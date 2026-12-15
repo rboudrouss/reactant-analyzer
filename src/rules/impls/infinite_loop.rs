@@ -48,6 +48,10 @@ impl Rule for InfiniteLoop {
         Self::NAME
     }
 
+    fn reads_models(&self) -> bool {
+        true
+    }
+
     fn safe_check(&self, ctx: &RuleCtx) -> Option<crate::rules::SafeCheck> {
         let (result, component) = (ctx.program(), ctx.component());
         use crate::engine::HookKind;
@@ -394,6 +398,34 @@ fn check_multi_effect_cycles(
                             && w.written.change == Change::Must
                     })
             };
+            // An effect of a model of React's own hooks stores what the
+            // program hands it, which React renders again for only when
+            // `Object.is` finds it new: a cycle made of such writes alone is
+            // no loop unless a value is known to be a new reference.
+            let unproven_model_write = |e: &ChurnEdge| {
+                let owner = &result.components[&e.component];
+                let internal = |label| {
+                    owner
+                        .hook_provenance
+                        .iter()
+                        .any(|p| p.internal && p.label == label)
+                };
+                let Some(effect) = e.carrier.effect().filter(|&label| internal(label)) else {
+                    return false;
+                };
+                let mut writes = owner
+                    .slot_writers
+                    .iter()
+                    .filter(|w| w.span == e.write_span && w.region == WriterRegion::Effect(effect))
+                    .peekable();
+                writes.peek().is_some()
+                    && writes.all(|w| {
+                        internal(w.slot) && !w.written.value.is_unstable_reference_when_object()
+                    })
+            };
+            if cyc.iter().all(|e| unproven_model_write(e)) {
+                continue;
+            }
             // Why a length-1 cycle re-runs its own effect after every render.
             let always = e
                 .always

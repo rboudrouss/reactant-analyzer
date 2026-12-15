@@ -58,6 +58,10 @@ impl Rule for SetterInRender {
         Self::NAME
     }
 
+    fn reads_models(&self) -> bool {
+        true
+    }
+
     fn safe_check(&self, ctx: &RuleCtx) -> Option<crate::rules::SafeCheck> {
         let (result, component) = (ctx.program(), ctx.component());
         use crate::engine::HookKind;

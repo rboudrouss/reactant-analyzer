@@ -382,15 +382,14 @@ fn a_summarized_hook_keeps_its_row_without_an_analysis_limit() {
     assert!(limits.is_empty(), "{limits:?}");
 }
 
-// ── React's own unmodelled hooks are not "value-less" ────────────────────────
+// ── A React hook's unknown value is not "value-less" ─────────────────────────
 
-/// `useContext`, `useId`, `useOptimistic`… are React's, and the engine models
-/// none of them — `make_hook_entry` files them as `Custom` like any other
-/// unknown hook. Reading their result as `undefined` made it *provably stable*
-/// (`to_stability` joins `Stable` for `undef`) and silenced every
-/// stability-gated rule on a context value.
+/// `useContext` is filed as `Custom`, like a hook the analysis does not know.
+/// Reading its result as `undefined` made it *provably stable* (`to_stability`
+/// joins `Stable` for `undef`) and silenced every stability-gated rule on a
+/// context value.
 #[test]
-fn an_unmodelled_react_hook_return_is_not_provably_stable() {
+fn an_unknown_context_value_is_not_provably_stable() {
     use reactant::rules::StabilityVerdict;
 
     let src = r#"
@@ -412,14 +411,14 @@ fn an_unmodelled_react_hook_return_is_not_provably_stable() {
     assert_eq!(
         ctx.stability_verdict(&effect.declared_deps()[0]),
         StabilityVerdict::Unknown,
-        "a context value is not provably stable — the engine has no model for it"
+        "a context value nothing states is unknown"
     );
 }
 
-/// …and it stays an admitted analysis limit, since the engine really is blind
-/// to it. The soundness fix must not buy quiet by hiding the notice.
+/// …and it is no analysis limit: `useContext` calls nothing of the program's
+/// (#496).
 #[test]
-fn an_unmodelled_react_hook_still_reports_the_limit() {
+fn an_unknown_context_is_a_value_not_a_limit() {
     let src = r#"
         import { useContext } from "react";
         function C() {
@@ -428,12 +427,11 @@ fn an_unmodelled_react_hook_still_reports_the_limit() {
         }
     "#;
     let result = parse_and_analyze_with_config(src, Config::default());
-    assert!(
-        diags_for(&result, "C")
-            .iter()
-            .any(|d| d.rule == "analysis-limit"),
-        "the engine has no model for useContext and must say so"
-    );
+    let limits: Vec<_> = diags_for(&result, "C")
+        .into_iter()
+        .filter(|d| d.rule == "analysis-limit")
+        .collect();
+    assert!(limits.is_empty(), "{limits:?}");
 }
 
 /// An effect returns nothing, so it stays value-less — the category narrowed,

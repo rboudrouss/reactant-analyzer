@@ -32,6 +32,10 @@ pub struct HookProvenance {
     /// `false` = written in the component itself; `true` = reached through an
     /// inlined custom hook.
     pub inlined: bool,
+    /// A hook call of React's own, inside the model of one of its hooks
+    /// ([`crate::registry::react_hooks`]): it runs, but the program did not
+    /// write it, so no rule about the program's hooks reads it.
+    pub internal: bool,
     /// Call-site span, pointing into the file the row was lowered from (for
     /// an inlined row, the custom hook's own file — ADR-024 renders the
     /// origin). Provenance-anchored findings need it because the row's label

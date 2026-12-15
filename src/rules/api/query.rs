@@ -410,6 +410,15 @@ impl<'a> RuleCtx<'a> {
         self.cache.get()
     }
 
+    /// Whether the hook `label` is one a model of React's own hooks calls
+    /// ([`crate::ir::hooks::HookProvenance::internal`]).
+    pub(crate) fn is_modelled_internal(&self, label: HookLabel) -> bool {
+        self.comp
+            .hook_provenance
+            .iter()
+            .any(|p| p.internal && p.label == label)
+    }
+
     /// The component this ctx is anchored on — its **identity**, which is
     /// what a comparison or a table lookup wants.
     pub fn component(&self) -> ComponentId {

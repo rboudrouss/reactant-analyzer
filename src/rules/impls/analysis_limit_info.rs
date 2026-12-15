@@ -33,6 +33,10 @@ impl Rule for AnalysisLimitInfo {
         Self::NAME
     }
 
+    fn reads_models(&self) -> bool {
+        true
+    }
+
     fn check(&self, ctx: &RuleCtx) -> Vec<Diagnostic> {
         let (result, component) = (ctx.program(), ctx.component());
         let mut diags = vec![];
@@ -138,6 +142,27 @@ impl Rule for AnalysisLimitInfo {
                 )
                 .with_label(call.label);
                 if let Some(span) = call.span {
+                    d = d.with_range(span);
+                }
+                diags.push(d);
+            }
+        }
+
+        // What the model of `useSyncExternalStore` cannot state: the store
+        // is the program's own code.
+        if let Some(comp_result) = result.components.get(&component) {
+            for row in &comp_result.hook_provenance {
+                if !(row.react && row.origin_hook == "useSyncExternalStore") {
+                    continue;
+                }
+                let mut d = Diagnostic::info(
+                    "analysis-limit",
+                    "what the program writes into the store `useSyncExternalStore` \
+                     reads is not followed, nor is it proven that `getSnapshot` hands \
+                     back one value until the store changes (FN possible)",
+                )
+                .with_label(row.label);
+                if let Some(span) = row.span {
                     d = d.with_range(span);
                 }
                 diags.push(d);
