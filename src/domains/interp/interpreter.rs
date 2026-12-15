@@ -782,7 +782,10 @@ fn run_accessor<T: Transfer>(
 ) -> bool {
     // Past the inlining budget the body is listed, not run.
     let mut ran = match depth >= MAX_INLINE_DEPTH {
-        true => Ran::listing(),
+        true => {
+            note_capped(ctx);
+            Ran::listing()
+        }
         false => Ran::default(),
     };
     let returned = exec_heap_fns(
@@ -944,7 +947,10 @@ fn run_conversion<T: Transfer>(
             // Past the inlining budget the methods are listed, not run, and
             // one that reads its receiver runs later with `this` unknown.
             let mut ran = match depth >= MAX_INLINE_DEPTH {
-                true => Ran::listing(),
+                true => {
+                    note_capped(ctx);
+                    Ran::listing()
+                }
                 false => Ran::default(),
             };
             exec_heap_fns(
@@ -1862,6 +1868,32 @@ fn write_one_slot<T: Transfer>(
     next
 }
 
+/// Record that the walk of this component left a body out at the depth cap.
+fn note_capped<D: AbstractDomain>(ctx: &mut AnalysisCtx<D>) {
+    if let Some(inter) = ctx.inter {
+        inter
+            .stats
+            .borrow_mut()
+            .callback_depth_capped
+            .insert(inter.component);
+    }
+}
+
+/// A call of a setter handed values that run nothing: a slot write, which
+/// lands past the depth cap too, and no body to leave out.
+fn plain_setter_call<D: AbstractDomain>(expr: &Expr, env: &AbstractEnv<D>) -> bool {
+    fn plain(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(_) | Expr::Var(_) | Expr::StateVal(_) | Expr::SummaryVal(_) => true,
+            Expr::BinOp { lhs, rhs, .. } => plain(lhs) && plain(rhs),
+            Expr::UnaryOp { arg, .. } => plain(arg),
+            _ => false,
+        }
+    }
+    matches!(expr, Expr::Call { fn_, args, .. }
+        if classify_callee(fn_, env, || false) == TriggerClass::Setter && args.iter().all(plain))
+}
+
 /// Per-expression effect walk: every call in `expr` runs its effects — the
 /// closure arguments of in-cycle calls (`.then`, timers, sync HOFs) and of
 /// local functions execute, and a call through a setter writes its slot
@@ -1889,12 +1921,11 @@ fn exec_callbacks_depth<T: Transfer>(
     depth: usize,
 ) -> Option<EnvVal<T::Domain>> {
     let capped = depth >= MAX_INLINE_DEPTH;
-    if capped && let Some(inter) = ctx.inter {
-        inter
-            .stats
-            .borrow_mut()
-            .callback_depth_capped
-            .insert(inter.component);
+    if capped
+        && matches!(expr, Expr::Call { .. } | Expr::New { .. })
+        && !plain_setter_call(expr, env)
+    {
+        note_capped(ctx);
     }
     match expr {
         Expr::Call { id, fn_, args } => {

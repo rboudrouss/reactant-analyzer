@@ -490,6 +490,8 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A setter called at the inlining depth cap was reported as a limit (`callback inlining reached
+  the depth cap`), though nothing is left out there (#496).
 - A function declaration was bound where its statement stands, not from the start of its scope: a
   call, a deps entry or a handler naming it earlier found nothing, and one written after a `return`
   was never bound at all (`bump(); return <i />; function bump() { setN(n + 1) }`), so their
