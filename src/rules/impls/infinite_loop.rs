@@ -786,6 +786,15 @@ fn unproven(
                  stores"
             ),
         ),
+        Some(Obstacle::Deferred) => (
+            "deferred",
+            format!(
+                "`{}` defers a value that may be a new object at each render \
+                 (`useDeferredValue`), so React renders it again after the write of {to}{at}, \
+                 even when {to} keeps its value",
+                result.display_name(e.to.0)
+            ),
+        ),
         None => match e.why.reruns {
             Trigger::Mount => (
                 "mount",
@@ -842,6 +851,7 @@ fn unproven_step(steps: &[crate::rules::CycleStep], cross_component: bool) -> St
         "store",
         "later",
         "mount",
+        "deferred",
         "moved",
         "unmounted",
         "value",

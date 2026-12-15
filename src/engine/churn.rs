@@ -219,6 +219,9 @@ pub enum Obstacle {
     Fresh,
     /// It may store a new value, and no guard of it is proven to stop it.
     Value,
+    /// Its component defers a value that may be new at each render: React
+    /// renders it again whether or not the write changes the slot (#558).
+    Deferred,
 }
 
 /// What re-runs to carry an edge: an effect, or the render of the edge's
@@ -2012,6 +2015,67 @@ fn build_edges(
                     push(x, EdgeStrength::May, false, None, Trigger::Read);
                 }
             }
+        }
+    }
+
+    // A component that defers a value that may be new at each render
+    // (`useDeferredValue({ … })`): the render React starts for a write of
+    // one of its slots schedules the deferred one, which commits, though the
+    // write stored what the slot held (#558, updateDeferredValueImpl l.9228
+    // of react-dom 19.3.1). Only a write React drops before any render, of a
+    // component whose state never moved, starts none, and only a guard stops
+    // the others. The commit re-runs the effects that run after every render
+    // and those a prop re-runs; a dep on a slot did not move.
+    let deferring: HashSet<ComponentId> = result
+        .components
+        .iter()
+        .filter(|(c, r)| {
+            r.deferred
+                .iter()
+                .any(|v| ctxs[c].exit.lookup(v).may_be_new_reference())
+        })
+        .map(|(&c, _)| c)
+        .collect();
+    let moving: HashSet<ComponentId> = result
+        .components
+        .iter()
+        .flat_map(|(&c, r)| r.slot_writers.iter().map(move |w| node_of(c, w)))
+        .filter(|slot| !keeps.contains(slot))
+        .map(|slot| slot.0)
+        .collect();
+    for f in &facts {
+        for w in &f.writes {
+            let node = node_of(f.comp, w);
+            let stops = all_sites
+                .iter()
+                .zip(&convergent)
+                .any(|(s, &c)| c && std::ptr::eq(s.row, *w));
+            if stops || !deferring.contains(&node.0) || !moving.contains(&node.0) {
+                continue;
+            }
+            let reruns = match &f.always {
+                Some(_) => Trigger::EveryRender,
+                None if f.props || !f.providers.is_empty() => Trigger::Props,
+                None => continue,
+            };
+            insert_edge(
+                &mut best,
+                ChurnEdge {
+                    from: node,
+                    to: node,
+                    strength: EdgeStrength::May,
+                    component: f.comp,
+                    carrier: Carrier::Effect(f.effect_label),
+                    write_span: w.span,
+                    always: f.always.clone(),
+                    self_slot: false,
+                    stepping: false,
+                    why: EdgeWhy {
+                        reruns,
+                        write: Some(Obstacle::Deferred),
+                    },
+                },
+            );
         }
     }
 
