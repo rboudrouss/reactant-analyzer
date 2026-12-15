@@ -217,6 +217,7 @@ pub fn collect_module_facts(
     // scope knows ([`crate::engine::ModuleScope`]).
     let packages = package_imports(program, file, resolver);
     let package_imports = package_bindings(program, file, resolver);
+    let package_re_exports = package_re_exports(program, file, resolver);
     let package_aliases = package_aliases(program, &packages);
     let own: Vec<String> = packages.iter().chain(&package_aliases).cloned().collect();
     let roots: Vec<String> = own
@@ -244,6 +245,7 @@ pub fn collect_module_facts(
         compiled_entries,
         re_exports,
         value_refs: value_refs(program, file, resolver),
+        reads: definition_reads_all(program, file, resolver),
         accessors: accessor_names(program),
         bindings: super::top_level_binding_names(program),
         member_install,
@@ -251,6 +253,7 @@ pub fn collect_module_facts(
         imported,
         packages,
         package_imports,
+        package_re_exports,
         package_aliases,
         globals_shadowed: globals_shadowed(program),
     }
@@ -1045,6 +1048,44 @@ pub(crate) fn package_bindings(
     out
 }
 
+/// The names `program` re-exports straight from a specifier `resolver` maps
+/// to no file: `(specifier, the name the package exports it under)`, `*`
+/// for `export *` and `export * as ns` (#296).
+pub(crate) fn package_re_exports(
+    program: &Program,
+    file: &Path,
+    resolver: &dyn ImportResolver,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let unresolved = |s: &str| resolver.resolve(file, s).is_none();
+    for stmt in &program.body {
+        match stmt {
+            Statement::ExportNamedDeclaration(decl)
+                if decl.export_kind == ImportOrExportKind::Value =>
+            {
+                let Some(source) = decl.source.as_ref().filter(|s| unresolved(&s.value)) else {
+                    continue;
+                };
+                for spec in &decl.specifiers {
+                    if spec.export_kind == ImportOrExportKind::Value {
+                        out.push((source.value.to_string(), spec.local.name().to_string()));
+                    }
+                }
+            }
+            Statement::ExportAllDeclaration(decl)
+                if decl.export_kind == ImportOrExportKind::Value
+                    && unresolved(&decl.source.value) =>
+            {
+                out.push((decl.source.value.to_string(), "*".to_string()));
+            }
+            _ => {}
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The member names `program` defines an accessor of, anywhere in it (#334):
 /// a `get` or `set` of an object literal or a class, static or not; a
 /// descriptor `Object.defineProperty`, `Reflect.defineProperty`,
@@ -1497,9 +1538,37 @@ impl<'a> Visit<'a> for AccessorScan {
 /// outside a JSX element's tag, an `export` clause and a type, resolved to
 /// this file's own top-level name or through an import; a default or
 /// namespace import, and a dynamic `import()` of a file, stand for any
-/// definition of that file. A name bound nowhere at the top level and
+/// definition of that file; a direct `eval` reads every top-level name and
+/// import of the module. A name bound nowhere at the top level and
 /// imported from no analyzed file names no definition of the program.
 fn value_refs(program: &Program, file: &Path, resolver: &dyn ImportResolver) -> Vec<ValueRef> {
+    definition_reads(program, file, resolver, Reads::Values)
+}
+
+/// Every read of a definition in `program`, once per occurrence: a call
+/// naming it, an element's tag, an alias, a member, an argument (#296).
+fn definition_reads_all(
+    program: &Program,
+    file: &Path,
+    resolver: &dyn ImportResolver,
+) -> Vec<ValueRef> {
+    definition_reads(program, file, resolver, Reads::Every)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reads {
+    /// The definitions read but as an element's tag ([`value_refs`]).
+    Values,
+    /// Every read, each occurrence ([`definition_reads_all`]).
+    Every,
+}
+
+fn definition_reads(
+    program: &Program,
+    file: &Path,
+    resolver: &dyn ImportResolver,
+    reads: Reads,
+) -> Vec<ValueRef> {
     let mut bindings: HashMap<String, ValueRef> = HashMap::new();
     for name in super::top_level_binding_names(program) {
         bindings.insert(name.clone(), ValueRef::Named(file.to_path_buf(), name));
@@ -1517,9 +1586,13 @@ fn value_refs(program: &Program, file: &Path, resolver: &dyn ImportResolver) -> 
                     s.local.name.to_string(),
                     ValueRef::Named(from.clone(), s.imported.name().to_string()),
                 ),
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                    (s.local.name.to_string(), ValueRef::File(from.clone()))
-                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (
+                    s.local.name.to_string(),
+                    match reads {
+                        Reads::Values => ValueRef::File(from.clone()),
+                        Reads::Every => ValueRef::Named(from.clone(), "default".to_string()),
+                    },
+                ),
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
                     (s.local.name.to_string(), ValueRef::File(from.clone()))
                 }
@@ -1531,11 +1604,15 @@ fn value_refs(program: &Program, file: &Path, resolver: &dyn ImportResolver) -> 
         bindings: &bindings,
         file,
         resolver,
-        found: HashSet::new(),
+        reads,
+        found: Vec::new(),
     };
     scan.visit_program(program);
-    let mut found: Vec<ValueRef> = scan.found.into_iter().collect();
-    found.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    let mut found = scan.found;
+    found.sort_by_cached_key(|r| format!("{r:?}"));
+    if reads == Reads::Values {
+        found.dedup();
+    }
     found
 }
 
@@ -1543,20 +1620,21 @@ struct ValueScan<'r> {
     bindings: &'r HashMap<String, ValueRef>,
     file: &'r Path,
     resolver: &'r dyn ImportResolver,
-    found: HashSet<ValueRef>,
+    reads: Reads,
+    found: Vec<ValueRef>,
 }
 
 impl<'a> Visit<'a> for ValueScan<'_> {
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         if let Some(r) = self.bindings.get(it.name.as_str()) {
-            self.found.insert(r.clone());
+            self.found.push(r.clone());
         }
     }
 
     // `<C/>`: the element tree places it. A member tag (`<parts.C/>`) reads
     // its object.
     fn visit_jsx_element_name(&mut self, it: &JSXElementName<'a>) {
-        if !matches!(it, JSXElementName::IdentifierReference(_)) {
+        if self.reads == Reads::Every || !matches!(it, JSXElementName::IdentifierReference(_)) {
             walk::walk_jsx_element_name(self, it);
         }
     }
@@ -1574,15 +1652,49 @@ impl<'a> Visit<'a> for ValueScan<'_> {
         if let Expression::StringLiteral(s) = &it.source
             && let Some(from) = self.resolver.resolve(self.file, s.value.as_str())
         {
-            self.found.insert(ValueRef::File(from));
+            self.found.push(ValueRef::File(from));
         }
         walk::walk_import_expression(self, it);
+    }
+
+    // `export * as ns from "./x"` and `require("./x")` hand on the whole of
+    // `x`, as a namespace import does.
+    fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
+        if self.reads == Reads::Every
+            && it.exported.is_some()
+            && let Some(from) = self.resolver.resolve(self.file, it.source.value.as_str())
+        {
+            self.found.push(ValueRef::File(from));
+        }
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if is_direct_eval(it, self.bindings) {
+            self.found.extend(self.bindings.values().cloned());
+        }
+        if self.reads == Reads::Every
+            && matches!(&it.callee, Expression::Identifier(id) if id.name == "require")
+            && let Some(Argument::StringLiteral(s)) = it.arguments.first()
+            && let Some(from) = self.resolver.resolve(self.file, s.value.as_str())
+        {
+            self.found.push(ValueRef::File(from));
+        }
+        walk::walk_call_expression(self, it);
     }
 
     // Types are erased before anything runs.
     fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
     fn visit_ts_type_annotation(&mut self, _it: &TSTypeAnnotation<'a>) {}
     fn visit_ts_type_parameter_instantiation(&mut self, _it: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// A direct `eval(…)` runs code that may read any binding visible where it
+/// stands, the module's own and its imports (#501): a callee that is the
+/// global `eval`, called without `?.`.
+fn is_direct_eval(call: &CallExpression, bindings: &HashMap<String, ValueRef>) -> bool {
+    !call.optional
+        && matches!(call.callee.get_inner_expression(), Expression::Identifier(id)
+            if id.name == "eval" && !bindings.contains_key("eval"))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -2209,5 +2321,113 @@ mod tests {
             ]
         );
         assert_eq!(f.packages, vec!["S", "m", "useSWR"]);
+    }
+
+    /// A re-export straight from a package keeps the specifier and the name
+    /// the package exports it under; one from a file of the program is not
+    /// a package's (#296).
+    #[test]
+    fn a_package_re_export_keeps_its_specifier_and_exported_name() {
+        let f = facts_of(
+            "export { SWRConfig as Config, type Key } from \"swr\";\n\
+             export * from \"@tanstack/react-query\";\n\
+             export { x } from \"./x\";",
+        );
+        let own = |s: &str, n: &str| (s.to_string(), n.to_string());
+        assert_eq!(
+            f.package_re_exports,
+            vec![own("@tanstack/react-query", "*"), own("swr", "SWRConfig")]
+        );
+        assert!(f.package_imports.is_empty());
+    }
+
+    /// Every read of a definition counts, once per occurrence, whatever its
+    /// position; an export clause and a type read nothing (#296).
+    #[test]
+    fn every_read_of_a_definition_counts_once_per_occurrence() {
+        let named = |file: &str, name: &str| ValueRef::Named(PathBuf::from(file), name.to_string());
+        let reads = |src: &str| -> usize {
+            let own = named("/root/a.tsx", "useH");
+            facts_of(&format!("function useH(o?: boolean) {{}}\n{src}"))
+                .reads
+                .iter()
+                .filter(|r| **r == own)
+                .count()
+        };
+        for (src, n) in [
+            ("useH(); useH(true);", 2),
+            ("const useAlias = useH; useAlias(true);", 1),
+            ("useH.call(null, true);", 1),
+            ("const b = useH.bind(null, true);", 1),
+            ("const table = { h: useH }; table.h(true);", 1),
+            ("take(useH);", 1),
+            ("const C = () => { const useI = () => useH(); };", 1),
+            ("useH`x`;", 1),
+            ("(useH as any)(true);", 1),
+            ("new useH(true);", 1),
+            ("export { useH, useH as useB };", 0),
+            ("export default useH;", 0),
+            ("const x: typeof useH = null;", 0),
+        ] {
+            assert_eq!(reads(src), n, "{src}");
+        }
+        let file = |src: &str| facts_of(src).reads;
+        assert_eq!(
+            file("import { g } from \"./g\";\ng(); g();"),
+            vec![named("/root/g.tsx", "g"); 2]
+        );
+        assert_eq!(
+            file("function Comp() {}\nconst el = <Comp />;"),
+            vec![named("/root/a.tsx", "Comp")]
+        );
+        assert_eq!(
+            file("import H from \"./h\";\nH();"),
+            vec![named("/root/h.tsx", "default")]
+        );
+        let h = vec![ValueRef::File(PathBuf::from("/root/h.tsx"))];
+        assert_eq!(file("import * as H from \"./h\";\nH.useH();"), h);
+        assert_eq!(file("const m = import(\"./h\");"), h);
+        assert_eq!(file("const m = require(\"./h\");"), h);
+        assert_eq!(file("export * as ns from \"./h\";"), h);
+        assert!(file("export * from \"./h\";").is_empty());
+    }
+
+    /// A direct `eval` may read any binding visible where it stands: every
+    /// top-level name and import of the module is read there, in a nested
+    /// function or a class member too; an indirect one reads none (#501).
+    #[test]
+    fn a_direct_eval_reads_every_binding_of_the_module() {
+        let named = |file: &str, name: &str| ValueRef::Named(PathBuf::from(file), name.to_string());
+        let reads = |src: &str| -> usize {
+            let own = named("/root/a.tsx", "useH");
+            facts_of(&format!("function useH(o?: boolean) {{}}\n{src}"))
+                .reads
+                .iter()
+                .filter(|r| **r == own)
+                .count()
+        };
+        for (src, n) in [
+            ("const b = eval(\"useH\")(true);", 1),
+            ("eval(\"x\");", 1),
+            ("function f() { return () => eval(\"x\"); }", 1),
+            ("class K { m() { eval(\"x\"); } }", 1),
+            ("(eval)(\"x\");", 1),
+            ("eval?.(\"x\");", 0),
+            ("(0, eval)(\"x\");", 0),
+            ("window.eval(\"x\");", 0),
+            ("const eval = (s: string) => s;\neval(\"x\");", 0),
+            ("({ useH: 1 }).useH; useH: for (;;) break useH;", 0),
+        ] {
+            assert_eq!(reads(src), n, "{src}");
+        }
+        let f = facts_of("import { g } from \"./g\";\nimport * as ns from \"./h\";\neval(\"g\");");
+        assert_eq!(
+            f.reads,
+            vec![
+                ValueRef::File(PathBuf::from("/root/h.tsx")),
+                named("/root/g.tsx", "g")
+            ]
+        );
+        assert_eq!(f.value_refs, f.reads);
     }
 }

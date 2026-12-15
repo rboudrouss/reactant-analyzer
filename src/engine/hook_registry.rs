@@ -1,6 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ir::module::ReExportGraph;
+use crate::ir::component::ComponentIR;
+use crate::ir::hooks::{HookCallee, HookEntry};
+use crate::ir::module::{ModuleTable, ReExportGraph, ValueRef};
 use crate::ir::{hook_ir::HookIR, types::Symbol};
 use crate::registry::{ByName, KeyedRegistry};
 
@@ -16,6 +19,9 @@ pub struct HookRegistry {
     /// The program's re-exports: how an import of a barrel reaches the file
     /// that defines the hook.
     re_exports: ReExportGraph,
+    /// The hooks every read of which is a call the expansion splices
+    /// ([`Self::with_spliced_calls`]).
+    spliced_only: HashSet<HookKey>,
 }
 
 impl HookRegistry {
@@ -31,6 +37,7 @@ impl HookRegistry {
                     .map(|h| ((h.file.clone(), h.name.clone()), h)),
             ),
             re_exports: ReExportGraph::default(),
+            spliced_only: HashSet::new(),
         }
     }
 
@@ -38,6 +45,110 @@ impl HookRegistry {
     pub fn with_re_exports(mut self, re_exports: ReExportGraph) -> Self {
         self.re_exports = re_exports;
         self
+    }
+
+    /// Settle the hooks the program calls only by calls the expansion
+    /// splices (#296): as many reads of the hook in `table` as calls of it,
+    /// resolved as [`Self::resolve_call`] resolves them, in `components` and
+    /// in hooks themselves so called, the recursion guard's cycles aside.
+    /// Any other read — an alias, a member, an argument, a call in a body no
+    /// expansion runs, a whole-file import — may be a call with arguments no
+    /// splice sees.
+    pub fn with_spliced_calls(mut self, table: &ModuleTable, components: &[ComponentIR]) -> Self {
+        let hook_named = |f: &Path, n: &str| self.hooks.contains(&(f.to_path_buf(), n.to_string()));
+        let mut reads: HashMap<HookKey, usize> = HashMap::new();
+        let mut whole: Vec<PathBuf> = Vec::new();
+        for path in table.paths() {
+            for r in table.facts(path).map_or(&[][..], |f| &f.reads) {
+                match r {
+                    ValueRef::Named(file, name) => {
+                        if let Some(key) = self.re_exports.origin(file, name, &hook_named) {
+                            *reads.entry(key).or_default() += 1;
+                        }
+                    }
+                    ValueRef::File(file) => whole.push(file.clone()),
+                }
+            }
+        }
+        let mut whole_files: HashSet<PathBuf> = HashSet::new();
+        while let Some(file) = whole.pop() {
+            if whole_files.insert(file.clone())
+                && let Some(re) = table.facts(&file).map(|f| &f.re_exports)
+            {
+                whole.extend(re.named.iter().map(|(_, f, _)| f.clone()));
+                whole.extend(re.star.iter().cloned());
+                whole.extend(re.own_default.iter().map(|(f, _)| f.clone()));
+            }
+        }
+
+        let hook_keys: HashSet<HookKey> = self.hooks.all_keys().into_iter().collect();
+        let mut holders: Vec<(Option<HookKey>, &[HookEntry])> = components
+            .iter()
+            .filter(|c| !hook_keys.contains(&(c.file.clone(), c.name.clone())))
+            .map(|c| (None, &c.hooks[..]))
+            .collect();
+        holders.extend(
+            hook_keys
+                .iter()
+                .filter_map(|k| self.hooks.get(k).map(|h| (Some(k.clone()), &h.hooks[..]))),
+        );
+        let mut calls: Vec<(Option<HookKey>, HookKey)> = Vec::new();
+        for (holder, entries) in holders {
+            for entry in entries {
+                if let HookEntry::Custom {
+                    name,
+                    callee,
+                    import_source,
+                    resolved_file,
+                    ..
+                } = entry
+                    && *callee != HookCallee::Unseen
+                    && let Some(to) = self.resolve_call(
+                        name,
+                        *callee,
+                        import_source.as_deref(),
+                        resolved_file.as_deref(),
+                    )
+                {
+                    calls.push((holder.clone(), (to.file.clone(), to.name.clone())));
+                }
+            }
+        }
+
+        let mut open: HashSet<HookKey> = hook_keys
+            .iter()
+            .filter(|k| whole_files.contains(&k.0) || on_cycle(k, &calls))
+            .cloned()
+            .collect();
+        loop {
+            let mut spliced: HashMap<&HookKey, usize> = HashMap::new();
+            for (holder, to) in &calls {
+                if holder.as_ref().is_none_or(|h| !open.contains(h)) {
+                    *spliced.entry(to).or_default() += 1;
+                }
+            }
+            let newly: Vec<HookKey> = hook_keys
+                .iter()
+                .filter(|k| !open.contains(*k))
+                .filter(|k| {
+                    spliced.get(k).copied().unwrap_or(0) != reads.get(*k).copied().unwrap_or(0)
+                })
+                .cloned()
+                .collect();
+            if newly.is_empty() {
+                break;
+            }
+            open.extend(newly);
+        }
+        self.spliced_only = hook_keys.difference(&open).cloned().collect();
+        self
+    }
+
+    /// Every call of `hook` in the program is one the expansion splices: an
+    /// argument a call omits is `undefined` there and nowhere else (#296).
+    pub fn spliced_only(&self, hook: &HookIR) -> bool {
+        self.spliced_only
+            .contains(&(hook.file.clone(), hook.name.clone()))
     }
 
     /// Primary lookup: by `(file, name)`.
@@ -99,6 +210,24 @@ impl HookRegistry {
     pub fn all_names(&self) -> Vec<Symbol> {
         self.hooks.all_names()
     }
+}
+
+/// `key` reaches itself through the calls hooks make: the recursion guard
+/// leaves the inner call unspliced.
+fn on_cycle(key: &HookKey, calls: &[(Option<HookKey>, HookKey)]) -> bool {
+    let mut seen: HashSet<&HookKey> = HashSet::new();
+    let mut stack = vec![key];
+    while let Some(at) = stack.pop() {
+        for (_, to) in calls.iter().filter(|(h, _)| h.as_ref() == Some(at)) {
+            if to == key {
+                return true;
+            }
+            if seen.insert(to) {
+                stack.push(to);
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

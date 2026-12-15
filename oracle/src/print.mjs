@@ -54,6 +54,10 @@ function printHelper(h, exported) {
       return `${ex}function ${h.name}(init) {\n  const [v, setV] = useState(init);\n  return [v, setV];\n}`;
     case "yielder":
       return `${ex}function* ${h.name}(f) {\n  yield f;\n}`;
+    case "kick": {
+      const next = h.capped ? "Math.min(c + 1, 3)" : "c + 1";
+      return `${ex}function ${h.name}(on?) {\n  const [k, setK] = useState(0);\n  useEffect(() => {\n    if (on) setK((c) => ${next});\n  });\n  return k;\n}`;
+    }
     default:
       throw new Error(`print: helper ${h.kind}`);
   }
@@ -87,6 +91,18 @@ function item(it) {
       return `const ${it.name} = useCallback((${it.param}) => ${block(it.body, 0)}, ${deps(it.deps)});`;
     case "alias":
       return `const ${it.name} = ${it.of};`;
+    case "kick": {
+      const [h, on] = [it.hook, expr(it.on)];
+      const routed = {
+        alias: `const ${h}Alias = ${h};\n${h}Alias(${on});`,
+        call: `${h}.call(null, ${on});`,
+        apply: `${h}.apply(null, [${on}]);`,
+        bind: `const ${h}Bound = ${h}.bind(null, ${on});\n${h}Bound();`,
+        table: `const ${h}Table = { k: ${h} };\n${h}Table.k(${on});`,
+        local: `const ${h}Local = (on) => ${h}(on);\n${h}Local(${on});`,
+      }[it.route];
+      return `${h}();\n${routed}`;
+    }
     case "local":
       return `const ${it.name} = ${expr(it.value)};`;
     case "effect": {

@@ -733,10 +733,11 @@ pub enum SummaryValue {
         id: ExprId,
         members: Arc<Vec<(Symbol, SummaryValue)>>,
     },
-    /// ⊤ that moves only on an event the automatic re-render loop cannot
-    /// raise: navigation, for a router hook's `searchParams`, `params`,
-    /// `pathname` or `location` (#161). The convergence proof reads the
-    /// value as holding still across the loop.
+    /// ⊤ that moves only when the store is written (ADR-046): a navigation,
+    /// for a router hook's `searchParams`, `params`, `pathname` or
+    /// `location` (#161); a write of a cache library's store, for SWR's or
+    /// TanStack Query's `data` (#296). The convergence proof reads a whole
+    /// held result as holding still across the loop.
     Held,
     /// A function whose call writes the store (ADR-046) — a navigation:
     /// `useNavigate()`'s result, the `push`/`replace` of a router object, the

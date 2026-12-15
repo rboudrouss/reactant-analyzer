@@ -28,6 +28,7 @@ use super::{
     function_registry::FunctionRegistry,
     hook_registry::HookRegistry,
     module_scope::SplicedNames,
+    options::{OptionNames, OptionScope, carries, options_may_carry},
     program_result::{AnalysisStats, ComponentCallGraph, ProgramAnalysisResult},
     root_detector::RootStrategy,
 };
@@ -340,6 +341,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         &mut splice_salt,
         &mut spliced,
         &mut reads_store,
+        &comp_file,
+        &program.modules,
     );
 
     // Every `new` of a class a module of the program defines runs its
@@ -668,7 +671,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
             Some((h.label(), program.contexts.cell(id)?))
         })
         .collect();
-    let (module_names, package_names, store_exports) = {
+    let (module_names, package_names, store_exports, identity_exports) = {
         let spliced = inline_regions
             .render
             .iter()
@@ -692,6 +695,12 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 Some((local.clone(), Expr::SummaryVal(value.clone())))
             })
             .collect();
+        let identity_exports: std::collections::HashSet<Var> = program
+            .modules
+            .package_imports(files.clone())
+            .filter(|(_, package, name)| config.summary_registry.returns_argument(package, name))
+            .map(|(local, _, _)| local.clone())
+            .collect();
         let packages = program.modules.packages(files, &declared);
         // A free name a splice renamed is the binding of its body's file
         // (#354).
@@ -700,7 +709,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 names.entry(name).or_default().push(anchor);
             }
         }
-        (names, packages, store_exports)
+        (names, packages, store_exports, identity_exports)
     };
     let query = FixpointCtx {
         callbacks: &callback_bodies,
@@ -1215,6 +1224,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
         hook_provenance,
         reads_store,
         store_exports,
+        identity_exports,
         slot_writers: Vec::new(),
         slot_seeds: Vec::new(),
         registrations: Vec::new(),
@@ -2098,6 +2108,8 @@ fn expand_custom_hooks(
     salt: &mut SpliceIds,
     names: &mut SplicedNames,
     reads_store: &mut bool,
+    comp_file: &std::path::Path,
+    modules: &crate::engine::ModuleScope,
 ) {
     let Some(reg) = hook_registry else {
         return;
@@ -2155,6 +2167,33 @@ fn expand_custom_hooks(
             // render_cfg binding so the fixpoint sees the right abstraction.
             if let Some(summary) = config.summary_registry.get(&name, import_source.as_deref()) {
                 *reads_store |= summary.reads_store();
+                // A held member holds at a call whose options cannot
+                // compute it anew at a render, in a program that does not
+                // configure the library (#296); written in the file it is
+                // spliced from, the call names that file's functions.
+                let voidable = (summary.unholding_options().is_some()
+                    || summary.configured_by().is_some())
+                    && summary
+                        .members()
+                        .iter()
+                        .any(|(_, v)| *v == SummaryValue::Held);
+                let holds = !voidable || {
+                    let scope = OptionScope::of_hook_call(render_cfg, hooks, Some(i));
+                    let file = regions
+                        .entry_files
+                        .get(&custom_label)
+                        .map_or(comp_file, |f| f.as_path());
+                    let reader = OptionReader {
+                        config,
+                        modules,
+                        file,
+                    };
+                    summary.unholding_options().is_none_or(|u| {
+                        !options_may_carry(&call_args, u.from, u.keys, &scope, &reader)
+                    }) && summary
+                        .configured_by()
+                        .is_none_or(|(package, export)| !modules.reaches_export(package, export))
+                };
                 // A per-member contract needs an allocation site of its own —
                 // one per call, so two `useForm()`s are two objects. Drawn
                 // from the component's splice cursor, the same supply a graft
@@ -2172,6 +2211,7 @@ fn expand_custom_hooks(
                             summary
                                 .members()
                                 .iter()
+                                .filter(|(_, v)| holds || *v != SummaryValue::Held)
                                 .map(|(k, v)| ((*k).to_string(), v.clone()))
                                 .collect(),
                         ),
@@ -2333,6 +2373,7 @@ fn expand_custom_hooks(
                     args: &call_args,
                     bound_var: bound_var.as_ref(),
                     rename: &rename,
+                    every_call_spliced: reg.spliced_only(hook_ir),
                 },
             );
             // Provenance region (ADR-027 §4): the hook's render-level
@@ -2430,6 +2471,58 @@ fn expand_custom_hooks(
             hooks.insert(i + j, h);
         }
         // Don't increment i re-examine position i (first inlined entry, may itself be Custom).
+    }
+}
+
+/// What the options of a library hook call written in `file` may hold, as
+/// far as the program says (#296): a free name is a function of the program
+/// when the registry resolves it from `file`; a call of one returns what its
+/// body returns, read in its own file; a call of a package's identity
+/// helper (`queryOptions`) returns its argument.
+struct OptionReader<'a> {
+    config: &'a Config,
+    modules: &'a crate::engine::ModuleScope,
+    file: &'a std::path::Path,
+}
+
+impl OptionNames for OptionReader<'_> {
+    fn function(&self, v: &str) -> bool {
+        self.config
+            .function_registry
+            .resolve(self.file, v)
+            .is_some()
+    }
+
+    fn call<'x>(
+        &self,
+        v: &str,
+        args: &'x [Expr],
+        keys: &[&str],
+        scope: &OptionScope<'x>,
+        depth: usize,
+    ) -> Option<bool> {
+        if let Some(f) = self.config.function_registry.resolve(self.file, v) {
+            let own = OptionScope::of(&f.body_cfg);
+            let inner = OptionReader {
+                file: &f.file,
+                ..*self
+            };
+            return Some(f.body_cfg.blocks.values().any(|b| match &b.term {
+                Terminator::Return(e, _) => carries(e, keys, &own, &inner, depth),
+                _ => false,
+            }));
+        }
+        let (_, package, name) = self
+            .modules
+            .package_imports([self.file])
+            .find(|(local, _, _)| local == v)?;
+        self.config
+            .summary_registry
+            .returns_argument(package, name)
+            .then(|| {
+                args.first()
+                    .is_none_or(|a| carries(a, keys, scope, self, depth))
+            })
     }
 }
 
@@ -3672,6 +3765,7 @@ fn splice_one_call(
             args: &call_args,
             bound_var: bound_var.as_ref(),
             rename: &rename,
+            every_call_spliced: false,
         },
     )?;
     names.record(&utility.file, &rename, &own);

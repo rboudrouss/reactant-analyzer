@@ -13,6 +13,7 @@ pub mod guards;
 pub mod hook_registry;
 pub(crate) mod listeners;
 pub mod module_scope;
+mod options;
 pub mod program_relations;
 pub mod program_result;
 pub mod purity;

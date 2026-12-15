@@ -42,6 +42,9 @@ pub struct ModuleScope {
     /// Per analysed file: its package imports with their specifier and
     /// exported name ([`crate::ir::ModuleFacts::package_imports`]).
     package_imports: HashMap<PathBuf, Vec<(Var, String, String)>>,
+    /// What any file re-exports straight from a package
+    /// ([`crate::ir::ModuleFacts::package_re_exports`]).
+    package_re_exports: std::collections::HashSet<(String, String)>,
     /// Per analysed file: the names it binds to a module `const` aliasing a
     /// package's member, its own ([`crate::ir::ModuleFacts::package_aliases`])
     /// or one it imports, through any barrel, from the file that declares it
@@ -82,6 +85,7 @@ impl ModuleScope {
         let mut files = HashMap::new();
         let mut packages = HashMap::new();
         let mut package_imports = HashMap::new();
+        let mut package_re_exports = std::collections::HashSet::new();
         let mut install = None;
         let mut globals_shadowed = std::collections::HashSet::new();
         let mut aliases = HashMap::new();
@@ -98,6 +102,7 @@ impl ModuleScope {
             };
             packages.insert(path.clone(), facts.packages.iter().cloned().collect());
             package_imports.insert(path.clone(), facts.package_imports.clone());
+            package_re_exports.extend(facts.package_re_exports.iter().cloned());
             globals_shadowed.extend(facts.globals_shadowed.iter().cloned());
             let mut own: std::collections::HashSet<Var> =
                 facts.package_aliases.iter().cloned().collect();
@@ -140,11 +145,33 @@ impl ModuleScope {
             consts: HashMap::new(),
             packages,
             package_imports,
+            package_re_exports,
             aliases,
             install,
             globals_shadowed,
             contexts: Default::default(),
         }
+    }
+
+    /// Does some file of the program reach `package`'s export `name`: import
+    /// it, or the package's namespace, from the package or one of its
+    /// subpaths, or re-export it from there (#296)?
+    pub fn reaches_export(&self, package: &str, name: &str) -> bool {
+        let of_package = |spec: &str| {
+            spec == package
+                || spec
+                    .strip_prefix(package)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        let named = |n: &str| n == name || n == "*";
+        self.package_imports
+            .values()
+            .flatten()
+            .any(|(_, spec, n)| of_package(spec) && named(n))
+            || self
+                .package_re_exports
+                .iter()
+                .any(|(spec, n)| of_package(spec) && named(n))
     }
 
     /// The global `name`, read free, is the language's: the files are
