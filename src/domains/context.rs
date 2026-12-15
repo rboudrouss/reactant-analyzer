@@ -4,8 +4,8 @@ use crate::{
     domains::{
         AbstractDomain, StateValue,
         stores::{
-            AbstractEnv, EnvVal, Heap, HeapValue, Members, MemoStore, SharedStateStore, Sites,
-            StateStore,
+            AbstractEnv, EnvVal, Heap, HeapValue, Members, MemoStore, Path, SharedStateStore,
+            Sites, StateStore,
         },
     },
     engine::{
@@ -477,6 +477,9 @@ pub struct AnalysisCtx<'a, D: AbstractDomain> {
     ///
     /// [`StmtAt::of_site`]: crate::engine::calls::StmtAt::of_site
     pub stmt: crate::engine::calls::StmtAt,
+    /// The calls the running body is nested in: which run of it allocates
+    /// what its literals evaluate to ([`Heap::alloc_fn`]).
+    pub path: Path,
 }
 
 /// What each call of a local function a pass ran returned, by call site
@@ -571,6 +574,7 @@ impl<'a, D: AbstractDomain> AnalysisCtx<'a, D> {
             render: false,
             escaped: false,
             stmt: crate::engine::calls::StmtAt::of_component(component, None),
+            path: Path::default(),
         }
     }
 

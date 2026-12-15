@@ -420,11 +420,57 @@ impl Members {
 /// they are the same allocation: what lets a join or an order test skip what
 /// two heaps share (see the module doc).
 #[derive(Debug, Clone)]
-struct Cell(Arc<HeapValue>);
+struct Cell {
+    value: Arc<HeapValue>,
+    by: Path,
+}
 
 impl PartialEq for Cell {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.value, &other.value) && self.by == other.by
+    }
+}
+
+/// Where a call runs a body: the call's id and the position of what it runs
+/// (an argument's, or [`CALLEE`]).
+///
+/// [`CALLEE`]: crate::engine::calls::CALLEE
+pub type CallAt = (ExprId, usize);
+
+/// The calls one run of a body is nested in, outermost first: which run of
+/// the body a literal in it is evaluated by. Empty for a body nothing of the
+/// program calls (a render, an effect, a handler); `None` for several runs
+/// nothing tells apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path(Option<Arc<[CallAt]>>);
+
+impl Default for Path {
+    fn default() -> Self {
+        Path(Some(Arc::new([])))
+    }
+}
+
+impl Path {
+    pub const SEVERAL: Path = Path(None);
+
+    /// The run `at` makes from a body this path runs; `None` when the caller
+    /// cannot tell the run from its others.
+    pub fn through(&self, at: Option<CallAt>) -> Path {
+        Path(match (&self.0, at) {
+            (Some(calls), Some(at)) => Some(calls.iter().copied().chain([at]).collect()),
+            _ => None,
+        })
+    }
+
+    fn join(&self, other: &Path) -> Path {
+        match self == other {
+            true => self.clone(),
+            false => Path::SEVERAL,
+        }
+    }
+
+    fn leq(&self, other: &Path) -> bool {
+        other.0.is_none() || self == other
     }
 }
 
@@ -433,6 +479,12 @@ impl PartialEq for Cell {
 ///
 /// The cells are a persistent map (an [`OrdMap`] of shared cells): a clone
 /// is O(1) and shares every cell until one side writes it.
+///
+/// A cell stands for every object its site allocates. A literal evaluated
+/// again by the same run of its body ([`Path`]) replaces the cell: that run's
+/// next pass, or a loop's next turn, whose env covers the earlier ones. One
+/// evaluated by another run (`const a = on(f), b = on(g)`) joins it, since
+/// the objects of both runs are alive.
 ///
 /// `escaped` are the sites code the analysis does not see holds a reference
 /// to (#254): an argument of a callee it does not run, a hook's argument, a
@@ -773,7 +825,23 @@ impl Heap {
     }
 
     pub fn insert(&mut self, id: ExprId, val: HeapValue) {
-        self.cells.insert(id, Cell(Arc::new(val)));
+        self.insert_by(id, val, &Path::default());
+    }
+
+    /// The run `by` allocates `val` at site `id`: the cell's new value when
+    /// that run alone allocated there, joined with the cell otherwise.
+    fn insert_by(&mut self, id: ExprId, val: HeapValue, by: &Path) {
+        let cell = match self.cells.get(&id) {
+            Some(old) if *by == Path::SEVERAL || old.by != *by => Cell {
+                value: Arc::new(merge_cell(&old.value, &val, false).unwrap_or(val)),
+                by: Path::SEVERAL,
+            },
+            _ => Cell {
+                value: Arc::new(val),
+                by: by.clone(),
+            },
+        };
+        self.cells.insert(id, cell);
     }
 
     /// An object literal evaluated at site `id`: what the literal puts
@@ -781,12 +849,12 @@ impl Heap {
     /// literal (#258). Neither the values the literal held in an earlier
     /// pass nor what unseen code may have done to an earlier object is
     /// kept: the new object is not held by it yet.
-    pub fn alloc_obj(&mut self, id: ExprId, mut members: Members) {
+    pub fn alloc_obj(&mut self, id: ExprId, mut members: Members, by: &Path) {
         if let Some(written) = self.written.get(&id) {
             members.overlay(written);
         }
         self.accessors |= members.named.keys().any(|k| accessor_of(k).is_some());
-        self.insert(id, HeapValue::Obj(members));
+        self.insert_by(id, HeapValue::Obj(members), by);
     }
 
     /// Apply `write` to the object at site `id`, and keep it for the
@@ -994,13 +1062,14 @@ impl Heap {
         body_cfg: &Arc<CFG>,
         env: &AbstractEnv<D>,
         owner: ComponentId,
+        by: &Path,
     ) {
         let Captures {
             values,
             locs,
             slots,
         } = Captures::of(&compute_free_vars(body_cfg), env, &self.held);
-        self.insert(
+        self.insert_by(
             id,
             HeapValue::Fn {
                 params: params.to_vec(),
@@ -1011,6 +1080,7 @@ impl Heap {
                 captured_slots: slots,
                 event: false,
             },
+            by,
         );
     }
 
@@ -1054,7 +1124,7 @@ impl Heap {
     }
 
     pub fn get(&self, id: ExprId) -> Option<&HeapValue> {
-        self.cells.get(&id).map(|c| &*c.0)
+        self.cells.get(&id).map(|c| &*c.value)
     }
 
     /// Is `member` of every object `sites` may be a member a package's
@@ -1207,7 +1277,7 @@ impl Heap {
             let Some(cell) = self.cells.get(&id) else {
                 continue;
             };
-            match &*cell.0 {
+            match &*cell.value {
                 HeapValue::Obj(obj) => {
                     stack.extend(obj.values().filter_map(EnvVal::locs).flatten().copied());
                 }
@@ -1276,7 +1346,7 @@ impl Heap {
     /// The cell at `id`, to change it: copied first when another heap
     /// shares it.
     pub fn get_mut(&mut self, id: ExprId) -> Option<&mut HeapValue> {
-        self.cells.get_mut(&id).map(|c| Arc::make_mut(&mut c.0))
+        self.cells.get_mut(&id).map(|c| Arc::make_mut(&mut c.value))
     }
 
     /// Store `value` into the state slot whose hook's site is `site` (#471):
@@ -1316,7 +1386,7 @@ impl Heap {
 
     /// The cells, in site order.
     pub fn iter(&self) -> impl Iterator<Item = (&ExprId, &HeapValue)> {
-        self.cells.iter().map(|(id, c)| (id, &*c.0))
+        self.cells.iter().map(|(id, c)| (id, &*c.value))
     }
 
     /// Pointwise join: union of keys, join values at shared keys.
@@ -1353,8 +1423,12 @@ impl Heap {
                     old: (_, mine),
                     new: (id, theirs),
                 } => {
-                    if let Some(merged) = merge_cell(&mine.0, &theirs.0, widen) {
-                        result.insert(*id, Cell(Arc::new(merged)));
+                    if let Some(merged) = merge_cell(&mine.value, &theirs.value, widen) {
+                        let cell = Cell {
+                            value: Arc::new(merged),
+                            by: mine.by.join(&theirs.by),
+                        };
+                        result.insert(*id, cell);
                     }
                 }
                 DiffItem::Remove(..) => {}
@@ -1413,7 +1487,7 @@ impl Heap {
                 DiffItem::Update {
                     old: (_, a),
                     new: (_, b),
-                } => cell_leq(&a.0, &b.0),
+                } => a.by.leq(&b.by) && cell_leq(&a.value, &b.value),
             })
             && self
                 .written
@@ -1770,6 +1844,38 @@ mod tests {
         // A site no one owns: counted.
         let (h, f) = parent_closure(parent, located(unowned.0));
         assert!(h.may_touch(f, child, site_owner));
+    }
+
+    #[test]
+    fn a_run_replaces_what_it_allocated_and_joins_what_another_did() {
+        let site = ExprId(7);
+        let holding = |v: f64| {
+            let value = EnvVal::Val(StateValue::number(Interval::point(v)));
+            Members::exactly(HashMap::from([("m".to_string(), value)]))
+        };
+        let range = |lo, hi| {
+            let number = |v| StateValue::number(Interval::point(v));
+            number(lo).join(&number(hi))
+        };
+        let read = |heap: &Heap| heap.members(&Sites::closed([site]), Some("m")).0[0].as_val();
+        let first = Path::default().through(Some((ExprId(1), 0)));
+        let second = Path::default().through(Some((ExprId(2), 0)));
+
+        let mut heap = Heap::new();
+        heap.alloc_obj(site, holding(1.0), &first);
+        heap.alloc_obj(site, holding(2.0), &first);
+        assert_eq!(read(&heap), range(2.0, 2.0));
+
+        let alone = heap.clone();
+        heap.alloc_obj(site, holding(5.0), &second);
+        assert_eq!(read(&heap), range(2.0, 5.0));
+        heap.alloc_obj(site, holding(3.0), &first);
+        assert_eq!(read(&heap), range(2.0, 5.0));
+        assert!(alone.leq(&heap) && !heap.leq(&alone));
+
+        let mut unknown = alone;
+        unknown.alloc_obj(site, holding(5.0), &Path::SEVERAL);
+        assert_eq!(read(&unknown), range(2.0, 5.0));
     }
 
     #[test]
