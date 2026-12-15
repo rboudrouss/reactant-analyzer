@@ -2382,7 +2382,9 @@ fn spread_handlers<T: Transfer>(
             if crate::ir::expr::is_synthetic_key(name) {
                 return None;
             }
-            if crate::lowering::hook_extractor::is_event_prop(name) && !handlers.contains(name) {
+            if crate::lowering::hook_extractor::is_native_event_prop(name)
+                && !handlers.contains(name)
+            {
                 handlers.push(name.clone());
             }
         }

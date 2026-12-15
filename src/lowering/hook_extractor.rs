@@ -414,11 +414,11 @@ fn collect_handlers_in_expr(
         } => {
             if let Expr::ObjectLit { fields, .. } = props.as_ref() {
                 for (name, val) in fields {
-                    // `on*` events: React calls them when the event fires
+                    // Event props: React calls them when the event fires
                     // there. The `ref` runs at commit, an effect of its own
                     // ([`extract_ref_commits`], #412). Other native props are
                     // DOM data, never invoked.
-                    if is_event_prop(name) {
+                    if is_native_event_prop(name) {
                         if let Some((params, body_cfg)) = handler_body(val, var_bodies) {
                             let label = *next_label;
                             *next_label += 1;
@@ -431,7 +431,7 @@ fn collect_handlers_in_expr(
                                     .iter()
                                     .find(|(k, _)| k == name)
                                     .and_then(|(_, s)| *s),
-                                dom_event: is_event_prop(name),
+                                dom_event: is_native_event_prop(name),
                                 element: None,
                             });
                         }
@@ -495,11 +495,16 @@ fn collect_handlers_in_expr(
     }
 }
 
-pub(crate) use crate::ir::expr::{invoked_prop, is_event_prop};
+pub(crate) use crate::ir::expr::{
+    invoked_prop, is_event_prop, is_form_action_prop, is_native_event_prop,
+};
 
 pub(crate) fn prop_to_event(name: &str) -> String {
     // "onClick" → "click",  "onChange" → "change"
     // Non-`onX` callback props (`ref`, render props) keep their name as-is.
+    if is_form_action_prop(name) {
+        return "submit".to_string();
+    }
     if !is_event_prop(name) {
         return name.to_string();
     }

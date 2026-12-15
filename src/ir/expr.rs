@@ -192,13 +192,25 @@ pub enum Converted<'e> {
     Key(&'e Expr),
 }
 
-/// A JSX prop whose function value may be invoked: a native element's `on*`
-/// events and `ref` (the only native props React calls) and a spread of its
-/// props, whose `on*` members React calls as it calls written ones (#430),
-/// and any prop a component receives (the child may call whatever it is
-/// given).
+/// A JSX prop whose function value may be invoked: a native element's event
+/// props and `ref` (the only native props React calls) and a spread of its
+/// props, whose members React calls as it calls written ones (#430), and any
+/// prop a component receives (the child may call whatever it is given).
 pub fn invoked_prop(native: bool, name: &str) -> bool {
-    !native || is_event_prop(name) || name == "ref" || name.starts_with(SPREAD_KEY_PREFIX)
+    !native || is_native_event_prop(name) || name == "ref" || name.starts_with(SPREAD_KEY_PREFIX)
+}
+
+/// A native element's prop React DOM calls when an event fires there: `on*`,
+/// and a form's `action` or a submitter's `formAction`, called on submission
+/// (`extractEvents$1`, react-dom-client 19.3.1 l.20725).
+pub fn is_native_event_prop(name: &str) -> bool {
+    is_event_prop(name) || is_form_action_prop(name)
+}
+
+/// A prop React DOM calls on a form's submission when it is a function, and
+/// writes to the DOM when it is not.
+pub fn is_form_action_prop(name: &str) -> bool {
+    matches!(name, "action" | "formAction")
 }
 
 /// A prop of a package's element that
@@ -241,7 +253,9 @@ fn prop_conversion<'e>(host: Option<&str>, name: &str, value: &'e Expr) -> Optio
         Some(tag) if name == "children" => (tag == "textarea").then_some(Converted::Prop(value)),
         // React's own call of the `ref` (#412), no prop it sees.
         _ if name.starts_with(COMMIT_KEY_PREFIX) => None,
-        Some(_) if !invoked_prop(true, name) => Some(Converted::Prop(value)),
+        Some(_) if !invoked_prop(true, name) || is_form_action_prop(name) => {
+            Some(Converted::Prop(value))
+        }
         _ => None,
     }
 }

@@ -20,7 +20,7 @@ use crate::engine::render_deps::{
 };
 use crate::engine::{ProgramAnalysisResult, WriterRegion};
 use crate::ir::{ComponentId, ElementOrigin, ElementTarget, HookLabel, SourceRange, Symbol};
-use crate::lowering::hook_extractor::{is_event_prop, prop_to_event};
+use crate::lowering::hook_extractor::{is_event_prop, is_native_event_prop, prop_to_event};
 
 /// Depth past which the descent stops (as if the element were opaque).
 const MAX_DEPTH: usize = 64;
@@ -435,7 +435,7 @@ impl RenderIndex {
                 None => renamed_through(&h.deps, rel)
                     .unwrap_or_default()
                     .iter()
-                    .filter(|p| is_event_prop(p) && !h.named.contains(p))
+                    .filter(|p| is_native_event_prop(p) && !h.named.contains(p))
                     .map(|p| prop_to_event(p))
                     .collect(),
             };

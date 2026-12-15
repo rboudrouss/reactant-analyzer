@@ -3938,7 +3938,8 @@ impl<'a> SetterWalk<'a> {
                 // element's props brings `on*` members React calls as it
                 // calls written ones (#430): one listener of any event,
                 // holding what the relation says those members hold.
-                let event_prop = native && crate::lowering::hook_extractor::is_event_prop(name);
+                let event_prop =
+                    native && crate::lowering::hook_extractor::is_native_event_prop(name);
                 let spread = native && name.starts_with(crate::ir::expr::SPREAD_KEY_PREFIX);
                 let hears = match event_prop {
                     true => Events::of_prop(name),
