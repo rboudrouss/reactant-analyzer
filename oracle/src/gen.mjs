@@ -39,6 +39,9 @@ export function rng(seed) {
   return r;
 }
 
+/** The calls the language makes that a write may run in ([`implicitly`](./print.mjs)). */
+export const IMPLICIT = ["forof", "next", "spread", "pattern", "instanceof", "new", "static", "getter", "extends", "using"];
+
 const num = (v) => ({ kind: "num", v });
 const v = (name) => ({ kind: "var", name });
 
@@ -264,6 +267,8 @@ function genStmt(r, p, env, where, depth) {
     [depth > 0 ? 1 : 0, "incr"],
     // A block that calls a function it declares below the call (#529).
     [depth > 0 && env.writers.length ? 1 : 0, "fnblock"],
+    // A local written by a call the language makes, read after it (#530).
+    [depth > 0 ? 1 : 0, "implicitlet"],
   ]);
   switch (choice) {
     case "write":
@@ -281,11 +286,13 @@ function genStmt(r, p, env, where, depth) {
       return { kind: "shadow", name: e.name, value: genExpr(r, outside, type, 1), body: genStmts(r, p, env, where, r.int(1, 2), depth - 1) };
     }
     case "trylet":
-    case "evallet": {
+    case "evallet":
+    case "implicitlet": {
       const type = r.pick(["num", "bool"]);
       const inner = binding(env, [["t", type]]);
       return {
         kind: choice,
+        ...(choice === "implicitlet" && { via: r.pick(IMPLICIT) }),
         init: genExpr(r, binding(env, [["t", type]], false), type, 1),
         value: genExpr(r, { ...inner, evaluated: choice === "evallet" }, type, 1),
         cond: r.chance(0.3) ? genExpr(r, inner, "bool", 1) : null,
@@ -363,6 +370,9 @@ function genWrite(r, p, env, where) {
     // Run by a direct `eval`, which may call any name of its scope (#501);
     // not an argument reading an import, which the compiler renames.
     [/"(name|fn)":"(absent|runNow|format)"/.test(JSON.stringify(arg)) ? 0 : 1, "eval"],
+    // Run by a call the language makes: an iteration, a `new`, a getter
+    // a spread reads... (#530).
+    [1, "implicit"],
   ]);
   if (wrap === "helper") {
     let h = p.helpers.find((x) => x.kind === "bump" && r.chance(0.5));
@@ -380,7 +390,8 @@ function genWrite(r, p, env, where) {
     s.via = h.name;
   }
   if (wrap === "and" || wrap === "ternary") s.cond = genExpr(r, env, "bool", 1);
-  if (wrap === "optarg") s.via = r.weighted([[4, "absent"], [2, "format"], ...maybeAbsent.map((x) => [2, x.name])]);
+  if (wrap === "implicit") s.via = r.pick(IMPLICIT);
+  if (wrap === "optarg") s.via =r.weighted([[4, "absent"], [2, "format"], ...maybeAbsent.map((x) => [2, x.name])]);
   // `on0?.(…)`, `runNow?.(() => …)`: an optional call whose callee is never
   // nullish here, or a callback prop the parent may leave undefined.
   if (w.kind === "propfn") s.optional = w.optional || r.chance(0.15);

@@ -142,6 +142,8 @@ export function stmt(s) {
           return `for (const f of ${s.via}(${s.target})) ${writeCall({ ...s, target: "f" })};`;
         case "eval":
           return `eval(${JSON.stringify(call)});`;
+        case "implicit":
+          return implicitly(s.via, `${call};`);
         default:
           throw new Error(`print: wrap ${s.wrap}`);
       }
@@ -172,12 +174,46 @@ export function stmt(s) {
       const run = s.cond ? `if (${expr(s.cond)}) eval(${write});` : `eval(${write});`;
       return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
     }
+    case "implicitlet": {
+      const write = `t = ${expr(s.value)};`;
+      const run = implicitly(s.via, s.cond ? `if (${expr(s.cond)}) ${write}` : write);
+      return block([{ kind: "raw", text: `let t = ${expr(s.init)};` }, { kind: "raw", text: run }, ...s.body], 0);
+    }
     case "incr":
       return block([{ kind: "raw", text: `let u: any = ${expr(s.init)};` }, { kind: "raw", text: `const w = ${s.op};` }, ...s.body], 0);
     case "raw":
       return s.text;
     default:
       throw new Error(`print: stmt ${s.kind}`);
+  }
+}
+
+/** A statement that runs `code` in a call the language makes (#530). */
+function implicitly(via, code) {
+  const iterable = (ret) => `({ [Symbol.iterator]() { ${code} return [${ret}][Symbol.iterator](); } } as any)`;
+  switch (via) {
+    case "forof":
+      return `for (const _ of ${iterable("")}) void _;`;
+    case "next":
+      return `for (const _ of ({ [Symbol.iterator]: () => ({ next: () => { ${code} return { done: true, value: 0 }; } }) } as any)) void _;`;
+    case "spread":
+      return `void [...${iterable("")}];`;
+    case "pattern":
+      return `{ const [_] = ${iterable("0")}; void _; }`;
+    case "instanceof":
+      return `void ({} instanceof ({ [Symbol.hasInstance]: () => { ${code} return false; } } as any));`;
+    case "new":
+      return `new (function () { ${code} } as any)();`;
+    case "static":
+      return `void class { static { ${code} } };`;
+    case "getter":
+      return `void { ...{ get g() { ${code} return 0; } } };`;
+    case "extends":
+      return `new (class extends (() => class { constructor() { ${code} } })() {})();`;
+    case "using":
+      return `{ using _d = { [Symbol.dispose]() { ${code} } } as any; void _d; }`;
+    default:
+      throw new Error(`print: implicit ${via}`);
   }
 }
 
