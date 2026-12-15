@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: a `continue` disposes of the `using` of the iteration it leaves.
 import { useEffect, useState } from "react";
 export function App() {

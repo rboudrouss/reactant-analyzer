@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: a `return` out of a `for…of` calls the iterator's `return`.
 import { useEffect, useState } from "react";
 export function App() {

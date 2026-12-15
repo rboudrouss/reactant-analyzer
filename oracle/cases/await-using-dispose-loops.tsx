@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: an `await using` calls `Symbol.asyncDispose` at the end of the block.
 import { useEffect, useState } from "react";
 export function App() {

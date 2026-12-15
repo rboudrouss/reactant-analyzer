@@ -1,3 +1,4 @@
+// oracle: react=converges
 // #540: `new` of a method throws before its body runs.
 import { useEffect, useState } from "react";
 export function App() {

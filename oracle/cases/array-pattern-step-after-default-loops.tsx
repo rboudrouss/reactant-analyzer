@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: an array pattern takes its second element after the default of the
 // first ran.
 import { useEffect, useState } from "react";
