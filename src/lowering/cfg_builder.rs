@@ -529,6 +529,7 @@ impl BlockBuilder {
         self.run_cleanups(0);
         self.seal_with(Terminator::Return(Expr::Lit(Prim::Unit), None));
         self.start_block(go);
+        self.split(EdgeKind::Resume);
     }
 
     /// Seal the current block and continue in a fresh one across an `Await`
@@ -539,12 +540,16 @@ impl BlockBuilder {
     /// successor to defer, and sealing twice would trip the builder's own
     /// invariant.
     pub(super) fn split_at_await(&mut self) {
+        self.split(EdgeKind::Await);
+    }
+
+    fn split(&mut self, kind: EdgeKind) {
         if self.terminated {
             return;
         }
         let next = self.new_block();
         let from = self.seal_with(Terminator::Jump(next));
-        self.add_edge(from, next, EdgeKind::Await);
+        self.add_edge(from, next, kind);
         self.start_block(next);
     }
 

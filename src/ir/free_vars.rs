@@ -125,6 +125,82 @@ pub fn compute_free_vars(cfg: &CFG) -> HashSet<Var> {
     used.difference(&defined).cloned().collect()
 }
 
+/// The names `cfg` declares with a `Let` that a closure created in it before
+/// may read: a function literal of a statement reads the name free, and a
+/// `Let` of it can run after that statement — later in its block (the `Let`
+/// the literal is the value of too), or in a block its block reaches, itself
+/// through a loop (#531).
+pub fn late_declared(cfg: &CFG) -> HashSet<Var> {
+    let lets = |stmts: &[Stmt]| -> Vec<(usize, Var)> {
+        stmts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                Stmt::Let { var, .. } => Some((i, var.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let declared: HashSet<Var> = cfg
+        .blocks
+        .values()
+        .flat_map(|b| lets(&b.stmts).into_iter().map(|(_, v)| v))
+        .collect();
+    let mut late = HashSet::new();
+    if declared.is_empty() {
+        return late;
+    }
+    let succs = cfg.successor_map();
+    for (id, block) in &cfg.blocks {
+        let mut reads: Vec<(usize, HashSet<Var>)> = Vec::new();
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            let mut names = HashSet::new();
+            stmt.for_each_expr(&mut |e| closure_reads(e, &mut names));
+            reads.push((i, names));
+        }
+        let mut names = HashSet::new();
+        if let Terminator::Return(e, _) | Terminator::Branch { cond: e, .. } = &block.term {
+            closure_reads(e, &mut names);
+        }
+        reads.push((block.stmts.len(), names));
+        reads.retain(|(_, n)| n.iter().any(|v| declared.contains(v)));
+        if reads.is_empty() {
+            continue;
+        }
+        let mut reached: HashSet<Var> = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut stack: Vec<_> = succs.get(id).cloned().unwrap_or_default();
+        while let Some(b) = stack.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            if let Some(block) = cfg.blocks.get(&b) {
+                reached.extend(lets(&block.stmts).into_iter().map(|(_, v)| v));
+            }
+            stack.extend(succs.get(&b).into_iter().flatten().copied());
+        }
+        let own = lets(&block.stmts);
+        for (at, names) in reads {
+            let later =
+                |v: &Var| reached.contains(v) || own.iter().any(|(i, l)| *i >= at && l == v);
+            late.extend(
+                names
+                    .into_iter()
+                    .filter(|v| declared.contains(v) && later(v)),
+            );
+        }
+    }
+    late
+}
+
+/// The names the function literals of `expr` read free.
+fn closure_reads(expr: &Expr, out: &mut HashSet<Var>) {
+    match expr {
+        Expr::FnLit { .. } => collect_used_vars(expr, out),
+        _ => expr.for_each_child(&mut |c| closure_reads(c, out)),
+    }
+}
+
 /// Compute free access *paths* of a CFG (see [`AccessPath`]): every read,
 /// refined to the member chain actually touched, minus locally-defined roots.
 ///
@@ -755,5 +831,40 @@ mod tests {
         let free = compute_free_vars(&cfg);
         assert!(free.contains("ready"), "{free:?}");
         assert!(!free.contains("own"), "{free:?}");
+    }
+
+    #[test]
+    fn a_declaration_after_a_closure_reading_it_is_late() {
+        // `const cb = () => x; const x = 1; const y = 2; const r = () => y;`
+        use crate::ir::stmt::Stmt;
+        let let_ = |var: &str, rhs: Expr| Stmt::Let {
+            var: var.to_string(),
+            rhs,
+            span: None,
+        };
+        let cfg = crate::test_support::single_block_cfg(vec![
+            let_("cb", lambda(&[], Expr::Var("x".to_string()))),
+            let_("x", Expr::Lit(Prim::Int(1))),
+            let_("y", Expr::Lit(Prim::Int(2))),
+            let_("r", lambda(&[], Expr::Var("y".to_string()))),
+        ]);
+        assert_eq!(late_declared(&cfg), HashSet::from(["x".to_string()]));
+    }
+
+    #[test]
+    fn a_closure_reads_its_own_binding_late() {
+        // `const tick = () => tick();`: the `Let` runs after the literal.
+        use crate::ir::stmt::Stmt;
+        let call = Expr::Call {
+            id: crate::ir::expr::SYNTHETIC_CALL,
+            fn_: Box::new(Expr::Var("tick".to_string())),
+            args: vec![],
+        };
+        let cfg = crate::test_support::single_block_cfg(vec![Stmt::Let {
+            var: "tick".to_string(),
+            rhs: lambda(&[], call),
+            span: None,
+        }]);
+        assert_eq!(late_declared(&cfg), HashSet::from(["tick".to_string()]));
     }
 }

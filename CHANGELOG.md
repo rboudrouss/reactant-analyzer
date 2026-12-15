@@ -509,6 +509,13 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A closure read the variables it captures as they were when it was created: an assignment made
+  after that (`.then(() => { if (go) setN(…) }); go = true;`) was lost to a callback, the rest of
+  an `async` function after an `await`, a generator's body and its code after a `yield`, a
+  closure handed to a child, and a closure reading a local its function declares after it, so
+  their loops went unreported. A closure now holds its variables: it reads each as it was at its
+  creation or as any later assignment, by whatever body, left it, and a test made before an
+  `await` or a `yield` no longer holds after it (#531).
 - Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
   a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
   an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's

@@ -66,7 +66,9 @@ pub(crate) fn exec_body<T: Transfer>(
 /// What the solver reads off a body's CFG, whatever env it runs in: the
 /// blocks' order ([`CFG::loop_nested_order`]), the back edges, the branches
 /// whose condition selects what a block assigns or returns (and the
-/// inverse), and the names the body declares. A function of the CFG alone.
+/// inverse), the names the body declares, those of them a closure created
+/// before a declaration may read, and the edges the body resumes on. A
+/// function of the CFG alone.
 pub(crate) struct Plan {
     order: HashMap<BlockId, usize>,
     back: HashSet<(BlockId, BlockId)>,
@@ -74,6 +76,8 @@ pub(crate) struct Plan {
     returning: HashMap<BlockId, Vec<BlockId>>,
     selected: HashMap<BlockId, Vec<BlockId>>,
     declared: HashSet<Symbol>,
+    late: HashSet<Symbol>,
+    resumes: HashSet<(BlockId, BlockId)>,
 }
 
 impl Plan {
@@ -112,6 +116,12 @@ impl Plan {
                 _ => None,
             })
             .collect();
+        let resumes = cfg
+            .edges
+            .iter()
+            .filter(|e| matches!(e.kind, EdgeKind::Await | EdgeKind::Resume))
+            .map(|e| (e.from, e.to))
+            .collect();
         Plan {
             order,
             back,
@@ -119,6 +129,8 @@ impl Plan {
             returning,
             selected,
             declared,
+            late: crate::ir::free_vars::late_declared(cfg),
+            resumes,
         }
     }
 
@@ -305,6 +317,11 @@ fn solve<T: Transfer>(
                 {
                     ctx.heap.record_assign(var, &env);
                 }
+                match stmt {
+                    Stmt::Assign { var, .. } => ctx.heap.hold(var, &env),
+                    Stmt::Let { var, .. } if plan.late.contains(var) => ctx.heap.hold(var, &env),
+                    _ => {}
+                }
                 ctx.heap.share_assigned(&mut env);
             }
             match &block.term {
@@ -357,9 +374,12 @@ fn solve<T: Transfer>(
             }
         }
 
-        for (succ, out) in outgoing(cfg, b, &env) {
+        for (succ, mut out) in outgoing(cfg, b, &env) {
             if ruled_out == Some(succ) {
                 continue;
+            }
+            if plan.resumes.contains(&(b, succ)) {
+                ctx.heap.resume(&mut out, declared);
             }
             let next = match entries.get(&succ) {
                 None => out,
@@ -2025,12 +2045,14 @@ fn write_one_slot<T: Transfer>(
         Some(Reducer::Opaque) => (T::Domain::top(), None),
         None => match args.first() {
             // React calls an updater plainly, with the slot's value.
-            Some(Expr::FnLit {
-                id,
-                params,
-                body_cfg,
-            }) => {
-                let mut sub_env = env.clone();
+            Some(
+                updater @ Expr::FnLit {
+                    id,
+                    params,
+                    body_cfg,
+                },
+            ) => {
+                let mut sub_env = handed_env(updater, env, ctx).into_owned();
                 let given = [current];
                 bind_params(&mut sub_env, params, Args::exactly(&given));
                 let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
@@ -2170,7 +2192,7 @@ fn exec_callbacks_depth<T: Transfer>(
                         transfer,
                         arg,
                         Args::at_least(&given),
-                        env,
+                        &handed_env(arg, env, ctx),
                         ctx,
                         depth,
                         &mut ran,
@@ -3747,6 +3769,25 @@ pub(crate) fn callback_args<T: Transfer>(
     }
 }
 
+/// The env a function value handed to a callee runs in from `env`, the
+/// caller's. A literal is a closure the callee calls when it likes, after any
+/// later statement: it reads each name as a body resuming does
+/// ([`Heap::resume`], #531). A closure of the heap reads its captures.
+fn handed_env<'e, D: AbstractDomain>(
+    handed: &Expr,
+    env: &'e AbstractEnv<D>,
+    ctx: &AnalysisCtx<D>,
+) -> Cow<'e, AbstractEnv<D>> {
+    match handed.peel_ts() {
+        Expr::FnLit { .. } => {
+            let mut later = env.clone();
+            ctx.heap.resume(&mut later, &HashSet::new());
+            Cow::Owned(later)
+        }
+        _ => Cow::Borrowed(env),
+    }
+}
+
 /// Run a function value for its effects, as calling it does: a literal's body
 /// directly (an IIFE, `(() => setN(1))()`, #186), a name or a member chain
 /// (`api.tick()`, `t[1]()`, #216) through the heap closures it resolves to
@@ -4034,16 +4075,15 @@ fn exec_heap_fns<T: Transfer>(
 
 /// The parameters and body of `closure`, a heap `Fn`, and the env its body
 /// runs in when called from `env` in `component`, parameters not yet bound:
-/// each name the closure captured bound to what it captured — its value, its
-/// sites, its slot certificate. `None` when `closure` is no function.
+/// each name the closure captured bound to what it captured — every value
+/// the variable may hold while the closure lives ([`Heap::alloc_fn`], #531),
+/// its sites, its slot certificate. `None` when `closure` is no function.
 ///
 /// The scope is the closure's own (#326). Every free name of the body
 /// (nested functions' too) is a capture. The caller's env is the rest of the
 /// scope only for a closure of the calling component, whose every body is
-/// lexically inside the component's function: it holds the live bindings
-/// (#215) a closure called from this body reads, through its own captures,
-/// at the call, and its `useCallback` labels name this component's
-/// callbacks. A closure of another component starts from its captures
+/// lexically inside the component's function: its `useCallback` labels name
+/// this component's callbacks. A closure of another component starts from its captures
 /// alone: the caller's labels, mapped to the *calling* component, would
 /// resolve a parent's `setK` to a child's `setK`. What tells the two apart
 /// is the body's owner, not a name lookup. Either way a captured name is a
@@ -4067,44 +4107,22 @@ pub(crate) fn closure_env<D: AbstractDomain>(
     else {
         return None;
     };
-    // A closure captures variables (#215): called in the component that
-    // created it, a captured name is also what it holds at the call — the
-    // render's exit env, for a call in an effect or a handler, holds every
-    // assignment made after the creation.
-    let live: HashSet<&Symbol> = if *owner == component {
-        captured.keys().filter(|v| env.contains(v)).collect()
-    } else {
-        HashSet::new()
-    };
-    let mut sub_env = match *owner == component {
+    let own = *owner == component;
+    let mut sub_env = match own {
         true => env.clone(),
         false => AbstractEnv::new(),
     };
     for (var, val) in captured {
-        let mut val = D::from_state_value(val.clone());
-        let mut sites = captured_locs.get(var).cloned();
-        if live.contains(var) {
-            val = val.join(&env.lookup(var));
-            let at_call = env.lookup_env_val(var);
-            sites = Sites::join_opt(sites.as_ref(), at_call.as_ref().and_then(EnvVal::sites));
-        }
-        sub_env.bind_locs(var.clone(), sites);
-        sub_env.extend(var.clone(), val);
+        sub_env.bind_locs(var.clone(), captured_locs.get(var).cloned());
+        sub_env.extend(var.clone(), D::from_state_value(val.clone()));
         // The binding the body reads at the call is the caller's: its
         // `useCallback` labels are that binding's (#327).
-        if live.contains(var)
-            && let Some(labels) = env.callback_labels(var)
-        {
+        if own && let Some(labels) = env.callback_labels(var) {
             sub_env.bind_callbacks(var.clone(), labels.clone());
         }
     }
-    // The creation-time certificates, not the call site's: the body's `a` is
-    // the one it closed over — and, for a name the call also reads, only
-    // where both agree.
     for (var, &label) in captured_slots {
-        if !live.contains(var) || env.slot_label(var) == Some(label) {
-            sub_env.bind_slot(var.clone(), label);
-        }
+        sub_env.bind_slot(var.clone(), label);
     }
     Some((params.clone(), Arc::clone(body_cfg), sub_env))
 }

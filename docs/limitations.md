@@ -744,6 +744,13 @@ carries an Error.
   value after it [#501](https://github.com/rboudrouss/reactant-analyzer/issues/501). A
   binding of the module scope is not handed over: what the code it runs does with a module
   function or an import goes unseen.
+- **A closure reads a reassigned variable as any value the component gives that name.** What a
+  closure reads through a captured name is its value at the closure's creation joined with every
+  value a later statement stores in the name, by whatever body ([#531](https://github.com/rboudrouss/reactant-analyzer/issues/531)).
+  That cell is kept per name, not per binding, so an assignment to another binding of the same
+  name in another body counts too; and a function literal handed to a callee that calls it at
+  once (`items.map(x => …)`, an updater React runs eagerly) reads it the same way, as a closure
+  called later would [#542](https://github.com/rboudrouss/reactant-analyzer/issues/542).
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error
