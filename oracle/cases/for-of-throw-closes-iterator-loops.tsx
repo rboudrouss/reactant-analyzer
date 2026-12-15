@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: a throw out of a `for…of` calls the iterator's `return` before the
 // handler runs.
 import { useEffect, useState } from "react";

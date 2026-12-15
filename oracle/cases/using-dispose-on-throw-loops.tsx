@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: a throw out of a block disposes of its `using` on the way.
 import { useEffect, useState } from "react";
 export function App() {

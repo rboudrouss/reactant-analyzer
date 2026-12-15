@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: the disposal of a `using` runs where control leaves the block, and
 // reads what the block wrote after the declaration.
 import { useEffect, useState } from "react";

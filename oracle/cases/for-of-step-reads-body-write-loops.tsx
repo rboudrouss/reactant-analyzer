@@ -1,3 +1,4 @@
+// oracle: react=loop
 // #530: a `for…of` calls `next` again after each iteration, which reads what
 // the body wrote.
 import { useEffect, useState } from "react";
