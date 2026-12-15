@@ -535,6 +535,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   through `a` went unreported. Each call's value now keeps what it was made with; as one
   allocation site stands for both, a finding through either may name what the other holds
   (#553).
+- A reducer's dispatch the render schedules on a promise or a microtask went unreported when the
+  reducer returns the state it was given. React has no eager bailout for a dispatch: it renders
+  the component to run the reducer, and that render schedules the next dispatch (#526).
 - Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
   a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
   an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's
