@@ -544,6 +544,10 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   string: the code it runs could call a setter or assign a local (`eval("y = 2")`) with nothing
   reported. Every binding of the function bodies around it is now handed over at the call, and
   each that is not a `const` may hold any value after it (#501).
+- A direct `eval` read none of its module's top-level names or imports: a component it may reach
+  was read as mounted only by the elements the analysis places, and a hook it may reach as called
+  only where its name is. It now reads every one of them, as any other read of a definition does
+  (#501, #296).
 - A TypeScript wrapper hid what it wraps from some readers: a hook called through `as`
   (`(useState as any)(0)`, `(React as any).useEffect(…)`, `(useContext as any)(Ctx)`), through
   `<T>x` or as `(useH<T>)()` was no hook call, and a write through one (`(y as any) = 2`,

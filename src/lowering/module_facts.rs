@@ -1538,7 +1538,8 @@ impl<'a> Visit<'a> for AccessorScan {
 /// outside a JSX element's tag, an `export` clause and a type, resolved to
 /// this file's own top-level name or through an import; a default or
 /// namespace import, and a dynamic `import()` of a file, stand for any
-/// definition of that file. A name bound nowhere at the top level and
+/// definition of that file; a direct `eval` reads every top-level name and
+/// import of the module. A name bound nowhere at the top level and
 /// imported from no analyzed file names no definition of the program.
 fn value_refs(program: &Program, file: &Path, resolver: &dyn ImportResolver) -> Vec<ValueRef> {
     definition_reads(program, file, resolver, Reads::Values)
@@ -1668,6 +1669,9 @@ impl<'a> Visit<'a> for ValueScan<'_> {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if is_direct_eval(it, self.bindings) {
+            self.found.extend(self.bindings.values().cloned());
+        }
         if self.reads == Reads::Every
             && matches!(&it.callee, Expression::Identifier(id) if id.name == "require")
             && let Some(Argument::StringLiteral(s)) = it.arguments.first()
@@ -1682,6 +1686,15 @@ impl<'a> Visit<'a> for ValueScan<'_> {
     fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
     fn visit_ts_type_annotation(&mut self, _it: &TSTypeAnnotation<'a>) {}
     fn visit_ts_type_parameter_instantiation(&mut self, _it: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// A direct `eval(…)` runs code that may read any binding visible where it
+/// stands, the module's own and its imports (#501): a callee that is the
+/// global `eval`, called without `?.`.
+fn is_direct_eval(call: &CallExpression, bindings: &HashMap<String, ValueRef>) -> bool {
+    !call.optional
+        && matches!(call.callee.get_inner_expression(), Expression::Identifier(id)
+            if id.name == "eval" && !bindings.contains_key("eval"))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -2377,5 +2390,44 @@ mod tests {
         assert_eq!(file("const m = require(\"./h\");"), h);
         assert_eq!(file("export * as ns from \"./h\";"), h);
         assert!(file("export * from \"./h\";").is_empty());
+    }
+
+    /// A direct `eval` may read any binding visible where it stands: every
+    /// top-level name and import of the module is read there, in a nested
+    /// function or a class member too; an indirect one reads none (#501).
+    #[test]
+    fn a_direct_eval_reads_every_binding_of_the_module() {
+        let named = |file: &str, name: &str| ValueRef::Named(PathBuf::from(file), name.to_string());
+        let reads = |src: &str| -> usize {
+            let own = named("/root/a.tsx", "useH");
+            facts_of(&format!("function useH(o?: boolean) {{}}\n{src}"))
+                .reads
+                .iter()
+                .filter(|r| **r == own)
+                .count()
+        };
+        for (src, n) in [
+            ("const b = eval(\"useH\")(true);", 1),
+            ("eval(\"x\");", 1),
+            ("function f() { return () => eval(\"x\"); }", 1),
+            ("class K { m() { eval(\"x\"); } }", 1),
+            ("(eval)(\"x\");", 1),
+            ("eval?.(\"x\");", 0),
+            ("(0, eval)(\"x\");", 0),
+            ("window.eval(\"x\");", 0),
+            ("const eval = (s: string) => s;\neval(\"x\");", 0),
+            ("({ useH: 1 }).useH; useH: for (;;) break useH;", 0),
+        ] {
+            assert_eq!(reads(src), n, "{src}");
+        }
+        let f = facts_of("import { g } from \"./g\";\nimport * as ns from \"./h\";\neval(\"g\");");
+        assert_eq!(
+            f.reads,
+            vec![
+                ValueRef::File(PathBuf::from("/root/h.tsx")),
+                named("/root/g.tsx", "g")
+            ]
+        );
+        assert_eq!(f.value_refs, f.reads);
     }
 }
