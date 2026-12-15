@@ -45,6 +45,9 @@ export const IMPLICIT = ["forof", "next", "spread", "pattern", "instanceof", "ne
 /** The ways a closure created before a write runs after it ([`later`](./print.mjs)). */
 export const LATER = ["then", "microtask", "await", "generator", "call"];
 
+/** What a function called twice makes around its parameter ([`twice`](./print.mjs)). */
+export const MADE = ["closure", "curried", "object", "array", "instance"];
+
 const num = (v) => ({ kind: "num", v });
 const v = (name) => ({ kind: "var", name });
 
@@ -288,6 +291,9 @@ function genStmt(r, p, env, where, depth) {
     // A local a closure reads, written after the closure is created and
     // before it runs (#531).
     [depth > 0 ? 1 : 0, "laterlet"],
+    // A value one call of a function closes over, after another call made
+    // the same literal around another value (#553).
+    [depth > 0 ? 1 : 0, "twicelet"],
   ]);
   switch (choice) {
     case "write":
@@ -307,18 +313,20 @@ function genStmt(r, p, env, where, depth) {
     case "trylet":
     case "evallet":
     case "implicitlet":
-    case "laterlet": {
+    case "laterlet":
+    case "twicelet": {
       const type = r.pick(["num", "bool"]);
       const inner = binding(env, [["t", type]]);
       return {
         kind: choice,
         ...(choice === "implicitlet" && { via: r.pick(IMPLICIT) }),
         ...(choice === "laterlet" && { via: r.pick(LATER) }),
+        ...(choice === "twicelet" && { via: r.pick(MADE) }),
         init: genExpr(r, binding(env, [["t", type]], false), type, 1),
-        value: genExpr(r, { ...inner, evaluated: choice === "evallet" }, type, 1),
-        // The closure of a `laterlet` decides on `t`.
+        value: genExpr(r, choice === "twicelet" ? binding(env, [["t", type]], false) : { ...inner, evaluated: choice === "evallet" }, type, 1),
+        // The closure of a `laterlet` or a `twicelet` decides on `t`.
         cond:
-          choice === "laterlet"
+          choice === "laterlet" || choice === "twicelet"
             ? genExpr(r, { ...inner, reads: [{ e: v("t"), type }] }, "bool", 1)
             : r.chance(0.3)
               ? genExpr(r, inner, "bool", 1)
