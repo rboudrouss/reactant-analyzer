@@ -401,7 +401,7 @@ fn check_multi_effect_cycles(
             // An effect of a model of React's own hooks stores what the
             // program hands it, which React renders again for only when
             // `Object.is` finds it new: a cycle made of such writes alone is
-            // no loop unless a value is known to be a new reference.
+            // no loop unless a value may be an object the render builds.
             let unproven_model_write = |e: &ChurnEdge| {
                 let owner = &result.components[&e.component];
                 let internal = |label| {
@@ -419,9 +419,7 @@ fn check_multi_effect_cycles(
                     .filter(|w| w.span == e.write_span && w.region == WriterRegion::Effect(effect))
                     .peekable();
                 writes.peek().is_some()
-                    && writes.all(|w| {
-                        internal(w.slot) && !w.written.value.is_unstable_reference_when_object()
-                    })
+                    && writes.all(|w| internal(w.slot) && !w.written.value.may_be_allocated_here())
             };
             if cyc.iter().all(|e| unproven_model_write(e)) {
                 continue;

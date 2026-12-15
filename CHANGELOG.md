@@ -115,7 +115,7 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   `useContext` is no longer reported as an unknown hook. Their state, pending flags and functions
   are values React holds, what they are given runs where React calls it, and loops through them
   are reported: `startTransition` or an action called after every commit, a `getSnapshot` that
-  returns a new object, `useImperativeHandle` with no deps. A component whose only limit was one
+  may return an object it builds (`cache.get(id) ?? {}`), `useImperativeHandle` with no deps. A component whose only limit was one
   of them gets its passing checks back; `useSyncExternalStore` keeps an `analysis-limit` Info,
   since the program's writes of its store are not followed.
 - **A cache library's value moves when its store is written, not at any render** (#296): SWR's
