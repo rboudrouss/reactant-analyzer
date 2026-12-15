@@ -481,7 +481,8 @@ that writes it (see *Cross-file limits*).
   instance; a parent the program defines constructs the same instance through `super(…)`, and a
   constructor's `return` of an object is what the `new` evaluates to
   [#335](https://github.com/rboudrouss/reactant-analyzer/issues/335). A `new` of a function the
-  heap places runs its body, `this` unbound (an arrow's too, which throws instead); a callee no
+  heap places runs its body, `this` unbound (an arrow's too, which throws instead,
+  [#540](https://github.com/rboudrouss/reactant-analyzer/issues/540)); a callee no
   name places (`new (make())()`) and a parent given by an expression (`extends make()`) are
   constructed as what they evaluate to; a `static {}` block runs where the class is defined
   [#530](https://github.com/rboudrouss/reactant-analyzer/issues/530). What stays as before:
