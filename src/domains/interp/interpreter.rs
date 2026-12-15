@@ -323,6 +323,14 @@ fn solve<T: Transfer>(
                 if let Stmt::Assign { var, .. } = stmt
                     && !declared.contains(var)
                 {
+                    // A module variable is the module's: code of it the
+                    // analysis does not follow may store anything there.
+                    if !ctx.query.module_binding(var).is_empty() {
+                        let sites = env.lookup_env_val(var).and_then(|e| e.sites().cloned());
+                        let value = env.lookup(var).join(&T::Domain::top());
+                        env.bind_locs(var.clone(), sites.map(Sites::opened));
+                        env.refine(var.clone(), value);
+                    }
                     ctx.heap.record_assign(var, &env);
                 }
                 match stmt {
