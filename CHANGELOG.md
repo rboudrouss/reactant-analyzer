@@ -524,6 +524,9 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
 
 ### Fixed
 
+- A child rendered only after an event was not analysed again when one of its props came to point to
+  another object, so what it did with that object was missed: an effect writing at every render
+  under `view.mode === 2` gave no row though a click stores `{ mode: 2 }` (#572).
 - An instance did not reach its class, so a static member run through it went unrun:
   `this.constructor.m()`, or the `Symbol.species` getter `map`, `filter` and the other array
   methods read. Code the analysis does not see that holds an instance may call them too (#538).

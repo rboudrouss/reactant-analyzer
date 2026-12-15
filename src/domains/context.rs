@@ -9,8 +9,8 @@ use crate::{
         },
     },
     engine::{
-        AnalysisResult, AnalysisStats, ComponentCache, ComponentCallGraph, ComponentRegistry,
-        HookRegistry, ProgramReducers, Reducer, Reducers, fixpoint::Config,
+        AnalysisResult, AnalysisStats, ComponentCallGraph, ComponentRegistry, HookRegistry,
+        ProgramReducers, Reducer, Reducers, fixpoint::Config,
     },
     ir::{
         ComponentId,
@@ -208,7 +208,6 @@ impl QueryContext for NullCtx {}
 /// still allowing mutation through `borrow_mut()`.
 pub struct InterCtx<'a> {
     pub registry: &'a ComponentRegistry,
-    pub cache: &'a RefCell<ComponentCache>,
     pub shared_state: &'a RefCell<SharedStateStore>,
     /// Every `useReducer` slot's reducer, registered by its owner: what a
     /// child's write through a parent's `dispatch` stores.
@@ -290,7 +289,6 @@ impl<'a> InterCtx<'a> {
         new_stack.push(self.component);
         InterCtx {
             registry: self.registry,
-            cache: self.cache,
             shared_state: self.shared_state,
             reducers: self.reducers,
             call_graph: self.call_graph,

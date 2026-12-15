@@ -337,8 +337,6 @@ impl SiteFacts {
 
 #[derive(Debug, Default, Clone)]
 pub struct AnalysisStats {
-    pub cache_hits: usize,
-    pub cache_misses: usize,
     pub recursion_cutoffs: usize,
     /// Number of components analyzed (including re-analyses due to fixpoint).
     pub components_analyzed: usize,

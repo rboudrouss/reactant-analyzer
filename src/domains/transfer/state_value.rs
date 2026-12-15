@@ -12,11 +12,7 @@ use crate::{
         },
         stores::{AbstractEnv, EnvVal, Heap, HeapValue, Sites, member_key},
     },
-    engine::{
-        component_cache::{CacheKey, CacheProps},
-        component_registry::ChildLookup,
-        purity::Kind,
-    },
+    engine::{component_registry::ChildLookup, purity::Kind},
     ir::{
         ComponentId,
         bindings::binding_of,
@@ -799,7 +795,7 @@ fn eval_comp_app(
 
     // Registry lookup. The JSX callee name is only how the child was
     // *written*; who it is, is the `ComponentId` the registry resolves it to,
-    // and that id is what the call stack, the call graph, the cache and the
+    // and that id is what the call stack, the call graph and the
     // results map are all keyed by (ADR-040).
     let child = match inter.registry.resolve_child(name, origin) {
         ChildLookup::Resolved(key) => match inter.registry.id(&key) {
@@ -859,7 +855,7 @@ fn eval_comp_app(
     let abstract_props_full = eval_props_map(props_expr, env, ctx);
     let profile = crate::profile::phase("child:input");
 
-    // Flatten to StateValues for cache lookup and call graph recording
+    // Flatten to StateValues for call graph recording
     let abstract_props: HashMap<Symbol, StateValue> = abstract_props_full
         .iter()
         .map(|(k, ev)| (k.clone(), ev.as_val()))
@@ -873,7 +869,6 @@ fn eval_comp_app(
         .copied()
         .collect();
     let props_heap = ctx.heap.reachable(roots);
-    let cache_key = props_cache_key(&abstract_props, &props_heap);
     record_call_site(inter, child, abstract_props, span);
     record_site_input(inter, child, span, &abstract_props_full, &props_heap);
     let passed: Vec<ExprId> = props_heap.iter().map(|(id, _)| *id).collect();
@@ -882,7 +877,6 @@ fn eval_comp_app(
         inter,
         child,
         &child_ir,
-        &cache_key,
         abstract_props_full,
         props_heap,
         span,
@@ -954,25 +948,17 @@ fn flow_back(
     *ctx.heap = ctx.heap.join(&back);
 }
 
-/// Analyse `child` under this element's input, unless the cache or the
-/// stored join of every call site's input already covers it.
+/// Analyse `child` under this element's input, unless the stored join of
+/// every call site's input already covers it.
 fn run_child(
     inter: &crate::domains::InterCtx<'_>,
     child: ComponentId,
     child_ir: &crate::ir::ComponentIR,
-    cache_key: &CacheProps,
     abstract_props_full: HashMap<Symbol, EnvVal<StateValue>>,
     props_heap: Heap,
     span: Option<crate::ir::SourceRange>,
 ) {
     let profile = crate::profile::phase("child:input");
-    // Cache lookup (strict equality)
-    if inter.cache.borrow().contains(child, cache_key) {
-        inter.stats.borrow_mut().cache_hits += 1;
-        return;
-    }
-    inter.stats.borrow_mut().cache_misses += 1;
-
     // The child's entry in `results` is its analysis under the join of every
     // call site's input (#175): one table slot per child, so the last site
     // must not overwrite the others. A site the stored join covers adds
@@ -1004,9 +990,7 @@ fn run_child(
     }
     let child_result = inter.child(child).analyze_under(child_ir, input);
 
-    // Store result in the program-level results map and cache
     inter.results.borrow_mut().insert(child, child_result);
-    inter.cache.borrow_mut().insert(child, cache_key.clone());
 }
 
 /// Join one evaluation of an element into what it hands its child
@@ -1029,50 +1013,6 @@ fn record_site_input(
     if !site.covers(props, heap) {
         *site = site.join(props, heap);
     }
-}
-
-/// What a child's analysis depends on, as the cache compares it: the props'
-/// values and the contents of the heap they reach — a closure's captured
-/// values, an object's members — each under a key of its own kind
-/// ([`CacheKey`]). Two renders passing `() => setN(n + 1)` pass the same
-/// reference, but the child runs the body under each `n`: a key without
-/// the captures answered the first one's result for every later `n`, and
-/// the loop it drives was never seen.
-fn props_cache_key(props: &HashMap<Symbol, StateValue>, reached: &Heap) -> CacheProps {
-    let mut key: CacheProps = props
-        .iter()
-        .map(|(k, v)| (CacheKey::Prop(k.clone()), v.clone()))
-        .collect();
-    for (id, hv) in reached.iter() {
-        match hv {
-            HeapValue::Fn { captured, .. } => key.extend(
-                captured
-                    .iter()
-                    .map(|(v, val)| (CacheKey::Capture(*id, v.clone()), val.clone())),
-            ),
-            HeapValue::Obj(obj) => {
-                key.extend(
-                    obj.named
-                        .iter()
-                        .map(|(m, ev)| (CacheKey::Member(*id, m.clone()), ev.as_val())),
-                );
-                key.extend(
-                    obj.others
-                        .iter()
-                        .map(|ev| (CacheKey::Others(*id), ev.as_val())),
-                );
-                key.extend(
-                    obj.class
-                        .iter()
-                        .map(|ev| (CacheKey::Class(*id), ev.as_val())),
-                );
-                if obj.is_open() {
-                    key.insert(CacheKey::Open(*id), StateValue::top());
-                }
-            }
-        }
-    }
-    key
 }
 
 /// Evaluate field access: a member read under the field's name.
