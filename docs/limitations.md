@@ -304,7 +304,7 @@ that writes it (see *Cross-file limits*).
   ([ADR-050](adr/ADR-050-react-hooks-are-models-inlined-as-custom-hooks.md)). What they do not
   state: whether a `getSnapshot` hands back one value until its store changes, and what the program
   writes into that store, so a `useSyncExternalStore` call is an `analysis-limit` Info and a loop
-  through its snapshot is reported only where `getSnapshot` is known to return a new reference; the
+  through its snapshot is reported only where `getSnapshot` may return an object it builds; the
   pending submission `useFormStatus` reads, which may differ at any render; `use`, read as an
   ordinary call. A `ref` the analysis cannot resolve (a prop) given to `useImperativeHandle` may be
   a callback that calls the handle at commit, so its methods are followed there. A dispatcher of

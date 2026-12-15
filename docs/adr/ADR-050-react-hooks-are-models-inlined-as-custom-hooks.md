@@ -23,8 +23,8 @@ back, not what React calls, when, or how often, which is what a render loop rest
    internal row (`Rule::reads_models`).
 3. **A model's own write claims a loop only with a proof.** `useSyncExternalStore`'s effects
    store what `getSnapshot` returns, and React renders again only when `Object.is` finds it new.
-   A cycle made of such writes alone is reported only where the value is known to be a new
-   reference; a cycle a write of the program closes (a snapshot read from the program's state,
+   A cycle made of such writes alone is reported only where the value may be an object the call
+   builds (`store[id] ?? {}`), not where nothing is known of it; a cycle a write of the program closes (a snapshot read from the program's state,
    an effect on it that writes that state) is reported as any is. The rest is an `analysis-limit`
    Info, with the program's writes of the store.
 4. `useImperativeHandle` is lowered to its layout effect instead, since that effect is the one
