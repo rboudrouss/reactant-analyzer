@@ -1314,9 +1314,19 @@ fn exec_stmt_core<T: Transfer>(
                 ctx.heap.escape(sites);
             }
             let val = transfer.eval_expr(rhs, env, ctx);
-            let Some(sv) = val.as_state_value() else {
+            let Some(mut sv) = val.as_state_value() else {
                 return;
             };
+            // An object this render did not build (a ref's) is read at later
+            // renders, which find there what this one stored.
+            if sv.reference == Stability::PerRender
+                && transfer
+                    .eval_expr(obj, env, ctx)
+                    .as_state_value()
+                    .is_none_or(|o| o.reference != Stability::PerRender)
+            {
+                sv.reference = Stability::MayBeFresh;
+            }
             let new_val = EnvVal::located(rhs_sites, sv);
             // The member the write names: a field, or a constant key. Any
             // other key may be any member — the write joins into each, and
