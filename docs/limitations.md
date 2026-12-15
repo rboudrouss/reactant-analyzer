@@ -751,6 +751,10 @@ carries an Error.
   name in another body counts too; and a function literal handed to a callee that calls it at
   once (`items.map(x => …)`, an updater React runs eagerly) reads it the same way, as a closure
   called later would [#542](https://github.com/rboudrouss/reactant-analyzer/issues/542).
+- **What two calls of one function make is one value.** A closure or an object is known by the
+  literal that makes it. When several calls evaluate the literal (`const a = on(inc); const b =
+  on(nop);`), what each was given is joined: calling `b` is reported as if it might run `inc`
+  ([#553](https://github.com/rboudrouss/reactant-analyzer/issues/553)).
 - **Optional chains** branch on every `?.` link that skips a call or an index, even when the left
   side is never nullish (`setN?.(x)`, a local function, a callback prop every parent passes): a
   write in the skipped part is a possible one, a Warning, not an Error

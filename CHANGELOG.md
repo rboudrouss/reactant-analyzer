@@ -516,6 +516,11 @@ shapes are known oracle cases (`docs/campaign/fresh-seeds-2026-11-25.md`).
   their loops went unreported. A closure now holds its variables: it reads each as it was at its
   creation or as any later assignment, by whatever body, left it, and a test made before an
   `await` or a `yield` no longer holds after it (#531).
+- A function called twice (`const a = on(inc); const b = on(nop);`) left the closure, the object,
+  the array or the instance of the first call holding what the second one was given, so a loop
+  through `a` went unreported. Each call's value now keeps what it was made with; as one
+  allocation site stands for both, a finding through either may name what the other holds
+  (#553).
 - Calls the language makes implicitly were not run, so what they wrote was lost: the iteration of
   a spread, a `for…of` or an array pattern, `Symbol.hasInstance` under `instanceof`, the getters
   an object spread reads, `Symbol.dispose` under `using`, a `new` of a function, a class's

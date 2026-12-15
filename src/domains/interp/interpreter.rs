@@ -6,7 +6,10 @@ use crate::{
     domains::{
         AbstractDomain, AnalysisCtx, Stability, Transfer,
         impls::StateValue,
-        stores::{AbstractEnv, EnvVal, Heap, HeapValue, Members, Sites, member_key, resolve_locs},
+        stores::{
+            AbstractEnv, CallAt, EnvVal, Heap, HeapValue, Members, Path, Sites, member_key,
+            resolve_locs,
+        },
         transfer::returns_no_input,
     },
     engine::{
@@ -184,20 +187,25 @@ pub(crate) fn run_body<T: Transfer>(
 /// [`run_body`] for the body reached at `site`: its statements are that
 /// body's, whichever component's analysis runs it — a parent's closure a
 /// child calls is the parent's copy (#390). What a reader entering the body
-/// at `site` reads.
+/// at `site` reads. `path` is the run ([`Path`]): what the body returns is
+/// allocated by it too ([`returned_sites`]).
 pub(crate) fn run_body_at<T: Transfer>(
     transfer: &T,
     site: ExprId,
     body: &Arc<CFG>,
     entry_env: AbstractEnv<T::Domain>,
+    path: Path,
     ctx: &mut AnalysisCtx<T::Domain>,
     depth: usize,
-) -> Run<T::Domain> {
+) -> (T::Domain, Option<Sites>) {
     let at = crate::engine::calls::StmtAt::of_site(site, None);
-    let outer = std::mem::replace(&mut ctx.stmt, at);
+    let stmt = std::mem::replace(&mut ctx.stmt, at);
+    let caller = std::mem::replace(&mut ctx.path, path);
     let run = run_body(transfer, body, entry_env, ctx, depth);
-    ctx.stmt = outer;
-    run
+    ctx.stmt = stmt;
+    let sites = returned_sites(transfer, body, &run.exits, ctx);
+    ctx.path = caller;
+    (run.ret, sites)
 }
 
 /// What one run of [`run_cfg`] over a body leaves behind, besides the writes
@@ -1536,7 +1544,8 @@ pub(crate) fn alloc_literal<T: Transfer>(
             params,
             body_cfg,
         } => {
-            ctx.heap.alloc_fn(*id, params, body_cfg, env, ctx.component);
+            ctx.heap
+                .alloc_fn(*id, params, body_cfg, env, ctx.component, &ctx.path);
             return Some(Sites::closed([*id]));
         }
         Expr::ObjectLit { id, fields } => {
@@ -1701,7 +1710,7 @@ pub(crate) fn alloc_literal<T: Transfer>(
         Expr::New { id, .. } => return ctx.returns.get(*id).and_then(|v| v.sites().cloned()),
         other => return resolve_locs(other, env, ctx.heap),
     };
-    ctx.heap.alloc_obj(id, members);
+    ctx.heap.alloc_obj(id, members, &ctx.path);
     Some(Sites::closed([id]))
 }
 
@@ -1728,7 +1737,8 @@ pub(crate) fn callback_sites<T: Transfer>(
                 .callback_body(*label)
                 .unwrap_or_else(|| Arc::new(body_cfg.clone()));
             let id = ctx.component.hook_site(*label);
-            ctx.heap.alloc_fn(id, params, &body, env, ctx.component);
+            ctx.heap
+                .alloc_fn(id, params, &body, env, ctx.component, &ctx.path);
             Some(Sites::closed([id]))
         }
         _ => alloc_literal(transfer, hook.callback_argument()?, env, ctx),
@@ -2043,9 +2053,10 @@ fn write_one_slot<T: Transfer>(
             // dispatches (#390).
             let at = crate::engine::calls::StmtAt::of_component(owner, None);
             let outer = std::mem::replace(&mut ctx.stmt, at);
+            let caller = std::mem::replace(&mut ctx.path, Path::SEVERAL);
             let run = run_body(transfer, &body, scope, ctx, depth + 1);
             let sites = returned_sites(transfer, &body, &run.exits, ctx);
-            ctx.stmt = outer;
+            (ctx.stmt, ctx.path) = (outer, caller);
             (run.ret, sites)
         }
         Some(Reducer::Opaque) => (T::Domain::top(), None),
@@ -2061,9 +2072,8 @@ fn write_one_slot<T: Transfer>(
                 let mut sub_env = handed_env(updater, env, ctx).into_owned();
                 let given = [current];
                 bind_params(&mut sub_env, params, Args::exactly(&given));
-                let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
-                let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
-                (run.ret, sites)
+                let path = ctx.path.clone();
+                run_body_at(transfer, *id, body_cfg, sub_env, path, ctx, depth + 1)
             }
             // Any other function React calls too, and what it returns no run
             // here bounds (#455).
@@ -2197,7 +2207,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     let returned = exec_fn_value(
                         transfer,
                         arg,
-                        Args::at_least(&given),
+                        Args::at_least(&given).from((*id, i)),
                         &handed_env(arg, env, ctx),
                         ctx,
                         depth,
@@ -2304,7 +2314,8 @@ fn exec_callbacks_depth<T: Transfer>(
                         Some(tail) => Args::then_any(&passed, tail),
                         None => Args::exactly(&passed),
                     };
-                    let bound = bound.on(receiver.as_ref());
+                    let at = (*id, crate::engine::calls::CALLEE);
+                    let bound = bound.on(receiver.as_ref()).from(at);
                     returned = exec_fn_value(transfer, fn_, bound, env, ctx, depth, &mut ran);
                     // The listing came before the arguments ran: one that
                     // changed what the callee reads (`o.m(o.m = g)`) left the
@@ -2475,7 +2486,7 @@ fn exec_callbacks_depth<T: Transfer>(
                     .lookup_env_val(THIS)
                     .unwrap_or_else(|| EnvVal::Val(T::Domain::top())),
                 false => {
-                    ctx.heap.alloc_obj(*id, Members::default());
+                    ctx.heap.alloc_obj(*id, Members::default(), &ctx.path);
                     let fresh =
                         T::Domain::from_state_value(StateValue::reference(Stability::PerRender));
                     EnvVal::located(Some(Sites::closed([*id])), fresh)
@@ -3226,7 +3237,7 @@ pub(crate) fn seed_slot<T: Transfer>(
         false => given,
         true => {
             let mut ran = Ran::default();
-            let none = Args::exactly(&[]);
+            let none = Args::exactly(&[]).from((ctx.component.hook_site(label), 0));
             let returned = match exec_fn_value(transfer, init, none, env, ctx, 0, &mut ran) {
                 Some(r) => EnvVal::located(
                     r.sites().cloned(),
@@ -3324,7 +3335,7 @@ fn run_escaped_rounds<T: Transfer>(
             let returned = exec_heap_fns(
                 transfer,
                 Sites::closed([id]),
-                Args::unknown(),
+                Args::unknown().from((id, 0)),
                 env,
                 ctx,
                 0,
@@ -3405,6 +3416,9 @@ pub(crate) struct Args<'a, D> {
     /// (`r.m(…)`, an accessor's read or write of `r`), `None` for any other
     /// call, whose `this` is ⊤.
     pub this: Option<&'a EnvVal<D>>,
+    /// The one call that hands them, at the position it runs the body from
+    /// ([`Path::through`]).
+    pub from: Option<CallAt>,
 }
 
 impl<D> Clone for Args<'_, D> {
@@ -3423,6 +3437,7 @@ impl<'a, D> Args<'a, D> {
             more: false,
             tail: None,
             this: None,
+            from: None,
         }
     }
 
@@ -3433,6 +3448,7 @@ impl<'a, D> Args<'a, D> {
             more: true,
             tail: None,
             this: None,
+            from: None,
         }
     }
 
@@ -3443,6 +3459,7 @@ impl<'a, D> Args<'a, D> {
             more: true,
             tail: Some(tail),
             this: None,
+            from: None,
         }
     }
 
@@ -3455,6 +3472,14 @@ impl<'a, D> Args<'a, D> {
     pub fn on(self, receiver: Option<&'a EnvVal<D>>) -> Self {
         Args {
             this: receiver,
+            ..self
+        }
+    }
+
+    /// These arguments, handed by the call at `at`.
+    pub fn from(self, at: CallAt) -> Self {
+        Args {
+            from: Some(at),
             ..self
         }
     }
@@ -3823,9 +3848,9 @@ pub(crate) fn exec_fn_value<T: Transfer>(
             }
             let mut sub_env = env.clone();
             bind_params(&mut sub_env, params, args);
-            let run = run_body_at(transfer, *id, body_cfg, sub_env, ctx, depth + 1);
-            let sites = returned_sites(transfer, body_cfg, &run.exits, ctx);
-            Some(run.ret)
+            let path = ctx.path.through(args.from);
+            let (ret, sites) = run_body_at(transfer, *id, body_cfg, sub_env, path, ctx, depth + 1);
+            Some(ret)
                 .filter(|v| !v.is_bottom())
                 .map(|v| EnvVal::located(sites, v))
         }
@@ -3867,8 +3892,9 @@ pub(crate) fn exec_fn_value<T: Transfer>(
                             }
                             let mut env = env.clone();
                             bind_params(&mut env, params.as_deref().unwrap_or_default(), args);
-                            let ret =
-                                run_body_at(transfer, site, &body_cfg, env, ctx, depth + 1).ret;
+                            let path = ctx.path.through(args.from);
+                            let (ret, _) =
+                                run_body_at(transfer, site, &body_cfg, env, path, ctx, depth + 1);
                             returned = Some(returned.map_or(ret.clone(), |r| r.join(&ret)));
                         }
                         None => open = true,
@@ -4056,14 +4082,14 @@ fn exec_heap_fns<T: Transfer>(
                 continue;
             }
             bind_params(&mut sub_env, &params, args);
-            let run = run_body_at(transfer, id, &body_cfg, sub_env, ctx, depth + 1);
-            let sites = returned_sites(transfer, &body_cfg, &run.exits, ctx);
-            record_returned(id, &body_cfg, sites.as_ref(), &run.ret, ctx);
+            let path = ctx.path.through(args.from);
+            let (ret, sites) = run_body_at(transfer, id, &body_cfg, sub_env, path, ctx, depth + 1);
+            record_returned(id, &body_cfg, sites.as_ref(), &ret, ctx);
             placed = Some(match placed {
                 None => sites,
                 Some(acc) => Sites::join_opt(acc.as_ref(), sites.as_ref()),
             });
-            returned = returned.join(&run.ret);
+            returned = returned.join(&ret);
         } else {
             open = true;
             ran.objects |= matches!(ctx.heap.get(id), Some(HeapValue::Obj(_)));

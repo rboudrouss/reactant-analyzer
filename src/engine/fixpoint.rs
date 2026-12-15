@@ -5,7 +5,7 @@ use crate::{
         AbstractDomain, AnalysisCtx, AnalyzeChildFn, FixpointCtx, Heap, InterCtx, Transfer,
         impls::{Stability, StateValue},
         interp::exec_fn_value,
-        stores::{AbstractEnv, MemoStore, StateStore},
+        stores::{AbstractEnv, MemoStore, Path, StateStore},
     },
     ir::{
         ComponentId,
@@ -783,6 +783,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             let envs = analyze_cfg(transfer, cfg, entry, &mut ac);
             if let Some(label) = effect {
@@ -792,7 +793,8 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                     {
                         let mut ran = crate::domains::interp::Ran::default();
                         // React calls a cleanup with no argument.
-                        let none = crate::domains::interp::Args::exactly(&[]);
+                        let at = (comp_id.hook_site(label), crate::engine::calls::CLEANUP);
+                        let none = crate::domains::interp::Args::exactly(&[]).from(at);
                         let _ = exec_fn_value(transfer, ret, none, env, &mut ac, 0, &mut ran);
                         ac.record(|r| {
                             r.record_escape(
@@ -920,6 +922,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: true,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             let updates = hooks
                 .iter()
@@ -962,6 +965,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: true,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             for hook in &hooks {
                 if let HookEntry::Ref { label, init, .. } = hook {
@@ -1092,6 +1096,7 @@ fn analyze_component_impl<T: Transfer<Domain = StateValue>>(
                 render: false,
                 escaped: false,
                 stmt: crate::engine::calls::StmtAt::of_component(comp_id, None),
+                path: Default::default(),
             };
             crate::domains::interp::run_escaped(transfer, &escaped_bodies, &env_exit, &mut ac);
             state_from_handlers = state_from_handlers.join(&out);
@@ -3359,7 +3364,8 @@ impl ModuleFunctions<'_, '_> {
         let params: Vec<Var> = params.iter().map(renamed).collect();
         let body = crate::ir::rename_vars_cfg(body.clone(), &rename);
         let body = std::sync::Arc::new(crate::ir::remap_cfg(body, off));
-        self.heap.alloc_fn(site, &params, &body, &captured, owner);
+        self.heap
+            .alloc_fn(site, &params, &body, &captured, owner, &Path::default());
     }
 }
 
