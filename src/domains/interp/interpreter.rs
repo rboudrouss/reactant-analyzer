@@ -1929,6 +1929,39 @@ pub(crate) fn call_targets<T: Transfer>(
     }
 }
 
+/// Does a call of `fn_` only store `arg` in slots of this component, where
+/// [`write_one_slot`] places it (#471)? A function is called by React, a
+/// reducer no body stands for is code the analysis does not see, and another
+/// component's slot is read in its own heap.
+fn kept_in_slot<T: Transfer>(
+    transfer: &T,
+    fn_: &Expr,
+    arg: &Expr,
+    env: &AbstractEnv<T::Domain>,
+    ctx: &mut AnalysisCtx<T::Domain>,
+) -> bool {
+    let named = matches!(fn_, Expr::Var(name) if env.setter_labels(name).is_some());
+    let surely_setter = named
+        || transfer
+            .eval_expr(fn_, env, ctx)
+            .as_state_value()
+            .is_some_and(|v| v.surely_setter());
+    if !surely_setter || matches!(arg, Expr::FnLit { .. } | Expr::Spread(_)) {
+        return false;
+    }
+    let targets = call_targets(transfer, fn_, env, ctx);
+    if !targets.iter().all(|&(owner, label)| {
+        owner == ctx.component && !matches!(ctx.query.reducer(owner, label), Some(Reducer::Opaque))
+    }) {
+        return false;
+    }
+    let sites = alloc_literal(transfer, arg, env, ctx);
+    transfer
+        .eval_expr(arg, env, ctx)
+        .as_state_value()
+        .is_some_and(|v| !ctx.heap.may_be_function(&v, sites.as_ref()))
+}
+
 /// One evaluation of a call through `fn_`, for the call relation (ADR-047):
 /// the slots it wrote and what each stored, the bodies it ran (or stands
 /// for), whether the callee may be something neither names, and whether it
@@ -2195,11 +2228,12 @@ fn exec_callbacks_depth<T: Transfer>(
                 // member chain (B5: `setTimeout(tick)`, `setTimeout(api.tick)`)
                 // through the heap closures it resolves to — with what the
                 // callee passes it, and what it returns goes back to the
-                // callee. Any other argument — of a setter, whose updater
-                // also runs in the slot write below, of a subscription, of an
+                // callee. Any other argument — an updater, which also runs
+                // in the slot write below, one of a subscription, of an
                 // unknown callee, or past the inlining budget — is handed to
                 // code the analysis does not run (#254), unless the callee is
-                // closed: its bodies, run below, are all that receives it.
+                // closed: its bodies, run below, are all that receives it;
+                // or is a setter, which stores it ([`kept_in_slot`]).
                 if runs_args && i < positional {
                     let given = callback_args(transfer, fn_, i, env, ctx);
                     let mut ran = Ran::default();
@@ -2258,7 +2292,9 @@ fn exec_callbacks_depth<T: Transfer>(
                     }
                 }
                 if (!(runs_args && i < positional) || named.program) && !inert {
-                    let sites = match closed && !matches!(arg, Expr::Spread(_)) {
+                    let held = closed && !matches!(arg, Expr::Spread(_))
+                        || kept_in_slot(transfer, fn_, arg, env, ctx);
+                    let sites = match held {
                         true => alloc_literal(transfer, arg, env, ctx),
                         false => escape_at(transfer, arg, env, ctx, Some((*id, i))),
                     };
