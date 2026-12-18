@@ -18,6 +18,10 @@ runs inside the project the config files describe.
 
 Website with live examples: <https://reactant.rboud.com>
 
+> **Disclaimer:** this project is mostly vibe-coded. For now it is more a
+> repository where I experiment with ideas than something truly
+> production-ready. Expect rough edges, and use it accordingly.
+
 ## Two files, one loop
 
 `Dashboard` owns the state. `Filters` trims it and hands it back. Neither file
